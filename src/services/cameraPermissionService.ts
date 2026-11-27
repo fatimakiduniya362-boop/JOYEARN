@@ -109,6 +109,111 @@ export function detectCameraEnvironment(): CameraEnvironmentInfo {
   };
 }
 
+export interface HardwareCameraCapabilities {
+  deviceId: string;
+  label: string;
+  width: number;
+  height: number;
+  frameRate: number;
+  hasTorch: boolean;
+  hasZoom: boolean;
+  zoomMin: number;
+  zoomMax: number;
+  zoomStep: number;
+  hasExposure: boolean;
+  exposureMin: number;
+  exposureMax: number;
+  exposureStep: number;
+  hasFocusMode: boolean;
+  focusModes: string[];
+}
+
+export function extractHardwareCapabilities(
+  track: MediaStreamTrack | null | undefined,
+  devices: MediaDeviceInfo[] = []
+): HardwareCameraCapabilities {
+  const settings = (track?.getSettings?.() || {}) as Record<string, unknown>;
+  const caps = (track?.getCapabilities?.() || {}) as Record<string, unknown>;
+  const deviceId = typeof settings.deviceId === 'string' ? settings.deviceId : '';
+  const matchedDevice = devices.find((d) => d.deviceId && d.deviceId === deviceId);
+
+  const zoomCap = caps.zoom as { min?: number; max?: number; step?: number } | undefined;
+  const expCap = caps.exposureCompensation as
+    | { min?: number; max?: number; step?: number }
+    | undefined;
+  const focusModes = Array.isArray(caps.focusMode)
+    ? (caps.focusMode as unknown[]).filter((m): m is string => typeof m === 'string')
+    : [];
+
+  return {
+    deviceId,
+    label: track?.label || matchedDevice?.label || 'Device Camera',
+    width: typeof settings.width === 'number' ? settings.width : 0,
+    height: typeof settings.height === 'number' ? settings.height : 0,
+    frameRate: typeof settings.frameRate === 'number' ? Math.round(settings.frameRate) : 30,
+    hasTorch: Boolean(caps.torch),
+    hasZoom: Boolean(
+      zoomCap && typeof zoomCap.min === 'number' && typeof zoomCap.max === 'number' && zoomCap.max > zoomCap.min
+    ),
+    zoomMin: zoomCap?.min ?? 1,
+    zoomMax: zoomCap?.max ?? 3,
+    zoomStep: zoomCap?.step ?? 0.1,
+    hasExposure: Boolean(
+      expCap && typeof expCap.min === 'number' && typeof expCap.max === 'number' && expCap.max > expCap.min
+    ),
+    exposureMin: expCap?.min ?? -2,
+    exposureMax: expCap?.max ?? 2,
+    exposureStep: expCap?.step ?? 0.25,
+    hasFocusMode: focusModes.length > 0,
+    focusModes,
+  };
+}
+
+export function findMatchingCameraDevice(
+  devices: MediaDeviceInfo[],
+  facing: 'user' | 'environment',
+  excludeDeviceId?: string | null
+): MediaDeviceInfo | undefined {
+  if (!devices || devices.length === 0) return undefined;
+  const isFrontLabel = (lbl: string) => /\b(front|user|selfie|facetime|integrated)\b/i.test(lbl);
+  const isBackLabel = (lbl: string) => /\b(back|rear|environment|world|main|wide)\b/i.test(lbl);
+
+  const candidates = devices.filter((d) => {
+    const lbl = d.label || '';
+    return facing === 'user' ? isFrontLabel(lbl) : isBackLabel(lbl);
+  });
+
+  if (candidates.length > 0) {
+    return candidates.find((d) => d.deviceId !== excludeDeviceId) || candidates[0];
+  }
+  return undefined;
+}
+
+export interface NativeAndroidBridge {
+  openNativeCamera?: (mode: 'photo' | 'video', facing: 'user' | 'environment') => void;
+}
+
+export function openNativeAndroidCameraBridge(
+  mode: 'photo' | 'video',
+  facing: 'user' | 'environment'
+): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as unknown as {
+    AndroidCameraBridge?: NativeAndroidBridge;
+    JoyEarnNativeCamera?: NativeAndroidBridge;
+  };
+  const bridge = win.AndroidCameraBridge || win.JoyEarnNativeCamera;
+  if (bridge && typeof bridge.openNativeCamera === 'function') {
+    try {
+      bridge.openNativeCamera(mode, facing);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export async function queryBrowserPermission(
   name: 'camera' | 'microphone'
 ): Promise<'granted' | 'denied' | 'prompt' | 'unknown'> {
@@ -243,7 +348,8 @@ export function getSafeMediaFilename(kind: 'photo' | 'video', mimeType?: string)
 
 export function validateSelectedMediaFile(
   file: File | null | undefined,
-  expectedKind?: 'photo' | 'video'
+  expectedKind?: 'photo' | 'video',
+  maxMb?: number
 ): MediaValidationResult {
   if (!file) {
     return { valid: false, error: 'No file selected.' };
@@ -282,17 +388,19 @@ export function validateSelectedMediaFile(
     };
   }
 
-  if (detectedKind === 'video' && file.size > MAX_VIDEO_FILE_BYTES) {
+  const maxVideoBytes = maxMb ? maxMb * 1024 * 1024 : MAX_VIDEO_FILE_BYTES;
+  if (detectedKind === 'video' && file.size > maxVideoBytes) {
     return {
       valid: false,
-      error: `Video file is too large (${formatFileSize(file.size)}). Maximum allowed size is 100 MB.`,
+      error: `Video file is too large (${formatFileSize(file.size)}). Maximum allowed size is ${maxMb ?? 100} MB.`,
     };
   }
 
-  if (detectedKind === 'photo' && file.size > MAX_PHOTO_FILE_BYTES) {
+  const maxPhotoBytes = maxMb ? maxMb * 1024 * 1024 : MAX_PHOTO_FILE_BYTES;
+  if (detectedKind === 'photo' && file.size > maxPhotoBytes) {
     return {
       valid: false,
-      error: `Photo file is too large (${formatFileSize(file.size)}). Maximum allowed size is 20 MB.`,
+      error: `Photo file is too large (${formatFileSize(file.size)}). Maximum allowed size is ${maxMb ?? 20} MB.`,
     };
   }
 

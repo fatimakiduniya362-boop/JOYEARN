@@ -4,18 +4,28 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Scoped media access on Android 13+ (API 33+) and legacy storage on Android <=12 -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
 
     <!-- Explicitly mark optional hardware features so Play Console does not restrict device compatibility -->
     <uses-feature android:name="android.hardware.screen.portrait" android:required="false" tools:replace="android:required" />
     <uses-feature android:name="android.hardware.wifi" android:required="false" tools:replace="android:required" />
     <uses-feature android:name="android.hardware.camera" android:required="false" tools:replace="android:required" />
+    <uses-feature android:name="android.hardware.camera.front" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" tools:replace="android:required" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" tools:replace="android:required" />
 
     <application
+        android:name=".JoyEarnApplication"
         android:allowBackup="true"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
@@ -23,6 +33,16 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.JoyEarn">
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <activity
             android:name=".MainActivity"
@@ -44,6 +64,14 @@
                     android:host="ais-pre-yu4imjtkrbbrtd3hcg63dd-498458785197.asia-east1.run.app" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".NativeCameraActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:theme="@style/Theme.JoyEarn.Fullscreen"
+            tools:ignore="LockedOrientationActivity" />
 
         <meta-data
             android:name="asset_statements"

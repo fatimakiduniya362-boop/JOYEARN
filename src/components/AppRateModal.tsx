@@ -34,17 +34,15 @@ export const AppRateModal: React.FC<AppRateModalProps> = ({
     localStorage.setItem('joyearn_rate_status', 'rated');
     localStorage.setItem('joyearn_rate_date', new Date().toISOString());
 
-    // In a native Android environment, open Play Store intent
-    const playStoreUrl = 'https://play.google.com/store/apps/details?id=com.joyearn.app';
+    // In a native Android environment, open Play Store intent for the published package
+    const playStoreUrl = 'https://play.google.com/store/apps/details?id=com.joyearn.rewards.learning';
     if (typeof window !== 'undefined') {
       try {
         window.open(playStoreUrl, '_blank', 'noopener,noreferrer');
       } catch {}
     }
 
-    if (onRateCompleted) {
-      onRateCompleted(25); // +25 courtesy appreciation bonus
-    }
+    void onRateCompleted;
     onClose();
   };
 
@@ -168,7 +166,7 @@ export const AppRateModal: React.FC<AppRateModalProps> = ({
                   </span>
                 </button>
                 <div className="text-[10px] text-emerald-700 font-extrabold">
-                  {seniorMode ? '🎁 آپ کی قدردانی پر +25 بونس پوائنٹس ملیں گے!' : '🎁 Earn +25 Appreciation Bonus Points!'}
+                  {seniorMode ? '💙 مفت تعلیم کی حوصلہ افزائی کے لیے شکریہ!' : '💙 Thank you for supporting free learning!'}
                 </div>
               </div>
             ) : (

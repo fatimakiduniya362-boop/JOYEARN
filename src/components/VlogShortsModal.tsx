@@ -1,14 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   Upload,
-  Play,
   Heart,
-  MessageCircle,
-  Share2,
   Music,
   Plus,
-  Sparkles,
   CheckCircle2,
   Flag,
   Camera,
@@ -18,19 +14,36 @@ import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';
 import { VideoThumbnail } from './VideoThumbnail';
 import { submitContentReport } from '../services/firestoreService';
+import { validateSelectedMediaFile } from '../services/cameraPermissionService';
+import { submitVlog, VlogCategory, VlogItem } from '../services/vlogService';
+import { adMobManager } from '../services/adMobService';
+import { AppUser } from '../types';
 
 interface VlogShortsModalProps {
   isOpen: boolean;
   onClose: () => void;
   seniorMode?: boolean;
   onOpenLiveCamera?: () => void;
+  currentUser?: AppUser | null;
+  onOpenAuth?: () => void;
+  onVlogPublished?: (vlog: VlogItem) => void;
 }
+
+const CATEGORY_MAP: Record<string, VlogCategory> = {
+  Science: 'learning',
+  Math: 'learning',
+  Geography: 'travel',
+  Urdu: 'learning',
+};
 
 export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
   isOpen,
   onClose,
   seniorMode = false,
-  onOpenLiveCamera
+  onOpenLiveCamera,
+  currentUser,
+  onOpenAuth,
+  onVlogPublished,
 }) => {
   const [activeTab, setActiveTab] = useState<'feed' | 'upload'>('feed');
   const [likes, setLikes] = useState<Record<string, number>>({
@@ -40,9 +53,49 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
   const [isLiked, setIsLiked] = useState<Record<string, boolean>>({});
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadCategory, setUploadCategory] = useState('Science');
+  const [selectedVideoName, setSelectedVideoName] = useState<string | null>(null);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState(false);
   const [reportedIds, setReportedIds] = useState<Record<string, boolean>>({});
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const { light, success, warning } = useHaptics();
+
+  const cleanupPreview = () => {
+    if (previewVideoRef.current) {
+      try {
+        previewVideoRef.current.pause();
+        previewVideoRef.current.removeAttribute('src');
+        previewVideoRef.current.load();
+      } catch {}
+    }
+    if (previewUrl && previewUrl.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(previewUrl);
+      } catch {}
+    }
+    setPreviewUrl(null);
+  };
+
+  useEffect(() => {
+    if (!isOpen) {
+      cleanupPreview();
+      setSelectedFile(null);
+      setSelectedVideoName(null);
+      setIsUploading(false);
+      setUploadProgress(0);
+      setUploadError(null);
+      setUploadSuccess(false);
+    }
+    return () => {
+      cleanupPreview();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -62,17 +115,89 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
     });
   };
 
-  const handleUpload = (e: React.FormEvent) => {
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const validation = validateSelectedMediaFile(file, 'video', 50);
+    if (!validation.valid) {
+      setUploadError(validation.error || 'Invalid video file.');
+      setSelectedVideoName(null);
+      setSelectedFile(null);
+      cleanupPreview();
+      return;
+    }
+    cleanupPreview();
+    setUploadError(null);
+    setSelectedFile(file);
+    setSelectedVideoName(file.name);
+    setPreviewUrl(URL.createObjectURL(file));
+    if (!uploadTitle.trim()) {
+      setUploadTitle(file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ').slice(0, 80));
+    }
+  };
+
+  const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!uploadTitle.trim()) return;
-    soundService.playFanfare();
-    success();
-    setUploadSuccess(true);
-    setTimeout(() => {
-      setUploadSuccess(false);
-      setActiveTab('feed');
-      setUploadTitle('');
-    }, 1500);
+    if (isUploading) return;
+    if (!uploadTitle.trim() || !selectedFile) {
+      setUploadError('Please select a valid video file and enter a title.');
+      return;
+    }
+    if (!currentUser || !currentUser.uid || currentUser.uid === 'guest') {
+      setUploadError('Please sign in with Google before publishing a video.');
+      onOpenAuth?.();
+      return;
+    }
+
+    setUploadError(null);
+    setIsUploading(true);
+    setUploadProgress(5);
+    adMobManager.setWorkflowBusy('upload', true);
+
+    try {
+      const res = await submitVlog({
+        uid: currentUser.uid,
+        creatorName: currentUser.displayName || 'JoyEarn Creator',
+        creatorPhotoURL: currentUser.photoURL || '',
+        title: uploadTitle.trim(),
+        description: uploadTitle.trim(),
+        category: CATEGORY_MAP[uploadCategory] || 'learning',
+        videoType: 'upload',
+        videoBlob: selectedFile,
+        isShort: true,
+        fileSizeMb: Number((selectedFile.size / (1024 * 1024)).toFixed(2)),
+        onUploadProgress: (pct) => setUploadProgress(pct),
+      });
+
+      if (!res.success || !res.vlog) {
+        warning();
+        setUploadError(res.error || 'Upload failed. Please check your connection and try again.');
+        setIsUploading(false);
+        return;
+      }
+
+      soundService.playFanfare();
+      success();
+      setUploadProgress(100);
+      setUploadSuccess(true);
+      onVlogPublished?.(res.vlog);
+      setTimeout(() => {
+        setUploadSuccess(false);
+        setIsUploading(false);
+        cleanupPreview();
+        setSelectedFile(null);
+        setSelectedVideoName(null);
+        setActiveTab('feed');
+        setUploadTitle('');
+      }, 1500);
+    } catch (err: any) {
+      warning();
+      setUploadError(err?.message || 'Upload failed. Please try again.');
+      setIsUploading(false);
+    } finally {
+      adMobManager.setWorkflowBusy('upload', false);
+    }
   };
 
   return (
@@ -245,22 +370,67 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
                     {seniorMode ? 'کیمرہ کھولیں اور لائیو ویڈیو بنائیں' : 'Open Camera & Record Live Video'}
                   </div>
                   <div className="text-[10px] text-pink-100 mt-0.5">
-                    {seniorMode ? '۶۰ سیکنڈ تک ویڈیو ریکارڈ کریں اور +۱۰۰ پوائنٹس کمائیں' : 'Record up to 60s educational vlog & earn +100 JoyPoints!'}
+                    {seniorMode ? '۶۰ سیکنڈ تک ویڈیو ریکارڈ کریں اور شیئر کریں' : 'Record up to 60s educational vlog with live camera'}
                   </div>
                 </div>
               )}
 
               <form onSubmit={handleUpload} className="space-y-4">
-                <div className="border-2 border-dashed border-slate-700 rounded-2xl p-5 text-center space-y-2 hover:border-rose-500 transition-colors">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="video/*"
+                  onChange={handleFileChange}
+                  className="hidden"
+                />
+                {previewUrl && (
+                  <div className="aspect-video w-full rounded-2xl overflow-hidden bg-black border border-slate-800">
+                    <video
+                      ref={previewVideoRef}
+                      src={previewUrl}
+                      controls
+                      playsInline
+                      className="w-full h-full object-contain"
+                    />
+                  </div>
+                )}
+                <button
+                  type="button"
+                  disabled={isUploading}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="w-full border-2 border-dashed border-slate-700 rounded-2xl p-5 text-center space-y-2 hover:border-rose-500 transition-colors cursor-pointer disabled:opacity-50"
+                >
                   <Upload className="w-7 h-7 text-rose-500 mx-auto" />
-                  <div className="text-xs font-black text-white">Select Existing Educational Video File</div>
+                  <div className="text-xs font-black text-white">
+                    {selectedVideoName || 'Select Existing Educational Video File'}
+                  </div>
                   <div className="text-[10px] text-slate-400">MP4, WebM, MOV up to 60 seconds (Max 50MB)</div>
-                </div>
+                </button>
+                {isUploading && (
+                  <div className="p-2.5 bg-slate-950 border border-pink-500/40 rounded-xl space-y-1.5">
+                    <div className="flex items-center justify-between text-xs font-bold text-pink-300">
+                      <span>Uploading video...</span>
+                      <span className="tabular-nums">{uploadProgress}%</span>
+                    </div>
+                    <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-rose-500 transition-all duration-200"
+                        style={{ width: `${Math.max(4, uploadProgress)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+                {uploadError && (
+                  <div className="p-2.5 bg-rose-500/20 border border-rose-500/40 rounded-xl text-xs text-rose-300 font-bold">
+                    {uploadError}
+                  </div>
+                )}
 
               <div className="space-y-1">
                 <label className="text-xs font-bold text-slate-300">Vlog Title / Topic</label>
                 <input
                   type="text"
+                  disabled={isUploading}
                   value={uploadTitle}
                   onChange={(e) => setUploadTitle(e.target.value)}
                   placeholder="e.g., Quick Mental Math or Science Fact"
@@ -272,6 +442,7 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
               <div className="space-y-1">
                 <label className="text-xs font-bold text-slate-300">Category</label>
                 <select
+                  disabled={isUploading}
                   value={uploadCategory}
                   onChange={(e) => setUploadCategory(e.target.value)}
                   className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white outline-none"
@@ -286,14 +457,15 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
               {uploadSuccess ? (
                 <div className="p-3 bg-emerald-500/20 border border-emerald-500 rounded-xl flex items-center justify-center gap-2 text-xs text-emerald-400 font-bold">
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>Vlog Uploaded Successfully! (+50 JoyPoints)</span>
+                  <span>Your vlog has been uploaded successfully.</span>
                 </div>
               ) : (
                 <button
                   type="submit"
-                  className="w-full py-3 bg-rose-600 hover:bg-rose-500 text-white font-black text-xs rounded-xl shadow-md transition-colors"
+                  disabled={isUploading}
+                  className="w-full py-3 bg-rose-600 hover:bg-rose-500 text-white font-black text-xs rounded-xl shadow-md transition-colors disabled:opacity-50"
                 >
-                  Publish Educational Vlog
+                  {isUploading ? `Uploading ${uploadProgress}%` : uploadError ? 'Retry Upload' : 'Upload Video'}
                 </button>
               )}
             </form>

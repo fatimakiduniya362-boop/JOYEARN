@@ -25,7 +25,8 @@ import {
   Calendar,
   History,
   Trophy,
-  Star
+  Star,
+  Tv
 } from 'lucide-react';
 import { TransactionRecord, AppUser, WithdrawalRequest } from '../types';
 import { soundService } from '../services/soundService';
@@ -48,8 +49,12 @@ import {
   PAYOUT_REVIEW_TEXT,
   PAYOUT_REVIEW_NOTICE,
   getConfiguredPointsPerDollar,
+  eligiblePointsToUsd,
 } from '../config/paymentConfig';
 import { calculatePayoutFee } from '../services/monthlyPoolService';
+import { adMobManager } from '../services/adMobService';
+import { AdMobRewardedModal, VerifiedRewardedAdCallbackPayload } from './AdMobRewardedModal';
+import { ADMIN_EMAIL } from './AdminWithdrawalModal';
 
 export {
   DAILY_MAX_POINTS,
@@ -82,10 +87,14 @@ interface WalletPageProps {
   points: number;
   todayPoints: number;
   totalJoyPointsEarned?: number;
+  activityXp?: number;
+  convertedDollarBalance?: number;
   completedTasksCount?: number;
   transactions: TransactionRecord[];
   onEarnPoints: (points: number, reason: string) => void;
+  onVerifiedRewardedAd?: (verified: VerifiedRewardedAdCallbackPayload) => void;
   onDeductPoints?: (points: number, reason: string) => void;
+  onWithdrawalSubmitted?: (cashAmount: number, pointsDeducted: number, trackingId: string) => void;
   seniorMode: boolean;
   currentUser: AppUser | null;
   onOpenAdminPortal?: () => void;
@@ -100,10 +109,14 @@ export const WalletPage: React.FC<WalletPageProps> = ({
   points,
   todayPoints,
   totalJoyPointsEarned = 0,
+  activityXp = 0,
+  convertedDollarBalance = 0,
   completedTasksCount = 0,
   transactions,
-  onEarnPoints,
+  onEarnPoints: _onEarnPoints,
+  onVerifiedRewardedAd,
   onDeductPoints,
+  onWithdrawalSubmitted,
   seniorMode,
   currentUser,
   onOpenAdminPortal,
@@ -136,9 +149,6 @@ export const WalletPage: React.FC<WalletPageProps> = ({
     return 0;
   });
 
-  const [simulatedAdPlaying, setSimulatedAdPlaying] = useState(false);
-  const [simulatedAdSeconds, setSimulatedAdSeconds] = useState(5);
-
   // Payout Method & Saved Details State
   const [withdrawalMethod, setWithdrawalMethod] = useState<'Easypaisa' | 'JazzCash' | 'Bank' | 'PayPal'>('Easypaisa');
   const [withdrawalAccount, setWithdrawalAccount] = useState('');
@@ -162,17 +172,30 @@ export const WalletPage: React.FC<WalletPageProps> = ({
     }
   });
 
-  // Approved USD Balance credited upon admin monthly pool publication
-  const approvedBalanceUSD = typeof currentUser?.approvedBalanceUSD === 'number' ? currentUser.approvedBalanceUSD : 0;
+  // Dollar balance ONLY converts strictly from valid eligible points (10,000 = $1.00 USD)
+  const maxEligibleUsdCap = eligiblePointsToUsd(Math.max(totalJoyPointsEarned, points));
+  const approvedBalanceUSD = Math.min(
+    maxEligibleUsdCap,
+    Math.max(
+      typeof convertedDollarBalance === 'number' ? convertedDollarBalance : 0,
+      eligiblePointsToUsd(points)
+    )
+  );
 
   // Withdrawal Amount State (in USD, min $100, max $500 per request)
   const [withdrawalAmountUSD, setWithdrawalAmountUSD] = useState<number>(() => {
     return Math.max(MIN_WITHDRAW_USD, Math.min(approvedBalanceUSD, MAX_WITHDRAW_USD_PER_REQUEST));
   });
 
-  // Review & Confirmation Step Modal
+  // Review & Confirmation Step Modal + Verified Rewarded Ad Modal
   const [showReviewStep, setShowReviewStep] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [showRewardedAdModal, setShowRewardedAdModal] = useState(false);
+
+  useEffect(() => {
+    adMobManager.setWorkflowBusy('checkout', showReviewStep || isSubmitting);
+    return () => adMobManager.setWorkflowBusy('checkout', false);
+  }, [showReviewStep, isSubmitting]);
   const [withdrawalSuccessVoucher, setWithdrawalSuccessVoucher] = useState<{
     id: string;
     amountDollars: string;
@@ -206,29 +229,52 @@ export const WalletPage: React.FC<WalletPageProps> = ({
   const [withdrawalNotice, setWithdrawalNotice] = useState<string | null>(null);
   const [withdrawalError, setWithdrawalError] = useState<string | null>(null);
 
-  // Requirements Checklist calculations
+  const currentMonthStr = new Date().toISOString().slice(0, 7);
+
+  // Requirements Checklist calculations (strict real timestamps & distinct active days — zero fake floors)
   const userAccountAgeDays = useMemo(() => {
     try {
-      const created = localStorage.getItem('joyearn_account_created_at');
-      if (created) {
-        const diff = Math.floor((Date.now() - new Date(created).getTime()) / (1000 * 60 * 60 * 24));
-        return Math.max(diff, 10);
+      const uidKey = currentUser?.uid || 'guest';
+      const userScopedKey = `joyearn_account_created_at_${uidKey}`;
+      let created = localStorage.getItem(userScopedKey) || localStorage.getItem('joyearn_account_created_at');
+      if (!created) {
+        created = new Date().toISOString();
+        localStorage.setItem(userScopedKey, created);
+        if (!localStorage.getItem('joyearn_account_created_at')) {
+          localStorage.setItem('joyearn_account_created_at', created);
+        }
+        return 0;
       }
-    } catch {}
-    return 14;
-  }, []);
+      const createdMs = Date.parse(created);
+      if (Number.isNaN(createdMs)) return 0;
+      const diff = Math.floor((Date.now() - createdMs) / (1000 * 60 * 60 * 24));
+      return Math.max(0, diff);
+    } catch {
+      return 0;
+    }
+  }, [currentUser?.uid]);
 
   const userActiveDaysThisMonth = useMemo(() => {
     try {
-      const days = parseInt(localStorage.getItem('joyearn_active_days_month') || '18', 10);
-      return Math.max(days, 18);
+      const uidKey = currentUser?.uid || 'guest';
+      const activeDatesKey = `joyearn_active_dates_${uidKey}_${currentMonthStr}`;
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const raw = localStorage.getItem(activeDatesKey);
+      const parsed: unknown = raw ? JSON.parse(raw) : [];
+      const dates = Array.isArray(parsed)
+        ? parsed.filter((d): d is string => typeof d === 'string' && d.startsWith(currentMonthStr))
+        : [];
+      if (!dates.includes(todayIso)) {
+        dates.push(todayIso);
+        localStorage.setItem(activeDatesKey, JSON.stringify(dates));
+      }
+      return dates.length;
     } catch {
-      return 18;
+      return 0;
     }
-  }, []);
+  }, [currentUser?.uid, currentMonthStr]);
 
   const pendingRequestsCount = userWithdrawals.filter((w) => w.status === 'Pending' || w.status === 'Submitted' || w.status === 'Under review').length;
-  const currentMonthStr = new Date().toISOString().slice(0, 7);
   const monthlyWithdrawalsCount = userWithdrawals.filter(
     (w) => w.createdAt && w.createdAt.slice(0, 7) === currentMonthStr && w.status !== 'Rejected'
   ).length;
@@ -319,19 +365,6 @@ export const WalletPage: React.FC<WalletPageProps> = ({
       setTimeout(() => setWithdrawalError(null), 6000);
     }
   };
-
-  useEffect(() => {
-    if (simulatedAdPlaying && simulatedAdSeconds === 0) {
-      setSimulatedAdPlaying(false);
-      soundService.playCoin();
-      success();
-      try {
-        localStorage.setItem('joyearn_last_rewarded_video_time', String(Date.now()));
-      } catch {}
-      setCooldownRemaining(REWARDED_VIDEO_COOLDOWN_SECONDS);
-      onEarnPoints(50, 'Watched Rewarded Family Partner Ad');
-    }
-  }, [simulatedAdPlaying, simulatedAdSeconds, onEarnPoints, success]);
 
   // Export Transaction History as a downloadable CSV file
   const handleExportCSV = () => {
@@ -519,12 +552,12 @@ export const WalletPage: React.FC<WalletPageProps> = ({
     try {
       const feeCalc = calculatePayoutFee(withdrawalAmountUSD);
 
-      // 1. Submit to Firestore cloud / audit service
-      await submitWithdrawalRequestToCloud({
+      // 1. Submit atomically to Firestore cloud / audit service
+      const submittedReq = await submitWithdrawalRequestToCloud({
         userUid: currentUser?.uid || 'device_user',
         userName: withdrawalAccountTitle.trim(),
         userEmail: currentUser?.email || 'user@joyearn.com',
-        points: Math.round(withdrawalAmountUSD * getConfiguredPointsPerDollar()), // active 8,000-10,000 pts/$1 logging reference
+        points: Math.round(withdrawalAmountUSD * getConfiguredPointsPerDollar()), // 10,000 eligible pts = $1.00 USD
         cashAmount: feeCalc.gross,
         feePercent: feeCalc.feePercent,
         feeAmount: feeCalc.feeAmount,
@@ -533,15 +566,28 @@ export const WalletPage: React.FC<WalletPageProps> = ({
         paymentMethod: withdrawalMethod === 'Bank' ? `Bank (${withdrawalBankName})` : withdrawalMethod,
         accountDetails: withdrawalAccount.trim(),
         accountName: withdrawalAccountTitle.trim(),
-        status: 'Pending',
+        status: 'Submitted',
       });
+
+      if (onWithdrawalSubmitted) {
+        onWithdrawalSubmitted(
+          submittedReq.cashAmount || feeCalc.gross,
+          submittedReq.points,
+          submittedReq.id || uniqueTxId
+        );
+      } else if (onDeductPoints) {
+        onDeductPoints(
+          submittedReq.points,
+          `Withdrawal Request: ${withdrawalMethod} ($${feeCalc.gross.toFixed(2)})`
+        );
+      }
 
       soundService.playFanfare();
       heavy();
 
       // 2. Set success confirmation voucher
       setWithdrawalSuccessVoucher({
-        id: uniqueTxId,
+        id: submittedReq.id || uniqueTxId,
         amountDollars: feeCalc.gross.toFixed(2),
         feeDollars: feeCalc.feeAmount.toFixed(2),
         netDollars: feeCalc.netAmount.toFixed(2),
@@ -564,7 +610,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
       fetchMyWithdrawals().catch(() => {});
 
       // Reset withdrawal amount
-      const remainingApproved = Math.max(0, approvedBalanceUSD - withdrawalAmountUSD);
+      const remainingApproved = Math.max(0, approvedBalanceUSD - feeCalc.gross);
       setWithdrawalAmountUSD(Math.max(MIN_WITHDRAW_USD, Math.min(remainingApproved, MAX_WITHDRAW_USD_PER_REQUEST)));
 
     } catch (err: any) {
@@ -575,11 +621,11 @@ export const WalletPage: React.FC<WalletPageProps> = ({
     }
   };
 
-  // Real computed USD & period summaries (strictly from real user data using active 8,000-10,000 pts/$1 rate)
+  // Real computed USD & period summaries (strictly 10,000 verified ad points = $1.00 USD; $0 below 10,000)
   const activePointsPerDollar = getConfiguredPointsPerDollar();
   const effectiveLifetimePoints = Math.max(totalJoyPointsEarned, points);
-  const availablePointsUSD = points / activePointsPerDollar;
-  const totalEarnedUSD = effectiveLifetimePoints / activePointsPerDollar;
+  const availablePointsUSD = approvedBalanceUSD;
+  const totalEarnedUSD = eligiblePointsToUsd(effectiveLifetimePoints);
 
   const { thisWeekUSD, thisMonthUSD } = useMemo(() => {
     const now = Date.now();
@@ -589,7 +635,8 @@ export const WalletPage: React.FC<WalletPageProps> = ({
     let monthPts = 0;
 
     for (const tx of transactions) {
-      if (tx.type !== 'earn' || typeof tx.points !== 'number' || tx.points <= 0) continue;
+      if (tx.type !== 'earn' || typeof tx.points !== 'number' || tx.points !== 1) continue;
+      if (/activity xp|quiz|game|wheel|chest|invite/i.test(tx.title || '')) continue;
       if (tx.date === 'Just now' || tx.date === 'Today') {
         weekPts += tx.points;
         monthPts += tx.points;
@@ -603,8 +650,8 @@ export const WalletPage: React.FC<WalletPageProps> = ({
     }
 
     return {
-      thisWeekUSD: Math.max(todayPoints, weekPts) / activePointsPerDollar,
-      thisMonthUSD: Math.max(todayPoints, monthPts) / activePointsPerDollar,
+      thisWeekUSD: eligiblePointsToUsd(Math.max(todayPoints, weekPts), activePointsPerDollar),
+      thisMonthUSD: eligiblePointsToUsd(Math.max(todayPoints, monthPts), activePointsPerDollar),
     };
   }, [transactions, todayPoints, activePointsPerDollar]);
 
@@ -660,7 +707,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
 
           {/* Right: Admin Portal (owner only), Search, Notification Bell, Profile Avatar */}
           <div className="flex items-center gap-2.5">
-            {currentUser?.email?.trim().toLowerCase() === 'romeelajutt23@gmail.com' &&
+            {currentUser?.email?.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase() &&
               onOpenAdminPortal && (
                 <button
                   type="button"
@@ -813,16 +860,21 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                 <span className="text-sm font-extrabold text-pink-100">USD</span>
               </div>
 
-              {/* Permanent Lifetime JoyPoints Pill */}
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 backdrop-blur-xs border border-white/25 text-xs font-extrabold">
-                <span>⭐</span>
-                <span className="tabular-nums">{points.toLocaleString()} JoyPoints</span>
+              {/* Permanent Lifetime Eligible JoyPoints & Activity XP Separation */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 backdrop-blur-xs border border-white/25 text-xs font-extrabold">
+                  <span>⭐</span>
+                  <span className="tabular-nums">{points.toLocaleString()} Eligible Pts</span>
+                </div>
+                <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/20 border border-white/15 text-[11px] font-bold text-pink-50">
+                  <span className="tabular-nums">{activityXp.toLocaleString()} Activity XP (0 USD)</span>
+                </div>
               </div>
 
-              {/* Clear Separation: Approved Withdrawable Cash */}
+              {/* Clear Separation: Eligible USD Balance */}
               <p className="text-[11px] font-bold text-pink-100/95 pt-0.5">
-                Approved Cash: <span className="text-white font-black">${approvedBalanceUSD.toFixed(2)} USD</span>
-                {canWithdraw ? ' • Ready to Withdraw' : ` • Min $${MIN_WITHDRAW_USD} USD`}
+                Converted USD: <span className="text-white font-black">${approvedBalanceUSD.toFixed(2)} USD</span>
+                {canWithdraw ? ' • Ready to Withdraw' : ` • 10,000 Eligible Pts = $1.00 (Min $${MIN_WITHDRAW_USD})`}
               </p>
             </div>
           </div>
@@ -1133,7 +1185,46 @@ export const WalletPage: React.FC<WalletPageProps> = ({
       {/* TAB 1: OVERVIEW & BOOSTS */}
       {activeTab === 'overview' && (
         <div className="p-3 space-y-3 animate-fadeIn">
-          {/* Policy & Ad Separation Notice (AdMob kept strictly separate from cash-convertible rewards) */}
+          {/* Policy & Rewarded Ad Earning Card */}
+          <div className="bg-gradient-to-br from-rose-50 via-pink-50 to-amber-50 rounded-3xl p-4 border-2 border-pink-200 space-y-2.5 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Tv className="w-4 h-4 text-[#ec0078] shrink-0" />
+                <h3 className="text-xs font-black text-slate-900 uppercase tracking-wide">
+                  Watch Verified Rewarded Ad
+                </h3>
+              </div>
+              <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                +1 Eligible Pt / Ad
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              Earn <strong className="text-[#ec0078]">+1 Eligible Point</strong> only when a Google AdMob Rewarded Ad finishes and verifies via SDK. Rate is locked at <strong className="text-[#ec0078]">{activePointsPerDollar.toLocaleString()} Eligible Points = $1.00 USD</strong>. Activity XP from quizzes, games, and check-ins stays non-cash ($0.00).
+            </p>
+            <button
+              type="button"
+              disabled={cooldownRemaining > 0}
+              onClick={() => {
+                soundService.playClick();
+                setShowRewardedAdModal(true);
+              }}
+              className={`w-full py-2.5 rounded-2xl font-black text-xs flex items-center justify-center gap-2 tap-bounce shadow-sm ${
+                cooldownRemaining > 0
+                  ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                  : 'bg-gradient-to-r from-[#ff1b8d] to-[#d9006c] text-white hover:brightness-105'
+              }`}
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>
+                {cooldownRemaining > 0
+                  ? `Next Ad Ready in ${cooldownRemaining}s`
+                  : seniorMode
+                  ? 'مکمل اشتہار دیکھیں (+1 اہل پوائنٹ)'
+                  : 'Watch Verified Rewarded Ad (+1 Eligible Pt)'}
+              </span>
+            </button>
+          </div>
+
           <div className="bg-[#fdf2f8] rounded-3xl p-4 border border-pink-100 space-y-1.5">
             <div className="flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-[#ec0078] shrink-0" />
@@ -1142,7 +1233,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
               </h3>
             </div>
             <p className="text-[11px] text-slate-600 leading-relaxed">
-              Active conversion rate: <strong className="text-[#ec0078]">{activePointsPerDollar.toLocaleString()} JoyPoints = $1.00 USD</strong> (configurable between 8,000–10,000 Pts/$1). Minimum withdrawal is strictly <strong>${MIN_WITHDRAW_USD}.00 USD</strong>, and all EasyPaisa, JazzCash, and Bank details require manual admin verification before payment. AdMob advertising is strictly separate from cash-convertible rewards.
+              Fixed conversion rate: <strong className="text-[#ec0078]">{activePointsPerDollar.toLocaleString()} Eligible Points = $1.00 USD</strong> (20,000 = $2, 50,000 = $5, 100,000 = $10). Minimum withdrawal is strictly <strong>${MIN_WITHDRAW_USD}.00 USD</strong>, and all EasyPaisa, JazzCash, and Bank details require manual admin verification before payment.
             </p>
           </div>
 
@@ -1866,7 +1957,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                       {/* Contact support button */}
                       <div className="pt-1 flex justify-end">
                         <a
-                          href={`mailto:romeelajutt23@gmail.com?subject=JoyEarn Withdrawal Inquiry - ${w.id}&body=Hello JoyEarn Support,%0D%0A%0D%0AMy withdrawal request ID is: ${w.id}%0D%0AAccount Title: ${w.accountName || ''}%0D%0APayout Method: ${w.paymentMethod || ''}%0D%0ANet Amount: $${net.toFixed(2)} USD%0D%0A%0D%0APlease assist with my request.`}
+                          href={`mailto:joyearnlearner@gmail.com?subject=JoyEarn Withdrawal Inquiry - ${w.id}&body=Hello JoyEarn Support,%0D%0A%0D%0AMy withdrawal request ID is: ${w.id}%0D%0AAccount Title: ${w.accountName || ''}%0D%0APayout Method: ${w.paymentMethod || ''}%0D%0ANet Amount: $${net.toFixed(2)} USD%0D%0A%0D%0APlease assist with my request.`}
                           className="text-[10px] font-bold text-sky-600 hover:text-sky-800 hover:underline tap-bounce"
                         >
                           Contact support about this request ✉
@@ -1917,28 +2008,29 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                 <p className="text-[11px] text-slate-400">
                   {walletSearchQuery.trim()
                     ? `No ledger entries matched "${walletSearchQuery.trim()}".`
-                    : 'Complete daily quizzes, watch tutorials, or check in to start accumulating verified JoyPoints.'}
+                    : 'Watch completed, SDK-verified Google AdMob rewarded ads (+1 eligible point each) to start accumulating verified JoyPoints.'}
                 </p>
               </div>
             ) : (
               <div className="space-y-2">
                 {filteredTransactions.map((tx) => {
                   const isPositive = tx.points >= 0;
+                  const isPendingStatus = tx.status === 'Pending';
                   return (
                     <div
                       key={tx.id}
                       className="p-3 bg-white rounded-2xl border border-slate-200/90 shadow-2xs flex items-center justify-between gap-3"
                     >
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span
-                            className={`text-[9px] font-black uppercase px-1.5 py-0.2 rounded-md ${
+                            className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded-md ${
                               tx.status === 'Completed'
                                 ? 'bg-emerald-100 text-emerald-800'
                                 : 'bg-amber-100 text-amber-800'
                             }`}
                           >
-                            {tx.status}
+                            {isPendingStatus ? 'Reward Pending Verification' : tx.status}
                           </span>
                           <span className="text-[10px] text-slate-400 font-medium">
                             {tx.date}
@@ -1947,6 +2039,9 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                         <h4 className="font-bold text-xs text-slate-900 truncate mt-0.5">
                           {tx.title}
                         </h4>
+                        <div className="text-[9px] font-mono text-slate-400 truncate mt-0.5">
+                          Ref: {tx.id}
+                        </div>
                       </div>
 
                       <span
@@ -1964,6 +2059,29 @@ export const WalletPage: React.FC<WalletPageProps> = ({
           </div>
         </div>
       )}
+
+      {/* DEDICATED WALLET BOTTOM IMPORTANT NOTE CARD (EN + UR) */}
+      <section
+        aria-label={seniorMode ? 'والٹ کا اہم نوٹ' : 'Wallet Important Note'}
+        className="bg-amber-50/95 border-2 border-amber-300 rounded-3xl p-4 shadow-xs space-y-2.5"
+      >
+        <div className="flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+          <h3 className="text-xs font-black uppercase tracking-wider text-amber-900">
+            {seniorMode ? 'اہم نوٹ — انعام اور رقم نکالنے کے اصول' : 'Important Note — Reward & Withdrawal Rules'}
+          </h3>
+        </div>
+        <ul className="space-y-1 text-[11px] font-semibold text-amber-950 leading-relaxed list-disc pl-4">
+          <li>1 verified ad = 1 point</li>
+          <li>10,000 points = $1</li>
+          <li>$100 minimum withdrawal</li>
+          <li>1,000,000 points required for $100</li>
+          <li>Verification required before withdrawal</li>
+        </ul>
+        <p className="text-[11px] font-bold text-amber-900/90 leading-relaxed pt-1 border-t border-amber-200/80" dir="rtl">
+          اہم نوٹ: 1 تصدیق شدہ اشتہار = 1 پوائنٹ • 10,000 پوائنٹس = $1 • کم از کم رقم نکالنے کی حد $100 (1,000,000 پوائنٹس لازمی) • رقم نکالنے سے پہلے مکمل تصدیق ضروری ہے۔
+        </p>
+      </section>
 
       {/* MODAL 1: STEP 3 REVIEW & FINAL CONFIRMATION MODAL */}
       {showReviewStep && (
@@ -2245,6 +2363,25 @@ export const WalletPage: React.FC<WalletPageProps> = ({
           </div>
         </div>
       )}
+      <AdMobRewardedModal
+        isOpen={showRewardedAdModal}
+        onClose={() => setShowRewardedAdModal(false)}
+        onRewardEarned={(_pts, verified) => {
+          if (verified?.sdkVerified && verified.adStatus === 'reward_earned') {
+            onVerifiedRewardedAd?.(verified);
+            try {
+              localStorage.setItem('joyearn_last_rewarded_video_time', String(Date.now()));
+            } catch {}
+            setCooldownRemaining(REWARDED_VIDEO_COOLDOWN_SECONDS);
+            setWithdrawalNotice('+1 Verified Eligible Point credited to your wallet!');
+          }
+          setShowRewardedAdModal(false);
+        }}
+        format="rewarded"
+        placement="wallet_verified_rewarded"
+        userUid={currentUser?.uid || null}
+        seniorMode={seniorMode}
+      />
     </div>
   );
 };

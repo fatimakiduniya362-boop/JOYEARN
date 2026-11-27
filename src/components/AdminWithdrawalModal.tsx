@@ -64,6 +64,7 @@ import {
   markSponsorEnquiryContacted,
   isSponsorAdRunning
 } from '../services/sponsorAdsService';
+import { AdminAppUpdatePanel } from './AdminAppUpdatePanel';
 import {
   AdminVideo,
   ParsedBulkVideoResult,
@@ -116,7 +117,7 @@ import { soundService } from '../services/soundService';
 // ============================================================================
 // 🔑 ADMIN CONFIGURATION - SPECIFY AUTHORIZED ADMIN EMAIL
 // ============================================================================
-export const ADMIN_EMAIL = 'romeelajutt23@gmail.com';
+export const ADMIN_EMAIL = 'joyearnlearner@gmail.com';
 
 interface AdminWithdrawalModalProps {
   isOpen: boolean;
@@ -137,6 +138,7 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
     | 'points_settings'
     | 'wallet_settings'
     | 'features'
+    | 'app_updates'
     | 'packages'
     | 'sponsor_requests'
     | 'sponsor_ads'
@@ -268,41 +270,16 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
   const [launchDateSavedSuccess, setLaunchDateSavedSuccess] = useState(false);
   const [launchDateError, setLaunchDateError] = useState<string | null>(null);
 
-  const [ownerPasswordInput, setOwnerPasswordInput] = useState('');
-  const [ownerPasswordError, setOwnerPasswordError] = useState<string | null>(null);
-  const [isUnlockedWithPassword, setIsUnlockedWithPassword] = useState(() => {
-    try {
-      return localStorage.getItem('joyearn_owner_unlocked') === 'true';
-    } catch {
-      return false;
-    }
-  });
-
-  const handleUnlockWithPassword = (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = ownerPasswordInput.trim().toLowerCase();
-    if (clean === 'joyearn2026' || clean === 'owner2026' || clean === 'fatima362') {
-      soundService.playFanfare();
-      setIsUnlockedWithPassword(true);
-      try {
-        localStorage.setItem('joyearn_owner_unlocked', 'true');
-        localStorage.setItem('joyearn_admin_override', 'true');
-      } catch {}
-      setOwnerPasswordError(null);
-    } else {
-      soundService.playWrong();
-      setOwnerPasswordError('Incorrect owner password. Default is: joyearn2026');
-    }
-  };
-
   const activeOwnerEmail = (appSettingsService.getSettings().general?.ownerEmail || ADMIN_EMAIL).trim().toLowerCase();
-  const isOwnerEmailMatch =
-    Boolean(currentUserEmail && (
-      currentUserEmail.trim().toLowerCase() === activeOwnerEmail ||
-      currentUserEmail.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase()
-    ));
+  const isOwnerEmailMatch = Boolean(
+    currentUserEmail &&
+      (
+        currentUserEmail.trim().toLowerCase() === activeOwnerEmail ||
+        currentUserEmail.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase()
+      )
+  );
 
-  const isAdmin = isOwnerEmailMatch || isUnlockedWithPassword;
+  const isAdmin = isOwnerEmailMatch;
 
   // Fetch withdrawals with pagination (50 items per query)
   const fetchWithdrawals = async () => {
@@ -813,16 +790,6 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
     }
   };
 
-  if (!isOpen) return null;
-
-  // Monthly Financial & Pool Summary Calculations using computeMonthlyPoolMetrics
-  const monthlyMetrics = computeMonthlyPoolMetrics(selectedMonth, requests, allRevenues);
-
-  const filteredRequests = requests.filter((r) => {
-    if (filter === 'All') return true;
-    return r.status === filter;
-  });
-
   const adminVideoCategories = useMemo(() => {
     const set = new Set<string>();
     set.add('All');
@@ -836,6 +803,16 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
     if (adminVideoFilter === 'All') return adminVideos;
     return adminVideos.filter((v) => v.category === adminVideoFilter);
   }, [adminVideos, adminVideoFilter]);
+
+  if (!isOpen || !isAdmin) return null;
+
+  // Monthly Financial & Pool Summary Calculations using computeMonthlyPoolMetrics
+  const monthlyMetrics = computeMonthlyPoolMetrics(selectedMonth, requests, allRevenues);
+
+  const filteredRequests = requests.filter((r) => {
+    if (filter === 'All') return true;
+    return r.status === filter;
+  });
 
   return (
     <div className="fixed inset-0 z-70 flex items-center justify-center bg-black/85 backdrop-blur-md p-3 animate-in fade-in duration-200">
@@ -925,6 +902,20 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
             }`}
           >
             <span>🎛️ Feature Switches</span>
+          </button>
+
+          <button
+            onClick={() => {
+              soundService.playClick();
+              setActiveAdminTab('app_updates');
+            }}
+            className={`px-3.5 py-3 text-center transition-all flex items-center justify-center gap-1.5 border-b-2 shrink-0 ${
+              activeAdminTab === 'app_updates'
+                ? 'border-emerald-500 text-emerald-400 bg-slate-800/90 font-black'
+                : 'border-transparent text-slate-400 hover:text-white'
+            }`}
+          >
+            <span>🚀 App Updates</span>
           </button>
 
           <button
@@ -3135,29 +3126,41 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
                 <div className="p-3 bg-slate-900 rounded-xl border border-slate-800 text-center">
                   <span className="text-[10px] uppercase font-bold text-slate-400 block">Banner</span>
                   <div className="text-lg font-black text-white font-mono mt-0.5">{todayImpressions.banner}</div>
-                  <span className="text-[10px] text-slate-500">Impressions</span>
+                  <span className="text-[10px] text-slate-500">Adaptive banner</span>
                 </div>
 
                 <div className="p-3 bg-slate-900 rounded-xl border border-slate-800 text-center">
                   <span className="text-[10px] uppercase font-bold text-slate-400 block">Native</span>
                   <div className="text-lg font-black text-white font-mono mt-0.5">{todayImpressions.native}</div>
-                  <span className="text-[10px] text-slate-500">In feed lists</span>
+                  <span className="text-[10px] text-slate-500">In feed cards</span>
                 </div>
 
                 <div className="p-3 bg-slate-900 rounded-xl border border-slate-800 text-center">
                   <span className="text-[10px] uppercase font-bold text-slate-400 block">Interstitial</span>
                   <div className="text-lg font-black text-amber-400 font-mono mt-0.5">{todayImpressions.interstitial}</div>
-                  <span className="text-[10px] text-slate-500">Full screen</span>
+                  <span className="text-[10px] text-slate-500">Natural breaks</span>
                 </div>
 
                 <div className="p-3 bg-slate-900 rounded-xl border border-slate-800 text-center">
                   <span className="text-[10px] uppercase font-bold text-slate-400 block">Rewarded</span>
                   <div className="text-lg font-black text-emerald-400 font-mono mt-0.5">{todayImpressions.rewarded}</div>
-                  <span className="text-[10px] text-slate-500">Opt-in bonus</span>
+                  <span className="text-[10px] text-slate-500">In-app perks</span>
+                </div>
+
+                <div className="p-3 bg-slate-900 rounded-xl border border-slate-800 text-center">
+                  <span className="text-[10px] uppercase font-bold text-slate-400 block">Rew. Interstitial</span>
+                  <div className="text-lg font-black text-pink-400 font-mono mt-0.5">{todayImpressions.rewarded_interstitial || 0}</div>
+                  <span className="text-[10px] text-slate-500">Transition perks</span>
+                </div>
+
+                <div className="p-3 bg-slate-900 rounded-xl border border-slate-800 text-center">
+                  <span className="text-[10px] uppercase font-bold text-slate-400 block">App Open</span>
+                  <div className="text-lg font-black text-sky-400 font-mono mt-0.5">{todayImpressions.app_open || 0}</div>
+                  <span className="text-[10px] text-slate-500">Foreground launch</span>
                 </div>
               </div>
             </div>
@@ -3302,6 +3305,12 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
                 </button>
               </div>
             </div>
+          </div>
+        )}
+
+        {activeAdminTab === 'app_updates' && (
+          <div className="flex-1 overflow-y-auto p-3.5">
+            <AdminAppUpdatePanel adminEmail={currentUserEmail || ADMIN_EMAIL} />
           </div>
         )}
 

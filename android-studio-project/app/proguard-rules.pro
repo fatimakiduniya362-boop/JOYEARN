@@ -17,6 +17,20 @@
 -dontwarn com.google.android.gms.ads.**
 -dontwarn com.google.android.ump.**
 
-# Preserve JoyEarn BuildConfig and native Ad/UMP controller
+# Preserve JoyEarn BuildConfig, Application, native Ad/UMP controller, CameraX & WebView bridges
 -keep class com.joyearn.rewards.learning.BuildConfig { *; }
+-keep class com.joyearn.rewards.learning.JoyEarnApplication { *; }
 -keep class com.joyearn.rewards.learning.JoyEarnAdsController { *; }
+-keep class com.joyearn.rewards.learning.AndroidAdMobBridge { *; }
+-keep class com.joyearn.rewards.learning.NativeCameraActivity { *; }
+-keep class com.joyearn.rewards.learning.JoyEarnWebChromeClient { *; }
+
+# Preserve CameraX & Camera2 implementation classes under R8
+-keep class androidx.camera.** { *; }
+-dontwarn androidx.camera.**
+
+# Preserve ML Kit Face Detection (100% on-device)
+-keep class com.google.mlkit.vision.face.** { *; }
+-keep class com.google.mlkit.vision.common.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.internal.mlkit_vision_face.**

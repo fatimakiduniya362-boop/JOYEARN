@@ -30,8 +30,11 @@ const getDailySegments = (): WheelSegment[] => {
 
 const SEGMENTS: WheelSegment[] = getDailySegments();
 
+import type { VerifiedRewardedAdCallbackPayload } from './AdMobRewardedModal';
+
 interface LuckyWheelModalProps {
   onEarnPoints: (points: number, reason: string) => void;
+  onVerifiedRewardedAd?: (verified: VerifiedRewardedAdCallbackPayload) => void;
   onClose: () => void;
   seniorMode: boolean;
   hasSpunToday: boolean;
@@ -41,6 +44,7 @@ interface LuckyWheelModalProps {
 
 export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
   onEarnPoints,
+  onVerifiedRewardedAd,
   onClose,
   seniorMode,
   hasSpunToday,
@@ -151,7 +155,7 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
   }, []);
 
   const handleSpin = () => {
-    if (isSpinning || hasSpunToday) return;
+    if (isSpinning || effectiveHasSpun) return;
 
     hapticService.medium();
     setIsSpinning(true);
@@ -196,12 +200,13 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
       // Trigger haptic vibration if available
       hapticService.vibrate([100, 50, 100, 50, 150]);
 
-      // Award points and notify app
+      // Award non-cash Activity XP and notify app
+      setExtraSpinUnlocked(false);
       onEarnPoints(
         chosenSegment.points,
         seniorMode
-          ? `لکی وہیل بونس: +${chosenSegment.points} پوائنٹس`
-          : `Lucky Wheel Bonus: +${chosenSegment.points} Points`
+          ? `لکی وہیل ایکٹیویٹی XP: +${chosenSegment.points} XP`
+          : `Lucky Wheel Activity XP: +${chosenSegment.points} XP`
       );
       // Trigger celebratory confetti for Lucky Wheel jackpot
       if (chosenSegment.points >= 50 || chosenSegment.id === 3) {
@@ -419,11 +424,14 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
           className="rounded-xl py-2 px-3 bg-slate-950 border border-amber-400/80 shadow-sm"
         />
 
-        {/* AdMob Rewarded Video Modal for Extra Spin */}
+        {/* AdMob Rewarded Video Modal for Extra Spin (+1 Eligible Point when SDK-verified) */}
         <AdMobRewardedModal
           isOpen={showRewardedModal}
           onClose={() => setShowRewardedModal(false)}
-          onRewardEarned={() => {
+          onRewardEarned={(_pts, verified) => {
+            if (verified?.sdkVerified && verified.adStatus === 'reward_earned') {
+              onVerifiedRewardedAd?.(verified);
+            }
             try {
               localStorage.setItem('joyearn_wheel_extra_spin_date', todayDateStr);
             } catch {}
@@ -433,7 +441,9 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
             setWinningSegment(null);
             setShowRewardedModal(false);
           }}
-          baseRewardPoints={0}
+          baseRewardPoints={1}
+          format="rewarded"
+          placement="lucky_wheel_extra_spin"
           seniorMode={seniorMode}
         />
       </div>

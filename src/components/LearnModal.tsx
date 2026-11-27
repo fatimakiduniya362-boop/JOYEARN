@@ -9,7 +9,7 @@ import {
 } from '../services/dailyQuizService';
 import { adMobManager } from '../services/adMobService';
 import { AdMobInterstitialModal } from './AdMobInterstitialModal';
-import { AdMobRewardedModal } from './AdMobRewardedModal';
+import { AdMobRewardedModal, VerifiedRewardedAdCallbackPayload } from './AdMobRewardedModal';
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   BookOpen,
@@ -62,6 +62,7 @@ interface DifficultyConfig {
 interface LearnModalProps {
   quizzes: QuizItem[];
   onEarnPoints: (points: number, reason: string) => void;
+  onVerifiedRewardedAd?: (verified: VerifiedRewardedAdCallbackPayload) => void;
   onClose: () => void;
   seniorMode: boolean;
   completedQuizIds?: string[];
@@ -121,6 +122,7 @@ export const DIFFICULTY_CONFIGS: DifficultyConfig[] = [
 export const LearnModal: React.FC<LearnModalProps> = ({
   quizzes,
   onEarnPoints,
+  onVerifiedRewardedAd,
   onClose,
   seniorMode,
   completedQuizIds: initialCompletedQuizIds = [],
@@ -548,7 +550,7 @@ export const LearnModal: React.FC<LearnModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Rewarded Video Bonus Option (AdMob) - Visible only when ADS_ENABLED is true */}
+                    {/* Rewarded Interstitial Non-Cash Study Perk Option */}
                     {adMobManager.getConfig().adsEnabled && !hasDoubledDailyPoints && (
                       <button
                         type="button"
@@ -556,7 +558,7 @@ export const LearnModal: React.FC<LearnModalProps> = ({
                         className="w-full max-w-xs mx-auto py-2.5 bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 font-black rounded-xl text-xs shadow-md tap-bounce flex items-center justify-center gap-2"
                       >
                         <Sparkles className="w-4 h-4 fill-slate-950" />
-                        <span>{seniorMode ? 'ویڈیو دیکھ کر پوائنٹس ڈبل کریں (2x)' : 'Watch Video to Double Points (2x)'}</span>
+                        <span>{seniorMode ? 'اشتہار دیکھ کر +1 کوئز ہنٹ حاصل کریں' : 'Watch Ad for +1 Bonus Quiz Hint'}</span>
                       </button>
                     )}
 
@@ -1323,23 +1325,36 @@ export const LearnModal: React.FC<LearnModalProps> = ({
         seniorMode={seniorMode}
       />
 
-      {/* AdMob Rewarded Video Modal for Double Points */}
+      {/* AdMob Rewarded Interstitial Modal for Study Hint + 1 Verified Eligible Point */}
       <AdMobRewardedModal
         isOpen={showRewarded}
         onClose={() => setShowRewarded(false)}
-        onRewardEarned={(bonus) => {
+        onRewardEarned={(_pts, verified) => {
+          if (verified?.sdkVerified && verified.adStatus === 'reward_earned') {
+            onVerifiedRewardedAd?.(verified);
+          }
           setHasDoubledDailyPoints(true);
-          onEarnPoints(bonus, 'Watched Sponsored Video: Doubled Quiz Points 🪙');
+          const nextCount = hintCountToday + 1;
+          setHintCountToday(nextCount);
+          try {
+            localStorage.setItem('joyearn_quiz_hints_today', JSON.stringify({ date: todayDateStr, count: nextCount }));
+          } catch {}
+          setShowRewarded(false);
         }}
-        baseRewardPoints={50}
+        baseRewardPoints={1}
+        format="rewarded_interstitial"
+        placement="learn_modal_bonus_hint"
         seniorMode={seniorMode}
       />
 
-      {/* AdMob Rewarded Video Modal for Quiz Hint */}
+      {/* AdMob Rewarded Video Modal for Quiz Hint + 1 Verified Eligible Point */}
       <AdMobRewardedModal
         isOpen={showHintRewardedModal}
         onClose={() => setShowHintRewardedModal(false)}
-        onRewardEarned={() => {
+        onRewardEarned={(_pts, verified) => {
+          if (verified?.sdkVerified && verified.adStatus === 'reward_earned') {
+            onVerifiedRewardedAd?.(verified);
+          }
           const nextCount = hintCountToday + 1;
           setHintCountToday(nextCount);
           try {
@@ -1357,7 +1372,9 @@ export const LearnModal: React.FC<LearnModalProps> = ({
           }
           setShowHintRewardedModal(false);
         }}
-        baseRewardPoints={0}
+        baseRewardPoints={1}
+        format="rewarded"
+        placement="learn_modal_question_hint"
         seniorMode={seniorMode}
       />
 

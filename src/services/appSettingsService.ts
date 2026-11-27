@@ -72,19 +72,19 @@ export const DEFAULT_APP_SETTINGS: FullAppSettings = {
     appLogo: '🌟',
     welcomeMessage: 'Learn, practice daily skills, and earn virtual JoyPoints!',
     themeColor: 'rose',
-    ownerEmail: 'romeelajutt23@gmail.com',
+    ownerEmail: 'joyearnlearner@gmail.com',
     ownerWhatsApp: '+923001234567',
   },
   points: {
     dailyCheckinPoints: 50,
-    dailyQuizPoints: 100,
-    dailyVideoPoints: 100,
-    luckyWheelMinPoints: 20,
-    luckyWheelMaxPoints: 500,
-    ludoWinPoints: 100,
-    vlogPublishPoints: 100,
+    dailyQuizPoints: 25,
+    dailyVideoPoints: 25,
+    luckyWheelMinPoints: 10,
+    luckyWheelMaxPoints: 100,
+    ludoWinPoints: 50,
+    vlogPublishPoints: 50,
     dailyMaxPointsCeiling: 2500,
-    pointsPerDollar: 8000,
+    pointsPerDollar: 10000,
   },
   wallet: {
     minWithdrawUSD: 100,
@@ -152,6 +152,7 @@ class AppSettingsService {
   }
 
   private loadFromLocalStorage() {
+    if (typeof localStorage === 'undefined') return;
     try {
       const saved = localStorage.getItem(LOCAL_STORAGE_SETTINGS_KEY);
       if (saved) {
@@ -160,14 +161,33 @@ class AppSettingsService {
           ...DEFAULT_APP_SETTINGS.general,
           ...(parsed.general || {}),
         };
-        if (migratedGeneral.ownerEmail?.trim().toLowerCase() === 'fatimakiduniya362@gmail.com') {
-          migratedGeneral.ownerEmail = 'romeelajutt23@gmail.com';
+        const rawOwnerEmail = migratedGeneral.ownerEmail?.trim().toLowerCase();
+        const isLegacyOwnerEmail =
+          rawOwnerEmail === 'fatimakiduniya362@gmail.com' ||
+          rawOwnerEmail === 'romeelajutt23@gmail.com';
+        if (isLegacyOwnerEmail) {
+          migratedGeneral.ownerEmail = 'joyearnlearner@gmail.com';
         }
+        const parsedPoints = parsed.points || {};
+        const isLegacyZeroPoints =
+          !parsed.settingsSchemaVersion &&
+          (parsedPoints.dailyCheckinPoints || 0) === 0 &&
+          (parsedPoints.dailyQuizPoints || 0) === 0 &&
+          (parsedPoints.dailyVideoPoints || 0) === 0 &&
+          (parsedPoints.luckyWheelMinPoints || 0) === 0 &&
+          (parsedPoints.luckyWheelMaxPoints || 0) === 0 &&
+          (parsedPoints.ludoWinPoints || 0) === 0 &&
+          (parsedPoints.vlogPublishPoints || 0) === 0;
         this.currentSettings = {
           ...DEFAULT_APP_SETTINGS,
           ...parsed,
           general: migratedGeneral,
-          points: { ...DEFAULT_APP_SETTINGS.points, ...(parsed.points || {}) },
+          points: {
+            ...DEFAULT_APP_SETTINGS.points,
+            ...(isLegacyZeroPoints ? DEFAULT_APP_SETTINGS.points : parsedPoints),
+            // Strictly enforce 10,000 eligible points = $1.00 USD
+            pointsPerDollar: 10000,
+          },
           wallet: {
             ...DEFAULT_APP_SETTINGS.wallet,
             ...(parsed.wallet || {}),
@@ -181,6 +201,9 @@ class AppSettingsService {
             ? parsed.packages
             : DEFAULT_APP_SETTINGS.packages,
         };
+        if (isLegacyZeroPoints || isLegacyOwnerEmail) {
+          this.saveToLocalStorage();
+        }
       }
     } catch (e) {
       console.warn('Could not read cached app settings:', e);
@@ -199,12 +222,34 @@ class AppSettingsService {
         settingsDocRef,
         (snap) => {
           if (snap.exists()) {
-            const data = snap.data() as Partial<FullAppSettings>;
+            const data = snap.data() as Partial<FullAppSettings> & { settingsSchemaVersion?: number };
+            const remotePoints = data.points || ({} as Partial<PointsSettings>);
+            const isLegacyRemoteZero =
+              !data.settingsSchemaVersion &&
+              (remotePoints.dailyCheckinPoints || 0) === 0 &&
+              (remotePoints.dailyQuizPoints || 0) === 0 &&
+              (remotePoints.dailyVideoPoints || 0) === 0 &&
+              (remotePoints.luckyWheelMinPoints || 0) === 0 &&
+              (remotePoints.luckyWheelMaxPoints || 0) === 0 &&
+              (remotePoints.ludoWinPoints || 0) === 0 &&
+              (remotePoints.vlogPublishPoints || 0) === 0;
+            const syncedGeneral = { ...DEFAULT_APP_SETTINGS.general, ...(data.general || {}) };
+            const syncedOwnerLower = syncedGeneral.ownerEmail?.trim().toLowerCase();
+            if (
+              syncedOwnerLower === 'fatimakiduniya362@gmail.com' ||
+              syncedOwnerLower === 'romeelajutt23@gmail.com'
+            ) {
+              syncedGeneral.ownerEmail = 'joyearnlearner@gmail.com';
+            }
             this.currentSettings = {
               ...DEFAULT_APP_SETTINGS,
               ...data,
-              general: { ...DEFAULT_APP_SETTINGS.general, ...(data.general || {}) },
-              points: { ...DEFAULT_APP_SETTINGS.points, ...(data.points || {}) },
+              general: syncedGeneral,
+              points: {
+                ...DEFAULT_APP_SETTINGS.points,
+                ...(isLegacyRemoteZero ? DEFAULT_APP_SETTINGS.points : remotePoints),
+                pointsPerDollar: 10000,
+              },
               wallet: {
                 ...DEFAULT_APP_SETTINGS.wallet,
                 ...(data.wallet || {}),
@@ -232,6 +277,12 @@ class AppSettingsService {
     }
   }
 
+  public dispose() {
+    this.unsubscribeSnapshot?.();
+    this.unsubscribeSnapshot = null;
+    this.initialized = false;
+  }
+
   public getSettings(): FullAppSettings {
     return this.currentSettings;
   }
@@ -255,6 +306,7 @@ class AppSettingsService {
   }
 
   private saveToLocalStorage() {
+    if (typeof localStorage === 'undefined') return;
     try {
       localStorage.setItem(LOCAL_STORAGE_SETTINGS_KEY, JSON.stringify(this.currentSettings));
     } catch {}
@@ -263,17 +315,25 @@ class AppSettingsService {
   public async saveSettings(newSettings: FullAppSettings): Promise<boolean> {
     const payload = {
       ...newSettings,
+      settingsSchemaVersion: 2,
       updatedAt: new Date().toISOString(),
     };
     this.currentSettings = payload;
     this.saveToLocalStorage();
     this.notifyListeners();
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return true;
+    }
+
     try {
       const db = getFirestoreDB();
       if (!db) return true;
       const settingsDocRef = doc(db, 'config', 'app_settings');
-      await setDoc(settingsDocRef, payload, { merge: true });
+      await Promise.race([
+        setDoc(settingsDocRef, payload, { merge: true }),
+        new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+      ]);
       return true;
     } catch (err) {
       console.warn('Could not save settings to cloud Firestore, cached locally:', err);

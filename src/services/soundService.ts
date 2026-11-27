@@ -25,7 +25,6 @@ class SoundService {
   private ctx: AudioContext | null = null;
   private isMuted: boolean = false; // Sounds ON by default
   private volume: number = 0.85; // Clear default volume
-  private isUnlocked: boolean = false;
   private muteListeners: Set<(muted: boolean) => void> = new Set();
   private voiceListeners: Set<(state: VoicePlaybackState) => void> = new Set();
   private voiceState: VoicePlaybackState = {
@@ -182,7 +181,6 @@ class SoundService {
   }
 
   public unlockAudio() {
-    this.isUnlocked = true;
     this.initContext();
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});

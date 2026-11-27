@@ -1,128 +1,74 @@
-# 🌟 Livestar / JoyEarn — Complete Project Handover Documentation
+# JoyEarn — Production Source & AdMob Monetization Suite
 
-This package is the complete, independent, standalone source code repository for **JoyEarn / Livestar**, a family-friendly educational rewards platform with native Android App Bundle (.AAB) packaging, PWA support, and interactive analytics.
+**Android Package ID**: `com.joyearn.rewards.learning`  
+**Version**: `1.2.1` (`versionCode 3`)  
+**Target SDK**: Android 14 (API 34) | **Min SDK**: Android 5.0 (API 21)
 
----
-
-## 📁 Repository Structure Overview
-
-```text
-├── src/
-│   ├── components/             # All 30+ UI modal & interactive components
-│   │   ├── StreakTrendChart.tsx         # 30-day consecutive streak & goal consistency chart (Recharts)
-│   │   ├── WeeklyProgressTracker.tsx    # 7-day consistency bar chart & rolling average
-│   │   ├── MilestoneComponent.tsx       # Streak badges & milestone claim system
-│   │   ├── PersonalDashboardModal.tsx   # User Activity, Analytics & Earnings Dashboard
-│   │   ├── ConfettiEffect.tsx           # Celebratory canvas confetti particle system
-│   │   ├── LuckyWheelModal.tsx          # Spin-to-learn mini-game
-│   │   ├── ScratchCardModal.tsx         # Scratch & earn mini-game
-│   │   ├── LearnModal.tsx               # Educational quiz challenge module
-│   │   ├── WatchModal.tsx               # Curated educational videos module
-│   │   ├── WalletModal.tsx              # Points, ledger & withdrawal request management
-│   │   ├── GardenModal.tsx              # Virtual learning garden mini-game
-│   │   ├── DailyChestModal.tsx          # Daily mystery bonus chest
-│   │   ├── GoogleAuthModal.tsx          # Authentication & Google login modal
-│   │   ├── FirstOpenAuthScreen.tsx      # Welcome onboarding & sign-in screen
-│   │   ├── SettingsModal.tsx            # Audio, haptics, theme, and language toggles
-│   │   ├── PrivacyPolicyModal.tsx       # Safe family privacy policy
-│   │   ├── TermsOfServiceModal.tsx      # Terms of service & virtual currency disclaimer
-│   │   ├── DownloadReleaseModal.tsx     # In-app production artifact downloader
-│   │   └── ...                          # Additional components (Achievements, FAQ, Parental Gate)
-│   ├── data/
-│   │   ├── quizDatabase.ts     # Curated educational question banks (Math, Science, Geography)
-│   │   └── mockData.ts         # User profiles, mock leaders, and reward tiers
-│   ├── services/
-│   │   ├── googleAuth.ts       # Authentication service wrapper
-│   │   ├── soundService.ts     # Web Audio API procedural sound effects synthesizer
-│   │   ├── haptics.ts          # Mobile vibration haptic feedback provider
-│   │   └── crashlytics.ts      # Client telemetry & error handling
-│   ├── hooks/
-│   │   ├── useHaptics.ts       # Haptic vibration hook
-│   │   ├── usePWAInstall.ts    # PWA install prompt handler
-│   │   └── useImmersiveMode.ts # Android full-screen viewport hook
-│   ├── types.ts                # TypeScript domain models and state types
-│   ├── App.tsx                 # Root application controller & navigation state
-│   ├── main.tsx                # React entry point (DOM root)
-│   └── index.css               # Global Tailwind CSS styles
-├── public/                     # Static production assets
-│   ├── icon.svg                # Vector master app icon
-│   ├── apple-touch-icon.png    # iOS touch icon
-│   ├── pwa-192x192.png         # PWA standard icon
-│   ├── pwa-512x512.png         # PWA high-res icon
-│   ├── pwa-maskable-512x512.png# Android adaptive maskable icon
-│   ├── manifest.webmanifest    # Web App Manifest config
-│   └── .well-known/assetlinks.json # Google Play Digital Asset Links
-├── android-studio-project/     # Native Android Studio Gradle Project
-│   ├── app/
-│   │   ├── src/main/AndroidManifest.xml # Android app manifest (SDK 34)
-│   │   └── build.gradle        # App module Gradle configuration
-│   ├── build.gradle            # Root Gradle project configuration
-│   ├── settings.gradle         # Gradle settings file
-│   └── gradle.properties       # JVM build flags & AndroidX configuration
-├── android-release/            # Production signing & AAB tooling
-│   ├── proguard-rules.pro      # R8/ProGuard obfuscation & code shrinking rules
-│   ├── twa-manifest.json       # Trusted Web Activity / Play Store configuration
-│   └── bundle-metadata.json    # Release bundle metadata
-├── package.json                # Project dependencies and script definitions
-├── tsconfig.json               # TypeScript compiler options
-├── vite.config.ts              # Vite bundling & server configuration
-├── metadata.json               # App metadata & permission descriptors
-└── .env.example                # Environment variables template
-```
+This repository contains the complete source code for **JoyEarn**, including the React/Vite/Firebase web application, native Android Studio Gradle project (`android-studio-project/`), Google AdMob 6-format Smart Ads Engine + Google UMP consent, CameraX + MediaPipe Beauty & Video system, 3 HTML5/Matter.js games, educational quiz modules, and Firestore security rules.
 
 ---
 
-## 🚀 Getting Started & Local Development
+## Key Capabilities Preserved & Audited
 
-### 1. Requirements
-- **Node.js**: v18.0.0 or higher
-- **npm** (or **bun** / **yarn** / **pnpm**)
+- **Authentication & Wallet**: Firebase Auth, Google Sign-In, streak tracking, points wallet, and withdrawal ledger (`src/services/firestoreService.ts`, `firestore.rules`).
+- **Google AdMob 6-Format Smart Ads Engine**:
+  - **Banner** (Adaptive Anchored Banner)
+  - **Native** (Native Advanced card with `admob_native_card.xml` + `Ad` attribution badge)
+  - **Interstitial** (90s cooldown, natural transitions, never during active camera capture, games, or wallet/checkout)
+  - **Rewarded** (Opt-in non-cash in-app perks only, SSV nonce + replay protection)
+  - **Rewarded Interstitial** (Opt-in quiz bonus hint / transition perks)
+  - **App Open** (Cold-start / foreground resume via `JoyEarnApplication` + `ProcessLifecycleOwner`)
+- **Policy Compliance**: Zero withdrawable wallet points or cash granted for watching ads (`walletPointsDelta == 0`, enforced in UI, JS services, Java controller, and `firestore.rules`).
+- **CameraX + AI Beauty & Video Hub**: Native `NativeCameraActivity` + MediaPipe FaceLandmarker (`public/mediapipe/`), video recording, trimming, and gallery upload.
+- **Educational Games & Quiz Hub**: Block Blast, Cannon Blast (Matter.js), Messy Room Hidden Object, Lucky Wheel, Scratch Card, and Multi-Subject Quiz (`LearnModal` & `LearnPage`).
 
-### 2. Install Dependencies
+---
+
+## Quick Start (Web App)
+
+### Prerequisites
+- Node.js v18+ (tested with v22)
+- npm
+
+### Install & Run
 ```bash
 npm install
+npm run dev       # Starts Vite dev server on http://localhost:3000
 ```
 
-### 3. Run Development Server
+### Build & Test
 ```bash
-npm run dev
-```
-The application will launch at `http://localhost:3000`.
-
-### 4. Build Production Web Bundle
-```bash
-npm run build
-```
-Compiled output will be placed in the `dist/` directory.
-
----
-
-## 📱 Building Android Release Package (APK & AAB)
-
-### Option A: Using Android Studio (Recommended for Play Store)
-1. Open **Android Studio**.
-2. Select **Open an Existing Project** and browse to the `android-studio-project/` folder.
-3. Allow Gradle to sync.
-4. Go to **Build** > **Generate Signed Bundle / APK**.
-5. Select **Android App Bundle (.aab)**.
-6. Choose your Keystore and alias.
-7. Select **release** build variant and click **Finish**.
-8. Your signed `.aab` file will be generated in `app/release/`.
-
-### Option B: Using Gradle Command Line
-```bash
-cd android-studio-project
-./gradlew bundleRelease
+npm run build                        # TypeScript type-check + Vite production build -> dist/
+npx tsx tests/adMobEngine.test.ts    # AdMob engine, bridges, policy & Android config tests
+npx tsx tests/cameraBeautyVideo.test.ts  # CameraX, MediaPipe & video workflow tests
 ```
 
 ---
 
-## 🔒 Security, Signing & Secrets
-- Never commit release keystores or passwords to public repositories.
-- Use environment variables or Android Studio keystore prompts for release signing.
-- Template configurations are provided in `android-release/proguard-rules.pro` and `.env.example`.
+## Android Studio Build & Play Store Release
+
+See **`ADMOB_CONFIGURATION_GUIDE.md`** for AdMob ID configuration and **`android-studio-project/BUILD_GUIDE.md`** for keystore signing and Play Console deployment.
+
+1. Sync compiled web assets if modified:
+   ```bash
+   npm run build
+   cp -r dist/* android-studio-project/app/src/main/assets/www/
+   ```
+2. Configure your 7 real production AdMob IDs in `android-studio-project/local.properties` (copied from `local.properties.example`). Release Gradle tasks refuse to build with empty or Google test IDs (`3940256099942544`).
+3. Open `android-studio-project/` in **Android Studio** and build via **Build > Generate Signed Bundle / APK... > Android App Bundle (.aab)**, or run:
+   ```bash
+   cd android-studio-project
+   ./gradlew :app:bundleRelease
+   ```
 
 ---
 
-## 🛡️ License & Ownership
-Full rights and ownership belong to the repository holder.
+## Key Files & Guides
+
+| File | Purpose |
+| :--- | :--- |
+| `ADMOB_CONFIGURATION_GUIDE.md` | Complete guide to live AdMob IDs, UMP consent, `app-ads.txt`, and Play Console Data Safety |
+| `MODIFICATION_REPORT.md` | Line-by-line audit & repair log covering all Android, Web, Game, and Firestore changes |
+| `android-studio-project/BUILD_GUIDE.md` | Step-by-step JDK/Android Studio/keystore signing and `bundletool` testing guide |
+| `firestore.rules` | Firebase security rules enforcing `ad_reward_verifications` zero-cash invariants |
+| `.env.example` | Optional Vite environment variables for Web AdSense & AdMob Reporting API |

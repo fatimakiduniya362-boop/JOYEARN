@@ -36,7 +36,7 @@ export const OnboardingGoogleModal: React.FC<OnboardingGoogleModalProps> = ({
           <p className="text-xs text-gray-600 leading-relaxed">
             {seniorMode
               ? 'اپنے پوائنٹس کو کلاؤڈ میں محفوظ رکھنے اور تصدیقی ای میل پانے کے لیے گوگل کے ساتھ لاگ ان کریں۔'
-              : 'Sign in with Google to enable cloud sync, earn +50 welcome bonus points, and receive your verified reward statement.'}
+              : 'Sign in with Google to enable cloud sync and protect your verified JoyPoints balance.'}
           </p>
         </div>
 
@@ -44,13 +44,13 @@ export const OnboardingGoogleModal: React.FC<OnboardingGoogleModalProps> = ({
         <div className="p-3.5 bg-white border border-rose-200/80 rounded-2xl text-left space-y-2.5 shadow-xs">
           <div className="flex items-center gap-2.5 text-xs text-slate-700">
             <div className="w-6 h-6 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0 font-black text-xs">
-              🎁
+              🔐
             </div>
             <div>
               <span className="font-extrabold text-slate-900">
-                {seniorMode ? '+50 مفت ویلکم پوائنٹس' : '+50 Welcome Bonus Points'}
+                {seniorMode ? 'محفوظ کلاؤڈ سنک فعال' : 'Protected Reward Ledger'}
               </span>
-              <p className="text-[10px] text-gray-500">Credited to your balance immediately upon sign-in.</p>
+              <p className="text-[10px] text-gray-500">Sync your verified points and activity XP across sessions.</p>
             </div>
           </div>
 

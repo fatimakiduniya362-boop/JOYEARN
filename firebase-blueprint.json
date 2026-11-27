@@ -1,0 +1,140 @@
+{
+  "entities": {
+    "UserWallet": {
+      "title": "UserWallet",
+      "description": "User profile, verified Rewarded Ad eligible points, Activity XP, and USD conversion balance.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["member", "admin"] },
+        "points": { "type": "integer", "description": "Current withdrawable eligible points (+1 per verified Rewarded Ad)." },
+        "eligiblePoints": { "type": "integer", "description": "Unconverted eligible points toward next $1.00 USD (10,000 pts)." },
+        "totalEligiblePointsEarned": { "type": "integer", "description": "Cumulative verified Rewarded Ad points earned." },
+        "convertedDollarBalance": { "type": "number", "description": "USD converted strictly from verified eligible points at 10,000 = $1.00." },
+        "approvedBalanceUSD": { "type": "number", "description": "Server/Admin approved USD payout balance." },
+        "activityXp": { "type": "integer", "description": "Non-cash engagement/game/learning XP (0 USD value)." },
+        "streakDays": { "type": "integer", "description": "Daily activity streak counter." },
+        "todayPoints": { "type": "integer", "description": "Verified eligible points earned today." },
+        "lastActiveDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" }
+      },
+      "required": ["uid", "points"]
+    },
+    "RewardLedgerEntry": {
+      "title": "RewardLedgerEntry",
+      "description": "Immutable idempotent reward ledger entry keyed by unique txId.",
+      "type": "object",
+      "properties": {
+        "txId": { "type": "string", "maxLength": 100 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "points": { "type": "integer" },
+        "balanceAfter": { "type": "integer" },
+        "reason": { "type": "string", "maxLength": 200 },
+        "activityRef": { "type": "string", "maxLength": 100 },
+        "category": { "type": "string", "enum": ["verified_rewarded_ad", "task_reward", "activity_xp", "daily_reward", "referral", "general"] },
+        "sdkVerified": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["verified", "pending_sync", "reconciled", "admin_adjustment"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["txId", "uid", "points", "reason"]
+    },
+    "AdRewardVerification": {
+      "title": "AdRewardVerification",
+      "description": "Immutable AdMob Rewarded/Rewarded-Interstitial completion verification record (exactly +1 eligible point per completed verified ad).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "txId": { "type": "string", "maxLength": 100 },
+        "format": { "type": "string", "enum": ["rewarded", "rewarded_interstitial"] },
+        "placement": { "type": "string", "maxLength": 100 },
+        "perkType": { "type": "string", "maxLength": 60 },
+        "perkAmount": { "type": "integer" },
+        "walletPointsDelta": { "type": "integer" },
+        "cashValueUsd": { "type": "number" },
+        "sdkVerified": { "type": "boolean" },
+        "adStatus": { "type": "string", "enum": ["reward_earned"] },
+        "verifiedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "txId", "format", "placement", "perkType", "walletPointsDelta", "cashValueUsd", "sdkVerified", "adStatus"]
+    },
+    "CommunityVlog": {
+      "title": "CommunityVlog",
+      "description": "Uploaded user video vlog stored in Cloud Storage with metadata in Firestore.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 400 },
+        "videoUrl": { "type": "string", "pattern": "^https://.*" },
+        "videoId": { "type": "string", "minLength": 11, "maxLength": 11 },
+        "storagePath": { "type": "string", "maxLength": 300 },
+        "category": { "type": "string", "enum": ["cooking", "gardening", "home and family", "health", "nature", "learning", "travel", "funny and wholesome", "other"] },
+        "status": { "type": "string", "enum": ["approved", "pending", "rejected"] },
+        "reportCount": { "type": "integer" },
+        "likeCount": { "type": "integer" }
+      },
+      "required": ["uid", "title", "category", "status", "reportCount"]
+    },
+    "WithdrawalRequest": {
+      "title": "WithdrawalRequest",
+      "description": "User payout withdrawal request submitted against verified USD balance.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80 },
+        "userUid": { "type": "string", "maxLength": 128 },
+        "cashAmount": { "type": "number" },
+        "points": { "type": "integer" },
+        "paymentMethod": { "type": "string", "enum": ["Easypaisa", "JazzCash", "PayPal", "Bank transfer", "Bank"] },
+        "accountDetails": { "type": "string", "minLength": 5, "maxLength": 100 },
+        "accountName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Submitted", "Under review", "Verified", "Paid", "Rejected", "Pending"] }
+      },
+      "required": ["userUid", "cashAmount", "points", "paymentMethod", "accountDetails", "accountName", "status"]
+    },
+    "AppUpdateConfig": {
+      "title": "AppUpdateConfig",
+      "description": "Remote Play Store release configuration stored in /config/app_update.",
+      "type": "object",
+      "properties": {
+        "isActive": { "type": "boolean" },
+        "latestVersion": { "type": "string", "pattern": "^\\d+(\\.\\d+){0,3}$" },
+        "latestVersionCode": { "type": "integer" },
+        "minimumSupportedVersion": { "type": "string" },
+        "updatePriority": { "type": "string", "enum": ["optional", "critical"] },
+        "releaseTitle": { "type": "string", "maxLength": 120 },
+        "releaseMessage": { "type": "string", "maxLength": 500 },
+        "releaseDate": { "type": "string", "maxLength": 40 },
+        "playStoreUrl": { "type": "string", "pattern": "^https://play\\.google\\.com/.*" }
+      },
+      "required": ["isActive", "latestVersion", "updatePriority"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWallet" },
+      "description": "User profile and wallet balances."
+    },
+    "/users/{userId}/reward_ledger/{txId}": {
+      "schema": { "$ref": "#/entities/RewardLedgerEntry" },
+      "description": "Immutable idempotent reward ledger transactions."
+    },
+    "/users/{userId}/ad_reward_verifications/{txId}": {
+      "schema": { "$ref": "#/entities/AdRewardVerification" },
+      "description": "Verified Rewarded Ad completion ledger."
+    },
+    "/vlogs/{vlogId}": {
+      "schema": { "$ref": "#/entities/CommunityVlog" },
+      "description": "Public approved community vlogs uploaded by users."
+    },
+    "/withdrawals/{withdrawalId}": {
+      "schema": { "$ref": "#/entities/WithdrawalRequest" },
+      "description": "Payout withdrawal requests."
+    },
+    "/config/{configDoc}": {
+      "schema": { "$ref": "#/entities/AppUpdateConfig" },
+      "description": "Public read / admin write app configurations including app_update."
+    }
+  }
+}

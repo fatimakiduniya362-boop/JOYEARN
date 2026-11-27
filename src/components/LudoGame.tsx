@@ -155,7 +155,7 @@ export const LudoGame: React.FC<LudoGameProps> = ({
   const [isSoundMuted, setIsSoundMuted] = useState(() => soundService.getMuted());
   const [recentCaptureText, setRecentCaptureText] = useState<string | null>(null);
   const [isOffline, setIsOffline] = useState<boolean>(() =>
-    typeof navigator !== 'undefined' ? !navigator.onLine : false
+    typeof navigator !== 'undefined' ? navigator.onLine === false : false
   );
   const [reconnectedNotice, setReconnectedNotice] = useState<boolean>(false);
 

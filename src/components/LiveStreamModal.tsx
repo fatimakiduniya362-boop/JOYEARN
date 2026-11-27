@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   X,
   Heart,
@@ -25,7 +26,7 @@ interface LiveStreamModalProps {
   isOpen: boolean;
   onClose: () => void;
   userPoints: number;
-  onSpendPoints?: (amount: number) => void;
+  onSpendPoints?: (amount: number) => boolean | void;
   seniorMode?: boolean;
 }
 
@@ -54,6 +55,7 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
   const [commentText, setCommentText] = useState('');
   const [comments, setComments] = useState<StreamComment[]>([]);
   const [flyingHearts, setFlyingHearts] = useState<{ id: number; left: number }[]>([]);
+  const [activeGiftBurst, setActiveGiftBurst] = useState<{ id: number; icon: string; name: string; cost: number } | null>(null);
   const [filterWarning, setFilterWarning] = useState<string | null>(null);
   const [reportedId, setReportedId] = useState<string | null>(null);
   const { light, success, warning } = useHaptics();
@@ -114,12 +116,21 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
       setTimeout(() => setFilterWarning(null), 3500);
       return;
     }
-    if (onSpendPoints) onSpendPoints(cost);
+    if (onSpendPoints) {
+      const spendResult = onSpendPoints(cost);
+      if (spendResult === false) return;
+    }
     soundService.playCoin();
     success();
+    const giftId = Date.now();
+    setActiveGiftBurst({ id: giftId, icon, name: giftName, cost });
+    setTimeout(() => {
+      setActiveGiftBurst((prev) => (prev?.id === giftId ? null : prev));
+    }, 2400);
     setComments((prev) => [
       ...prev,
-      { id: Date.now().toString(), user: 'You', text: `Sent ${icon} ${giftName} (+${cost} Pts)`, isGift: true }
+      { id: String(giftId), user: 'You', text: `Sent ${icon} ${giftName} (-${cost} Pts)`, isGift: true },
+      { id: `${giftId}_host`, user: 'Professor Tariq (Host)', text: `Thank you for the ${icon} ${giftName}! Keep learning strong! 🌟` }
     ]);
   };
 
@@ -178,17 +189,36 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
               <Sparkles className="w-3.5 h-3.5 text-amber-400" />
               <span>Topic: Global Capitals & Astronomy Quiz</span>
             </div>
+
+            <AnimatePresence>
+              {activeGiftBurst && (
+                <motion.div
+                  key={activeGiftBurst.id}
+                  initial={{ opacity: 0, scale: 0.75, y: 12 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.9, y: -14 }}
+                  transition={{ duration: 0.28 }}
+                  className="mx-auto max-w-xs px-4 py-2 rounded-2xl bg-gradient-to-r from-amber-500/90 to-pink-500/90 text-white font-black text-xs shadow-xl border border-white/30 flex items-center justify-center gap-2"
+                >
+                  <span className="text-xl">{activeGiftBurst.icon}</span>
+                  <span>Sent {activeGiftBurst.name} (-{activeGiftBurst.cost} Pts)!</span>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
           {/* Flying Hearts */}
           {flyingHearts.map((h) => (
-            <div
+            <motion.div
               key={h.id}
+              initial={{ opacity: 0.95, y: 0, scale: 0.9 }}
+              animate={{ opacity: 0, y: -90, scale: 1.25 }}
+              transition={{ duration: 1.15, ease: 'easeOut' }}
               style={{ left: `${h.left}%` }}
-              className="absolute bottom-20 text-rose-500 animate-bounce text-xl pointer-events-none"
+              className="absolute bottom-20 text-rose-500 text-xl pointer-events-none"
             >
               ❤️
-            </div>
+            </motion.div>
           ))}
 
           {/* Comments Stream Area or Friendly Empty State */}
@@ -206,8 +236,11 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
               </div>
             ) : (
               comments.slice(-5).map((c) => (
-                <div
+                <motion.div
                   key={c.id}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.18 }}
                   className={`text-xs p-2 rounded-xl backdrop-blur-md leading-relaxed flex items-center justify-between group ${
                     c.isGift
                       ? 'bg-gradient-to-r from-amber-500/30 to-orange-500/30 border border-amber-400/40 text-amber-200'
@@ -218,7 +251,7 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
                     <span className="font-extrabold text-amber-400 mr-1.5">{c.user}:</span>
                     <span>{c.text}</span>
                   </div>
-                  {c.user !== 'You' && (
+                  {c.user !== 'You' && !c.user.includes('(Host)') && (
                     <button
                       onClick={() => handleReportComment(c)}
                       className="opacity-0 group-hover:opacity-100 text-[9px] text-rose-400 hover:text-rose-300 flex items-center gap-0.5 ml-1"
@@ -227,7 +260,7 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
                       <span>{reportedId === c.id ? 'Reported' : 'Report'}</span>
                     </button>
                   )}
-                </div>
+                </motion.div>
               ))
             )}
           </div>

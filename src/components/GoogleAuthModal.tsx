@@ -45,23 +45,14 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
         };
         onUserChange(appUser);
 
-        // Check if first-time sign-in bonus already given
-        const bonusClaimed = localStorage.getItem(`joyearn_auth_bonus_${result.user.uid}`);
-        if (!bonusClaimed) {
-          onAwardWelcomeBonus(50);
-          localStorage.setItem(`joyearn_auth_bonus_${result.user.uid}`, 'true');
-          setSuccessNotice(
-            seniorMode
-              ? 'گوگل لاگ ان کامیاب! آپ کو +50 بونس پوائنٹس مل گئے ہیں 🎉'
-              : 'Google Sign-in successful! +50 Welcome Bonus Points awarded 🎉'
-          );
-        } else {
-          setSuccessNotice(
-            seniorMode
-              ? 'خوش آمدید! آپ کامیابی سے لاگ ان ہو گئے ہیں۔'
-              : 'Welcome back! Successfully connected with Google.'
-          );
-        }
+        void onAwardWelcomeBonus;
+        // Record sign-in state cleanly (zero automatic welcome/login cash points)
+        localStorage.setItem(`joyearn_auth_bonus_${result.user.uid}`, 'true');
+        setSuccessNotice(
+          seniorMode
+            ? 'خوش آمدید! آپ کا گوگل اکاؤنٹ کامیابی سے منسلک ہو گیا ہے۔'
+            : 'Welcome! Connected with Google for cloud backup and security.'
+        );
       }
     } catch (err: any) {
       if (err?.code === 'auth/popup-blocked' || err?.message?.includes('popup-blocked') || err?.isPopupBlocked) {
@@ -277,7 +268,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
               <ul className="text-xs text-gray-600 space-y-1.5">
                 <li className="flex items-center gap-2">
                   <span className="text-emerald-600 font-black">✓</span>
-                  <span>{seniorMode ? '+50 مفت ویلکم پوائنٹس فوراً شامل' : 'Instant +50 Welcome Bonus Points'}</span>
+                  <span>{seniorMode ? 'محفوظ کلاؤڈ بیک اپ اور سنک' : 'Instant Cloud Backup & Sync'}</span>
                 </li>
                 <li className="flex items-center gap-2">
                   <span className="text-emerald-600 font-black">✓</span>

@@ -60,6 +60,27 @@
   .tap-bounce:active {
     transform: scale(0.96);
   }
+
+  @keyframes float-up-points {
+    0% { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.92); }
+    20% { opacity: 1; transform: translate3d(0, -8px, 0) scale(1.04); }
+    100% { opacity: 0; transform: translate3d(0, -40px, 0) scale(0.96); }
+  }
+
+  @keyframes badge-pop {
+    0% { transform: scale(0.86); opacity: 0; }
+    65% { transform: scale(1.06); opacity: 1; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+
+  .animate-float-up-points {
+    animation: float-up-points 1.4s ease-out both;
+    will-change: transform, opacity;
+  }
+
+  .animate-badge-pop {
+    animation: badge-pop 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
 }
 
 html, body {
@@ -69,4 +90,24 @@ html, body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   background-color: #f8fafc;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.reduced-motion *,
+.reduced-motion *::before,
+.reduced-motion *::after,
+.tab-hidden *,
+.tab-hidden *::before,
+.tab-hidden *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
 }

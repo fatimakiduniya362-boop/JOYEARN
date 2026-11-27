@@ -93,6 +93,19 @@ export const WatchModal: React.FC<WatchModalProps> = ({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const playerBoxRef = useRef<HTMLDivElement | null>(null);
+  const videoElementRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (videoElementRef.current) {
+        try {
+          videoElementRef.current.pause();
+          videoElementRef.current.removeAttribute('src');
+          videoElementRef.current.load();
+        } catch {}
+      }
+    };
+  }, []);
 
   const todayDateStr = new Date().toISOString().slice(0, 10);
   const [watchedRewardClaimedToday, setWatchedRewardClaimedToday] = useState<Record<string, boolean>>(() => {
@@ -446,6 +459,7 @@ export const WatchModal: React.FC<WatchModalProps> = ({
             );
             return (
               <video
+                ref={videoElementRef}
                 key={`${selectedVideo.id}-${retryKey}`}
                 src={selectedVideo.mediaUrl || selectedVideo.videoUrl || DEFAULT_FALLBACK_VIDEO_STREAM}
                 poster={selectedVideo.thumbnail}
@@ -466,8 +480,8 @@ export const WatchModal: React.FC<WatchModalProps> = ({
                 }}
                 onPause={() => setIsPlaying(false)}
                 onError={() => {
-                  // Auto-fallback
-                  const target = document.querySelector('video');
+                  // Auto-fallback via dedicated ref
+                  const target = videoElementRef.current;
                   if (target && target.src !== DEFAULT_FALLBACK_VIDEO_STREAM) {
                     target.src = DEFAULT_FALLBACK_VIDEO_STREAM;
                     target.load();
@@ -526,26 +540,6 @@ export const WatchModal: React.FC<WatchModalProps> = ({
                   <span>Skip Video</span>
                 </button>
               </div>
-
-              {/* Direct points credit bypass on network failure */}
-              <button
-                onClick={() => {
-                  if (!isVideoRewardClaimedToday(selectedVideo.id)) {
-                    try {
-                      localStorage.setItem(`joyearn_video_claimed_${selectedVideo.id}_${todayDateStr}`, 'true');
-                    } catch {}
-                    setWatchedRewardClaimedToday((map) => ({ ...map, [selectedVideo.id]: true }));
-                    onCompleteVideo?.(selectedVideo.id);
-                    onEarnPoints(selectedVideo.points, `Credited Video: ${selectedVideo.title}`);
-                    soundService.playFanfare();
-                    success();
-                  }
-                  handleSkipNext();
-                }}
-                className="text-[11px] text-amber-300 hover:text-amber-200 underline font-semibold"
-              >
-                Claim Points ({selectedVideo.points} Pts) & Continue
-              </button>
             </div>
           )}
 

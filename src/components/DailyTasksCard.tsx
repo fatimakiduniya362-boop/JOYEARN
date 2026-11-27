@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { motion } from 'motion/react';
 import {
   CheckCircle2,
   Circle,
@@ -215,10 +216,13 @@ export const DailyTasksCard: React.FC<DailyTasksCardProps> = ({
             const isDone = completedTaskIds.includes(task.id);
 
             return (
-              <div
+              <motion.div
                 key={task.id}
+                whileTap={{ scale: 0.985 }}
+                whileHover={{ y: -1 }}
+                transition={{ duration: 0.14 }}
                 onClick={() => handleTaskClick(task)}
-                className={`p-2.5 rounded-2xl border-2 flex items-center justify-between gap-2.5 transition-all cursor-pointer tap-bounce ${
+                className={`p-2.5 rounded-2xl border-2 flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
                   isDone
                     ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700'
                     : 'bg-white dark:bg-slate-800/90 border-slate-200 dark:border-slate-700 hover:border-indigo-300'
@@ -246,10 +250,15 @@ export const DailyTasksCard: React.FC<DailyTasksCardProps> = ({
 
                 <div className="shrink-0 flex items-center gap-1.5">
                   {isDone ? (
-                    <div className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-100 dark:bg-emerald-900/80 text-emerald-800 dark:text-emerald-200 text-xs font-black border border-emerald-300 dark:border-emerald-700">
+                    <motion.div
+                      initial={{ scale: 0.85, opacity: 0.7 }}
+                      animate={{ scale: 1, opacity: 1 }}
+                      transition={{ duration: 0.2 }}
+                      className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-100 dark:bg-emerald-900/80 text-emerald-800 dark:text-emerald-200 text-xs font-black border border-emerald-300 dark:border-emerald-700"
+                    >
                       <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-300" />
                       <span>{seniorMode ? 'مکمل' : 'Done'}</span>
-                    </div>
+                    </motion.div>
                   ) : (
                     <div className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-indigo-600 text-white text-xs font-black shadow-xs hover:bg-indigo-700">
                       <span>{seniorMode ? 'شروع' : 'Go'}</span>
@@ -257,7 +266,7 @@ export const DailyTasksCard: React.FC<DailyTasksCardProps> = ({
                     </div>
                   )}
                 </div>
-              </div>
+              </motion.div>
             );
           })}
         </div>

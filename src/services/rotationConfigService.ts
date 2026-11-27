@@ -1,5 +1,5 @@
 import { getFirestoreDB } from './firestoreService';
-import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { getTodayDateString } from './dailyQuizService';
 
 const CONFIG_CACHE_KEY = 'joyearn_firestore_rotation_date';

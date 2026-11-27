@@ -1,7 +1,8 @@
 import { darkModeService } from './services/darkModeService';
 import { crashlytics } from './services/crashlytics';
 import { FirstTimeTutorialOverlay } from './components/FirstTimeTutorialOverlay';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { MotionConfig } from 'motion/react';
 import {
   Sparkles,
   Wallet,
@@ -19,7 +20,7 @@ import {
   UserPlus
 } from 'lucide-react';
 
-import { ThemeKey, VideoContent, QuizItem, SponsoredTask, TransactionRecord, ReferralUser } from './types';
+import { ThemeKey, VideoContent, QuizItem, SponsoredTask, TransactionRecord, ReferralUser, WithdrawalRequest } from './types';
 import { THEMES, INITIAL_VIDEOS, INITIAL_QUIZZES, INITIAL_TASKS, INITIAL_TRANSACTIONS, INITIAL_REFERRALS } from './data/mockData';
 import { getTodayUnlockedVideos } from './utils/dailyRotation';
 import { ALL_QUIZZES } from './data/quizDatabase';
@@ -57,13 +58,25 @@ import { SponsorSection } from './components/SponsorSection';
 import { appSettingsService, FullAppSettings } from './services/appSettingsService';
 import { DailyGoalsCalendarModal } from './components/DailyGoalsCalendarModal';
 import { SponsorAdvertiseModal } from './components/SponsorAdvertiseModal';
-import { syncUserDataToCloud, deleteUserDataFromFirestore, recordTaskCompletionInFirestore } from './services/firestoreService';
+import {
+  syncUserDataToCloud,
+  deleteUserDataFromFirestore,
+  recordTaskCompletionInFirestore,
+  recordAdRewardVerificationInFirestore,
+  loadUserWithdrawals,
+} from './services/firestoreService';
 import {
   commitAtomicPointsTransaction,
+  commitVerifiedRewardedAdPoint,
+  commitTaskRewardPoints,
+  commitActivityXp,
   loadVerifiedUserBalance,
   generatePointsTxId,
   readLocalPointsVault,
+  PointsLedgerEntry,
 } from './services/pointsLedgerService';
+import type { VerifiedRewardedAdCallbackPayload } from './components/AdMobRewardedModal';
+import { safeLog } from './utils/safeLogger';
 import {
   captureIncomingReferralFromUrl,
   ensureUserReferralCodeRegistered,
@@ -84,6 +97,7 @@ import { ShopMarketModal } from './components/ShopMarketModal';
 import { CreatorAgencyModal } from './components/CreatorAgencyModal';
 import { VlogsSection } from './components/VlogsSection';
 import { AdMobInterstitialModal } from './components/AdMobInterstitialModal';
+import { AdBannerSlot } from './components/AdBannerSlot';
 import { adMobManager } from './services/adMobService';
 import { LudoGame } from './components/LudoGame';
 import { useImmersiveMode } from './hooks/useImmersiveMode';
@@ -92,6 +106,13 @@ import { hapticService } from './services/haptics';
 import { initAuth, logout, deleteCurrentAuthUser, getLastSavedProfile, checkRedirectResult } from './services/googleAuth';
 import { EngagementHubCard, EngagementModalTab } from './components/EngagementHubCard';
 import { EngagementModals } from './components/EngagementModals';
+import { UpdateNotificationModal } from './components/UpdateNotificationModal';
+import {
+  AppUpdateEvaluation,
+  checkForAppUpdate,
+  dismissOptionalUpdateVersion,
+  subscribeAppUpdateChanges,
+} from './services/appUpdateService';
 import { CameraStudioModal } from './components/CameraStudioModal';
 import { VoicePlaybackBar } from './components/VoicePlaybackBar';
 import { submitVlog, VlogCategory } from './services/vlogService';
@@ -99,8 +120,25 @@ import { DailyMissionsCard } from './components/DailyMissionsCard';
 import { DailyMissionsModal } from './components/DailyMissionsModal';
 import { DailyMissionId } from './services/dailyMissionsService';
 import { connectivityService, ConnectivitySnapshot } from './services/connectivityService';
-import { applyOneTimeLocalPointsResetIfNeeded } from './services/pointsResetMigrationService';
 import { OPTIONAL_NOTIFICATIONS_TEMPORARILY_PAUSED } from './services/notificationPreferencesService';
+import { BlockBlastGameModal } from './components/BlockBlastGameModal';
+import { MessyRoomGameModal } from './components/MessyRoomGameModal';
+import { CannonBlastGameModal } from './components/CannonBlastGameModal';
+import { APP_VERSION } from './config/appVersion';
+import { useMotionPreferences } from './utils/motionPreferences';
+import { RewardCelebrationOverlay, RewardCelebrationPayload } from './components/RewardCelebrationOverlay';
+import { EarningDashboardsSection } from './components/EarningDashboardsSection';
+import { AnimatedNumber } from './components/AnimatedNumber';
+import { fetchWeeklyLeaderboard, WeeklyLeaderboardEntry } from './services/engagementService';
+import {
+  buildJoyEarnActivityTasks,
+  computeDailyStats,
+  computeWeeklyStats,
+  computeLifetimeStats,
+  getPrivacySafeWeeklyLeaderboard,
+  claimWeeklyRewardBonus,
+  TaskDefinition,
+} from './services/smartTasksAndStatsService';
 
 export type NavTab = 'home' | 'watch' | 'vlogs' | 'learn' | 'tasks' | 'wallet';
 
@@ -110,6 +148,9 @@ export type ActiveModalType =
   | 'learn'
   | 'play'
   | 'ludo'
+  | 'block_blast'
+  | 'messy_room'
+  | 'cannon_blast'
   | 'tasks'
   | 'invite'
   | 'wallet'
@@ -152,40 +193,21 @@ export default function App() {
     setIsDarkMode(next);
   };
 
-  // One-time data version migration: clear old saved test points, balance, streaks & cache on first run
-  // CRITICAL: NEVER clears the user login session!
-  const CURRENT_DATA_VERSION_KEY = 'joyearn_data_version';
-  const TARGET_DATA_VERSION = 'v4.0.0_real_zero_earnings';
-  if (typeof window !== 'undefined') {
+  // Global motion preference (OS prefers-reduced-motion + user toggle + hidden tab pause)
+  const { reducedMotion } = useMotionPreferences();
+
+  // Register AdMob verification persistence & non-destructive data version marker safely in useEffect
+  useEffect(() => {
+    adMobManager.registerVerificationPersistence(recordAdRewardVerificationInFirestore);
+    const CURRENT_DATA_VERSION_KEY = 'joyearn_data_version';
+    const TARGET_DATA_VERSION = 'v4.1.0_preserve_balances';
     try {
       const currentVer = localStorage.getItem(CURRENT_DATA_VERSION_KEY);
       if (currentVer !== TARGET_DATA_VERSION) {
-        const keysToClear = [
-          'joyearn_lifetime_points',
-          'joyearn_today_points',
-          'joyearn_last_points_date',
-          'joyearn_transactions',
-          'joyearn_streak_days',
-          'joyearn_claimed_milestones',
-          'joyearn_practiced_letters',
-          'joyearn_top_earners_cache',
-          'joyearn_top_earners_time',
-          'joyearn_custom_weekly_data',
-        ];
-        keysToClear.forEach((k) => localStorage.removeItem(k));
-        for (let i = 0; i < localStorage.length; i++) {
-          const key = localStorage.key(i);
-          if (key && (key.startsWith('joyearn_cloud_user_') || key.startsWith('joyearn_video_claimed_'))) {
-            localStorage.removeItem(key);
-          }
-        }
         localStorage.setItem(CURRENT_DATA_VERSION_KEY, TARGET_DATA_VERSION);
       }
-      // Controlled one-time local points reset (backs up first, runs once, preserves tx history)
-      const cachedProfile = getLastSavedProfile();
-      applyOneTimeLocalPointsResetIfNeeded(cachedProfile?.uid || 'local');
     } catch {}
-  }
+  }, []);
 
   // User state
   const [userName, setUserName] = useState(() => localStorage.getItem('joyearn_userName') || 'Learner');
@@ -227,6 +249,8 @@ export default function App() {
     let savedToday = 0;
     let savedTotal = 0;
     let savedStreak = 0;
+    let savedActivityXp = 0;
+    let savedConvertedDollars = 0;
 
     try {
       const cloudRaw = uid ? localStorage.getItem(`joyearn_cloud_user_${uid}`) : null;
@@ -294,6 +318,8 @@ export default function App() {
       if (vaultSnap.streakDays > savedStreak) {
         savedStreak = vaultSnap.streakDays;
       }
+      savedActivityXp = vaultSnap.activityXp || 0;
+      savedConvertedDollars = vaultSnap.convertedDollarBalance || 0;
     } catch {}
 
     return {
@@ -303,6 +329,8 @@ export default function App() {
       todayPoints: savedToday,
       totalEarned: Math.max(savedTotal, savedPoints),
       streakDays: savedStreak,
+      activityXp: typeof savedActivityXp === 'number' ? savedActivityXp : 0,
+      convertedDollarBalance: typeof savedConvertedDollars === 'number' ? savedConvertedDollars : 0,
     };
   };
 
@@ -377,13 +405,19 @@ export default function App() {
   const [totalJoyPointsEarned, setTotalJoyPointsEarned] = useState<number>(initialSnapshot.totalEarned);
   const [todayPoints, setTodayPoints] = useState<number>(initialSnapshot.todayPoints);
   const [streakDays, setStreakDays] = useState<number>(initialSnapshot.streakDays);
+  const [activityXp, setActivityXp] = useState<number>(initialSnapshot.activityXp);
+  const [convertedDollarBalance, setConvertedDollarBalance] = useState<number>(initialSnapshot.convertedDollarBalance);
   const [quizStreakFireAnim, setQuizStreakFireAnim] = useState<boolean>(false);
+  const [appUpdateEval, setAppUpdateEval] = useState<AppUpdateEvaluation | null>(null);
+  const [isUpdateModalOpen, setIsUpdateModalOpen] = useState<boolean>(false);
 
   // Synchronous refs to keep consecutive earn/spend operations and auth restores consistent
   const pointsRef = useRef<number>(points);
   const todayPointsRef = useRef<number>(todayPoints);
   const totalEarnedRef = useRef<number>(totalJoyPointsEarned);
   const streakDaysRef = useRef<number>(streakDays);
+  const activityXpRef = useRef<number>(activityXp);
+  const convertedDollarRef = useRef<number>(convertedDollarBalance);
   const currentUserRef = useRef<AppUser | null>(currentUser);
 
   useEffect(() => {
@@ -399,6 +433,12 @@ export default function App() {
     streakDaysRef.current = streakDays;
   }, [streakDays]);
   useEffect(() => {
+    activityXpRef.current = activityXp;
+  }, [activityXp]);
+  useEffect(() => {
+    convertedDollarRef.current = convertedDollarBalance;
+  }, [convertedDollarBalance]);
+  useEffect(() => {
     currentUserRef.current = currentUser;
   }, [currentUser]);
 
@@ -413,12 +453,21 @@ export default function App() {
   });
 
   const handleClaimMilestone = (milestoneId: string, pointsAward: number, title: string) => {
+    if (claimedMilestones.includes(milestoneId)) return;
     setClaimedMilestones((prev) => {
+      if (prev.includes(milestoneId)) return prev;
       const next = [...prev, milestoneId];
-      localStorage.setItem('joyearn_claimed_milestones', JSON.stringify(next));
+      try {
+        localStorage.setItem('joyearn_claimed_milestones', JSON.stringify(next));
+      } catch {}
       return next;
     });
-    handleEarnPoints(pointsAward, `Milestone Award: ${title} 🏆`);
+    void handleAwardTaskPoints(
+      Math.min(500, Math.max(1, pointsAward)),
+      `Milestone Award: ${title} 🏆`,
+      `milestone_${milestoneId}`,
+      `task_milestone_${milestoneId}`
+    );
   };
   const [claimedChestToday, setClaimedChestToday] = useState(false);
   const [hasSpunWheelToday, setHasSpunWheelToday] = useState(false);
@@ -473,18 +522,18 @@ export default function App() {
   const isUrdu = language === 'ur';
   const effectiveUrdu = isUrdu || seniorMode;
 
-  // Apply credited permanent referral points (+50 per verified friend) to UI state & permanent transaction history
+  // Apply credited referral Activity XP (non-cash engagement XP — NEVER inflates eligible points or USD)
   const applyCreditedReferralRewards = (creditedPoints: number, creditedRecords: VerifiedReferralRecord[]) => {
     if (creditedPoints <= 0 || creditedRecords.length === 0) return;
-    setPoints((prev) => prev + creditedPoints);
-    setTotalJoyPointsEarned((prev) => prev + creditedPoints);
+    activityXpRef.current += creditedPoints;
+    setActivityXp((prev) => prev + creditedPoints);
     setTransactions((prev) => {
       const existingIds = new Set(prev.map((t) => t.id));
       const newTxs: TransactionRecord[] = creditedRecords
         .filter((r) => !existingIds.has(r.txId))
         .map((r) => ({
           id: r.txId,
-          title: `Invite Friend Bonus (${r.referredName})`,
+          title: `Invite Friend Activity XP (${r.referredName})`,
           date: 'Today',
           points: r.rewardPoints,
           type: 'earn',
@@ -630,9 +679,6 @@ export default function App() {
           showToast('This device was signed out from another session.', 'info');
         });
 
-        // Controlled one-time local reset for this authenticated user (no-op if already applied)
-        applyOneTimeLocalPointsResetIfNeeded(user.uid);
-
         // Restore verified points, streak & immutable ledger history from Firestore.
         // CRITICAL: Never treat a failed/offline cloud request as a 0-point account!
         loadVerifiedUserBalance(user.uid).then((verified) => {
@@ -669,6 +715,12 @@ export default function App() {
             if (mappedTxs.length > 0) {
               setTransactions(mappedTxs);
             }
+
+            const vaultAfterSync = readLocalPointsVault(user.uid);
+            activityXpRef.current = vaultAfterSync.activityXp;
+            convertedDollarRef.current = vaultAfterSync.convertedDollarBalance;
+            setActivityXp(vaultAfterSync.activityXp);
+            setConvertedDollarBalance(vaultAfterSync.convertedDollarBalance);
 
             persistLocalPointsSnapshot(user.uid, {
               points: realPoints,
@@ -766,10 +818,16 @@ export default function App() {
     };
   }, []);
 
-  // Listen for Firestore server quota / busy notification
+  // Listen for Firestore server quota / busy notification (normalized string guard prevents React Error #31)
   useEffect(() => {
     const handleServerBusy = (e: any) => {
-      const msg = e?.detail || 'The server is busy right now. Your progress is saved on your device and will sync later.';
+      const rawDetail = e?.detail;
+      const msg =
+        typeof rawDetail === 'string'
+          ? rawDetail
+          : rawDetail && typeof rawDetail.message === 'string'
+          ? rawDetail.message
+          : 'The server is busy right now. Your progress is saved on your device and will sync later.';
       setServerBusyNotice(msg);
       setTimeout(() => {
         setServerBusyNotice(null);
@@ -788,6 +846,66 @@ export default function App() {
     };
     window.addEventListener('joyearn_security_alert', handleSecurityAlert);
     return () => window.removeEventListener('joyearn_security_alert', handleSecurityAlert);
+  }, []);
+
+  const handleCheckAppUpdates = async (manualTrigger: boolean = false) => {
+    try {
+      const evaluation = await checkForAppUpdate({ forceServer: manualTrigger });
+      setAppUpdateEval(evaluation);
+      if (evaluation.shouldPromptModal) {
+        setIsUpdateModalOpen(true);
+      } else if (manualTrigger) {
+        showToast(
+          evaluation.hasUpdate
+            ? `New JoyEarn Update Available: v${evaluation.latestVersion}`
+            : `JoyEarn v${evaluation.currentVersion} is up to date.`,
+          evaluation.hasUpdate ? 'info' : 'success'
+        );
+      }
+    } catch {
+      if (manualTrigger) {
+        showToast('Unable to check for updates right now. Continuing normally.', 'info');
+      }
+    }
+  };
+
+  useEffect(() => {
+    let mounted = true;
+    void checkForAppUpdate().then((evaluation) => {
+      if (!mounted) return;
+      setAppUpdateEval(evaluation);
+      if (evaluation.shouldPromptModal) {
+        setIsUpdateModalOpen(true);
+      }
+    });
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void checkForAppUpdate().then((evaluation) => {
+          if (!mounted) return;
+          setAppUpdateEval(evaluation);
+          if (evaluation.shouldPromptModal) {
+            setIsUpdateModalOpen(true);
+          }
+        });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    const unsubUpdates = subscribeAppUpdateChanges(() => {
+      void checkForAppUpdate().then((evaluation) => {
+        if (!mounted) return;
+        setAppUpdateEval(evaluation);
+        if (evaluation.shouldPromptModal) {
+          setIsUpdateModalOpen(true);
+        }
+      });
+    });
+
+    return () => {
+      mounted = false;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      unsubUpdates();
+    };
   }, []);
 
   const handleLanguageChange = (lang: 'en' | 'ur') => {
@@ -842,6 +960,11 @@ export default function App() {
           setTotalJoyPointsEarned(restoredTotal);
           setStreakDays(restoredStreak);
         }
+        const vaultSnapForUser = readLocalPointsVault(user.uid);
+        activityXpRef.current = Math.max(activityXpRef.current, vaultSnapForUser.activityXp);
+        convertedDollarRef.current = Math.max(convertedDollarRef.current, vaultSnapForUser.convertedDollarBalance);
+        setActivityXp(activityXpRef.current);
+        setConvertedDollarBalance(convertedDollarRef.current);
         try {
           const uidTxRaw = localStorage.getItem(`joyearn_transactions_${user.uid}`);
           if (uidTxRaw) {
@@ -878,7 +1001,16 @@ export default function App() {
       return INITIAL_QUIZZES;
     }
   });
-  const [tasks, setTasks] = useState<SponsoredTask[]>(INITIAL_TASKS);
+  const [tasks, setTasks] = useState<SponsoredTask[]>(() => {
+    try {
+      const savedIdsRaw = localStorage.getItem(`joyearn_completed_community_tasks_${initialUid || 'local'}`);
+      const doneIds = savedIdsRaw ? (JSON.parse(savedIdsRaw) as string[]) : [];
+      if (Array.isArray(doneIds) && doneIds.length > 0) {
+        return INITIAL_TASKS.map((t) => (doneIds.includes(t.id) ? { ...t, completed: true } : t));
+      }
+    } catch {}
+    return INITIAL_TASKS;
+  });
   const [transactions, setTransactions] = useState<TransactionRecord[]>(() => {
     try {
       const uid = initialUid;
@@ -914,36 +1046,91 @@ export default function App() {
   const [missionsRefreshKey, setMissionsRefreshKey] = useState(0);
   const [appToast, setAppToast] = useState<{ message: string; tone: 'info' | 'warn' | 'success' } | null>(null);
   const appToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [activeRewardCelebration, setActiveRewardCelebration] = useState<RewardCelebrationPayload | null>(null);
+  const inFlightTxKeysRef = useRef<Set<string>>(new Set());
+  const [userWithdrawals, setUserWithdrawals] = useState<WithdrawalRequest[]>([]);
+  const [weeklyLeaderboardRaw, setWeeklyLeaderboardRaw] = useState<WeeklyLeaderboardEntry[]>([]);
+  const [claimingWeeklyBonus, setClaimingWeeklyBonus] = useState(false);
+
+  useEffect(() => {
+    adMobManager.setWorkflowBusy('camera', isCameraStudioOpen);
+    return () => adMobManager.setWorkflowBusy('camera', false);
+  }, [isCameraStudioOpen]);
+
+  useEffect(() => {
+    adMobManager.setWorkflowBusy('wallet', activeTab === 'wallet' || activeModal === 'wallet');
+    return () => adMobManager.setWorkflowBusy('wallet', false);
+  }, [activeTab, activeModal]);
+
+  useEffect(() => {
+    const uid = currentUser?.uid;
+    if (uid && uid !== 'guest') {
+      loadUserWithdrawals(uid, false)
+        .then((list) => setUserWithdrawals(list))
+        .catch(() => {});
+      try {
+        const savedIdsRaw = localStorage.getItem(`joyearn_completed_community_tasks_${uid}`);
+        const doneIds = savedIdsRaw ? (JSON.parse(savedIdsRaw) as string[]) : [];
+        if (Array.isArray(doneIds) && doneIds.length > 0) {
+          setTasks((prev) => prev.map((t) => (doneIds.includes(t.id) ? { ...t, completed: true } : t)));
+        }
+      } catch {}
+    }
+    fetchWeeklyLeaderboard(false)
+      .then((res) => setWeeklyLeaderboardRaw(res.entries || []))
+      .catch(() => {});
+  }, [currentUser?.uid]);
 
   const handlePublishCameraVlog = async (
-    vlog: { title: string; category: string; videoUrl: string; duration: string; videoBlob?: Blob },
+    vlog: {
+      title: string;
+      description?: string;
+      category: string;
+      videoUrl: string;
+      duration: string;
+      thumbnailUrl?: string;
+      videoBlob?: Blob;
+    },
     onProgress?: (percent: number) => void
   ): Promise<{ success: boolean; error?: string }> => {
     if (!currentUser?.uid || currentUser.uid === 'guest') {
       setActiveModal('auth');
       return { success: false, error: 'Please sign in with Google before publishing your video.' };
     }
-    const res = await submitVlog({
-      uid: currentUser.uid,
-      creatorName: currentUser.displayName || userName || 'VibeLoom Creator',
-      creatorPhotoURL: currentUser.photoURL || '',
-      title: vlog.title,
-      description: vlog.title,
-      category: (vlog.category as VlogCategory) || 'learning',
-      videoType: 'recorded',
-      videoBlob: vlog.videoBlob,
-      duration: vlog.duration,
-      isShort: true,
-      onUploadProgress: onProgress,
-    });
-    if (res.success) {
-      setVlogsInitialTab('vlogs');
-      setActiveTab('vlogs');
-      setVlogsRefreshTrigger((n) => n + 1);
-      showToast('Vlog uploaded and published to the community feed!', 'success');
-      return { success: true };
+    adMobManager.setWorkflowBusy('upload', true);
+    try {
+      const res = await submitVlog({
+        uid: currentUser.uid,
+        creatorName: currentUser.displayName || userName || 'JoyEarn Creator',
+        creatorPhotoURL: currentUser.photoURL || '',
+        title: vlog.title,
+        description: vlog.description || vlog.title,
+        category: (vlog.category as VlogCategory) || 'other',
+        videoType: 'recorded',
+        videoBlob: vlog.videoBlob,
+        thumbnailUrl: vlog.thumbnailUrl,
+        duration: vlog.duration,
+        isShort: true,
+        onUploadProgress: onProgress,
+      });
+      if (res.success && res.vlog) {
+        const rewardPts = Math.max(20, appSettings.points?.vlogPublishPoints || 50);
+        void handleAwardTaskPoints(
+          rewardPts,
+          `Published Community Vlog: ${vlog.title}`,
+          'vlog_publish',
+          `task_vlog_${res.vlog.id}`
+        );
+        setVlogsInitialTab('videos');
+        setActiveTab('vlogs');
+        setVlogsRefreshTrigger((n) => n + 1);
+        showToast('Your vlog has been uploaded successfully.', 'success');
+        return { success: true };
+      }
+      return { success: false, error: res.error || 'Could not publish video.' };
+    } finally {
+      adMobManager.setWorkflowBusy('upload', false);
     }
-    return { success: false, error: res.error || 'Could not publish video.' };
   };
 
   const showToast = (message: string, tone: 'info' | 'warn' | 'success' = 'info') => {
@@ -1009,13 +1196,9 @@ export default function App() {
 
   const [showFeatureExitInterstitial, setShowFeatureExitInterstitial] = useState(false);
 
-  const handleCloseFeatureModal = (featureName: string) => {
+  // Closing modals never forces an unexpected fullscreen ad
+  const handleCloseFeatureModal = (_featureName: string) => {
     setActiveModal(null);
-    if (!isOwnerLoggedIn && !hasAdFree && adMobManager.shouldTriggerAdAfterFeature(featureName, currentUser?.email)) {
-      setTimeout(() => {
-        setShowFeatureExitInterstitial(true);
-      }, 500);
-    }
   };
 
   const handleOpenLearn = (
@@ -1044,16 +1227,7 @@ export default function App() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
-    // Interstitial shown when user returns to Home from a feature (watch, learn, vlogs, etc., wallet excluded)
-    const prevTab = activeTab;
-    if (prevTab !== 'home' && targetTab === 'home') {
-      if (!isOwnerLoggedIn && !hasAdFree && adMobManager.shouldTriggerAdAfterFeature(prevTab, currentUser?.email)) {
-        setTimeout(() => {
-          setShowFeatureExitInterstitial(true);
-        }, 500);
-      }
-    }
-    // Save current tab's scroll position
+    // Switching tabs NEVER forces an unexpected interstitial ad
     tabScrollPositions.current[activeTab] = window.scrollY;
     tabHistoryRef.current.push(targetTab);
     try {
@@ -1111,7 +1285,7 @@ export default function App() {
   const [showStreakLeaderboard, setShowStreakLeaderboard] = useState(false);
   const [showAdminModal, setShowAdminModal] = useState(false);
 
-  // Exclusive Owner Identification: ONLY romeelajutt23@gmail.com or active owner email
+  // Exclusive Owner Identification: ONLY joyearnlearner@gmail.com or active owner email
   const isOwnerLoggedIn = Boolean(
     currentUser?.email && (
       currentUser.email.trim().toLowerCase() === (appSettings.general?.ownerEmail || ADMIN_EMAIL).trim().toLowerCase() ||
@@ -1166,11 +1340,15 @@ export default function App() {
     notifAcknowledgedDate === todayNotifDate
       ? 0
       : (!claimedChestToday ? 1 : 0) + (uncompletedTasksCount > 0 ? 1 : 0);
-  const totalBellBadgeCount = OPTIONAL_NOTIFICATIONS_TEMPORARILY_PAUSED
-    ? 0
-    : notificationsEnabled
+  const hasPendingAppUpdateAlert = Boolean(
+    appUpdateEval?.hasUpdate && !appUpdateEval.isDismissedForCurrentVersion
+  );
+  const totalBellBadgeCount =
+    (OPTIONAL_NOTIFICATIONS_TEMPORARILY_PAUSED
+      ? 0
+      : notificationsEnabled
       ? Math.max(unreadNotifCount, pendingActionCount)
-      : 0;
+      : 0) + (hasPendingAppUpdateAlert ? 1 : 0);
 
   // Android Navigation Actions (Back / Home)
   const handleAndroidBack = () => {
@@ -1197,56 +1375,228 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Add Points handler with Anti-Cheat Daily Max Limit & Atomic Immutable Ledger Commit
-  const handleEarnPoints = (earnedPoints: number, reason: string) => {
-    const todayStr = getLocalDateKey();
-    const curToday = todayPointsRef.current;
+  // Commits persistent JoyPoints upon verified completion of tasks, check-ins, quizzes, games, or vlogs.
+  // Never requires an ad, never alters eligible ad USD points, and celebrates ONLY on 'committed'.
+  const handleAwardTaskPoints = async (
+    amount: number,
+    reason: string,
+    activityRef: string = 'task',
+    deterministicTxId?: string
+  ) => {
+    const cleanAmount = Math.max(0, Math.round(amount));
+    if (cleanAmount <= 0 || cleanAmount > 500) return;
 
-    // Check anti-cheat daily points ceiling (daily allowance only — NEVER resets lifetime points)
+    const todayStr = getLocalDateKey();
+    const txId = deterministicTxId || generatePointsTxId(`task_${activityRef}`, todayStr);
+    if (inFlightTxKeysRef.current.has(txId)) return;
+    inFlightTxKeysRef.current.add(txId);
+
+    const userObj = currentUserRef.current;
+    const curStreak = streakDaysRef.current;
+
+    try {
+      const res = await commitTaskRewardPoints({
+        uid: userObj?.uid,
+        txId,
+        pointsDelta: cleanAmount,
+        reason,
+        activityRef,
+        email: userObj?.email || null,
+        displayName: userObj?.displayName || null,
+        streakDays: curStreak,
+      });
+
+      if (res.status === 'duplicate' || res.status === 'rejected') {
+        setActiveRewardCelebration({
+          id: `${txId}_${Date.now()}`,
+          status: res.status,
+          points: 0,
+          reason: res.reason || (res.status === 'duplicate' ? 'This task reward has already been claimed.' : 'Unable to verify reward.'),
+          txId,
+        });
+        return;
+      }
+
+      if (res.status === 'queued_offline') {
+        const queuedTx: TransactionRecord = {
+          id: res.txId,
+          title: reason,
+          type: 'earn',
+          points: cleanAmount,
+          date: 'Pending Verification',
+          status: 'Pending',
+        };
+        setTransactions((prev) => [queuedTx, ...prev.filter((t) => t.id !== res.txId)].slice(0, 150));
+        setActiveRewardCelebration({
+          id: `${res.txId}_pending`,
+          status: 'queued_offline',
+          points: cleanAmount,
+          reason,
+          txId: res.txId,
+        });
+        return;
+      }
+
+      // Confirmed commit ('committed'): update authoritative UI balances and trigger celebration
+      const nextPoints = Math.max(pointsRef.current, res.balance);
+      const nextTotal = Math.max(totalEarnedRef.current, res.totalEarned, nextPoints);
+      const nextToday = todayPointsRef.current + cleanAmount;
+
+      pointsRef.current = nextPoints;
+      totalEarnedRef.current = nextTotal;
+      todayPointsRef.current = nextToday;
+
+      setPoints(nextPoints);
+      setTotalJoyPointsEarned(nextTotal);
+      setTodayPoints(nextToday);
+      hapticService.success();
+
+      const newTx: TransactionRecord = {
+        id: res.txId,
+        title: reason,
+        type: 'earn',
+        points: cleanAmount,
+        date: 'Just now',
+        status: 'Completed',
+      };
+
+      setTransactions((prev) => {
+        const nextTxList = [newTx, ...prev.filter((t) => t.id !== res.txId)].slice(0, 150);
+        persistLocalPointsSnapshot(userObj?.uid, {
+          points: nextPoints,
+          todayPoints: nextToday,
+          totalEarned: nextTotal,
+          streakDays: curStreak,
+          transactions: nextTxList,
+        });
+        return nextTxList;
+      });
+
+      setActiveRewardCelebration({
+        id: `${res.txId}_committed`,
+        status: 'committed',
+        points: cleanAmount,
+        reason,
+        txId: res.txId,
+      });
+
+      const cheers = [
+        `+${cleanAmount} JoyPoints verified & added! Keep going! ⭐`,
+        'Awesome consistency! Your verified reward is saved. 📚',
+        'Great work! Every verified task builds your streak! 🌿',
+      ];
+      setMascotQuote(cheers[Math.floor(Math.random() * cheers.length)]);
+    } finally {
+      inFlightTxKeysRef.current.delete(txId);
+    }
+  };
+
+  // Preserved Activity XP helper for any legacy caller needing non-wallet engagement telemetry
+  const handleRecordActivityXp = (xpDelta: number, reason: string) => {
+    const cleanXp = Math.max(0, Math.round(xpDelta));
+    if (cleanXp <= 0) return;
+
+    const todayStr = getLocalDateKey();
+    const txId = generatePointsTxId(`xp_${reason}`, todayStr);
+    const userObj = currentUserRef.current;
+
+    const nextXp = activityXpRef.current + cleanXp;
+    activityXpRef.current = nextXp;
+    setActivityXp(nextXp);
+
+    void commitActivityXp({
+      uid: userObj?.uid,
+      txId,
+      xpDelta: cleanXp,
+      reason,
+      activityRef: reason,
+    }).then((res) => {
+      if (typeof res.activityXp === 'number' && res.activityXp > activityXpRef.current) {
+        activityXpRef.current = res.activityXp;
+        setActivityXp(res.activityXp);
+      }
+    });
+  };
+
+  // Routes non-ad activities (quizzes, videos, games, wheel, quests) to persistent task rewards
+  const handleEarnPoints = (earnedPoints: number, reason: string) => {
+    const refSlug = reason.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 32) || 'task';
+    void handleAwardTaskPoints(earnedPoints, reason, refSlug);
+  };
+
+  // STRICT REWARD ENGINE: Grants EXACTLY +1 Eligible Point ONLY after completed SDK-verified Rewarded Ad
+  const handleEarnVerifiedRewardedPoint = async (verified: VerifiedRewardedAdCallbackPayload) => {
+    if (!verified?.sdkVerified || verified.adStatus !== 'reward_earned' || !verified.txId) {
+      safeLog('Wallet', 'warn', 'Blocked unverified rewarded point attempt', {
+        placement: verified?.placement || 'unknown',
+      });
+      return;
+    }
+
+    const curToday = todayPointsRef.current;
     if (curToday >= DAILY_MAX_POINTS) {
       soundService.playClick();
       showToast(
-        `Daily maximum points limit reached (${DAILY_MAX_POINTS.toLocaleString()} Pts). Please return tomorrow to keep earning!`,
+        `Daily eligible points ceiling reached (${DAILY_MAX_POINTS.toLocaleString()} Pts). Please return tomorrow.`,
         'warn'
       );
       return;
     }
 
-    const availableAllowance = DAILY_MAX_POINTS - curToday;
-    const actualPointsEarned = Math.min(earnedPoints, availableAllowance);
-    if (actualPointsEarned <= 0) return;
-
-    const nextPoints = pointsRef.current + actualPointsEarned;
-    const nextTotal = totalEarnedRef.current + actualPointsEarned;
-    const nextToday = curToday + actualPointsEarned;
+    const userObj = currentUserRef.current;
     const curStreak = streakDaysRef.current;
-    const txId = generatePointsTxId(reason, todayStr);
+    const res = await commitVerifiedRewardedAdPoint({
+      uid: userObj?.uid,
+      txId: verified.txId,
+      adFormat: verified.format,
+      placement: verified.placement,
+      sdkVerified: true,
+      adStatus: 'reward_earned',
+      email: userObj?.email || null,
+      displayName: userObj?.displayName || null,
+      streakDays: curStreak,
+    });
+
+    if (res.status === 'duplicate' || res.status === 'rejected') {
+      safeLog('Wallet', 'warn', 'Rewarded ad point suppressed by ledger', {
+        status: res.status,
+        reason: res.reason,
+      });
+      return;
+    }
+
+    const nextPoints = res.balance;
+    const nextTotal = res.totalEarned;
+    const nextToday = curToday + 1;
+    const nextConvertedUsd = typeof res.convertedDollarBalance === 'number'
+      ? res.convertedDollarBalance
+      : convertedDollarRef.current;
 
     pointsRef.current = nextPoints;
     totalEarnedRef.current = nextTotal;
     todayPointsRef.current = nextToday;
+    convertedDollarRef.current = nextConvertedUsd;
 
-    soundService.playCoin();
     hapticService.success();
-    crashlytics.log(`Points earned: +${actualPointsEarned} (${reason})`);
+    crashlytics.log('Verified rewarded ad point credited (+1)');
     crashlytics.setCustomKey('userPoints', nextPoints);
 
     setPoints(nextPoints);
     setTotalJoyPointsEarned(nextTotal);
     setTodayPoints(nextToday);
+    setConvertedDollarBalance(nextConvertedUsd);
 
     const newTx: TransactionRecord = {
-      id: txId,
-      title: reason,
+      id: res.txId,
+      title: `Verified Rewarded Ad (${verified.placement})`,
       type: 'earn',
-      points: actualPointsEarned,
-      date: 'Just now',
-      status: 'Completed',
+      points: 1,
+      date: res.status === 'queued_offline' ? 'Pending Verification' : 'Just now',
+      status: res.status === 'queued_offline' ? 'Pending' : 'Completed',
     };
 
-    const userObj = currentUserRef.current;
     setTransactions((prev) => {
-      const nextTxList = [newTx, ...prev].slice(0, 150);
+      const nextTxList = [newTx, ...prev.filter((t) => t.id !== res.txId)].slice(0, 150);
       persistLocalPointsSnapshot(userObj?.uid, {
         points: nextPoints,
         todayPoints: nextToday,
@@ -1257,37 +1607,23 @@ export default function App() {
       return nextTxList;
     });
 
-    // Atomic server-authoritative ledger commit (queues automatically if offline)
-    void commitAtomicPointsTransaction({
-      uid: userObj?.uid,
-      txId,
-      pointsDelta: actualPointsEarned,
-      reason,
-      activityRef: reason,
-      email: userObj?.email || null,
-      displayName: userObj?.displayName || null,
-      streakDays: curStreak,
-    }).then((res) => {
-      if (res.status === 'committed' && res.balance > pointsRef.current) {
-        pointsRef.current = res.balance;
-        setPoints(res.balance);
-        persistLocalPointsSnapshot(userObj?.uid, {
-          points: res.balance,
-          todayPoints: todayPointsRef.current,
-          totalEarned: Math.max(totalEarnedRef.current, res.totalEarned),
-          streakDays: streakDaysRef.current,
-        });
-      }
+    setActiveRewardCelebration({
+      id: `${res.txId}_ad`,
+      status: res.status === 'queued_offline' ? 'queued_offline' : 'committed',
+      points: 1,
+      reason: `Verified Rewarded Ad (${verified.placement})`,
+      txId: res.txId,
     });
 
-    // Mascot encouragement
-    const cheers = [
-      'Great job! Honest effort makes honest rewards! ⭐',
-      'Activity completed! Your points are credited! 🎉',
-      "Keep learning and having fun together! 🐰",
-      'Awesome work! Let\'s earn sustainably! 🌿',
-    ];
-    setMascotQuote(cheers[Math.floor(Math.random() * cheers.length)]);
+    if ((res.dollarsConvertedNow || 0) > 0) {
+      showToast(
+        `🎉 10,000 Eligible Points converted to +$${res.dollarsConvertedNow}.00 USD!`,
+        'success'
+      );
+    } else if (res.status === 'committed') {
+      showToast('+1 Eligible Point verified & credited (10,000 pts = $1.00 USD)!', 'success');
+    }
+    setMascotQuote('+1 Eligible Point verified from Google AdMob! ⭐');
   };
 
   // Shared helper for spending/deducting points with atomic ledger persistence
@@ -1346,6 +1682,38 @@ export default function App() {
     handleSpendPoints(deductAmount, reason, 'Pending');
   };
 
+  // Sync React state after submitWithdrawalRequestToCloud already updated Firestore atomically
+  const handleWithdrawalSubmitted = (cashAmount: number, pointsDeducted: number, trackingId: string) => {
+    const nextPoints = Math.max(0, pointsRef.current - pointsDeducted);
+    const nextUsd = Math.max(0, convertedDollarRef.current - cashAmount);
+    pointsRef.current = nextPoints;
+    convertedDollarRef.current = nextUsd;
+    setPoints(nextPoints);
+    setConvertedDollarBalance(nextUsd);
+
+    const newTx: TransactionRecord = {
+      id: trackingId,
+      title: `Withdrawal Submitted ($${cashAmount.toFixed(2)} USD)`,
+      type: 'perk',
+      points: -pointsDeducted,
+      date: 'Just now',
+      status: 'Pending',
+    };
+
+    const userObj = currentUserRef.current;
+    setTransactions((prev) => {
+      const nextTxList = [newTx, ...prev.filter((t) => t.id !== trackingId)].slice(0, 150);
+      persistLocalPointsSnapshot(userObj?.uid, {
+        points: nextPoints,
+        todayPoints: todayPointsRef.current,
+        totalEarned: totalEarnedRef.current,
+        streakDays: streakDaysRef.current,
+        transactions: nextTxList,
+      });
+      return nextTxList;
+    });
+  };
+
   // Clear Non-essential cached offline video records & cache keys
   const handleClearAppCache = () => {
     soundService.playClick();
@@ -1366,19 +1734,48 @@ export default function App() {
     );
   };
 
-  // Complete a task
+  // Safe post-task AdMob interstitial monetization (non-blocking; respects cooldown, owner exemption & workflowBusy)
+  const triggerPostTaskAd = (taskId: string) => {
+    if (isOwnerLoggedIn || hasAdFree || isCameraStudioOpen || adMobManager.isWorkflowBusy()) {
+      return;
+    }
+    const eligibility = adMobManager.onTaskCompletedMonetization(taskId, currentUser?.email);
+    if (eligibility.shouldShowInterstitial) {
+      setTimeout(() => {
+        if (!adMobManager.isWorkflowBusy()) {
+          setShowFeatureExitInterstitial(true);
+        }
+      }, 1200);
+    }
+  };
+
+  // Complete a task (persistent JoyPoints via verified ledger; 0 forced ads)
   const handleCompleteTask = (taskId: string) => {
     const task = tasks.find((t) => t.id === taskId);
     if (!task || task.completed) return;
 
-    setTasks((prev) =>
-      prev.map((t) => (t.id === taskId ? { ...t, completed: true } : t))
+    setTasks((prev) => {
+      const next = prev.map((t) => (t.id === taskId ? { ...t, completed: true } : t));
+      try {
+        const doneIds = next.filter((t) => t.completed).map((t) => t.id);
+        localStorage.setItem(
+          `joyearn_completed_community_tasks_${currentUserRef.current?.uid || 'local'}`,
+          JSON.stringify(doneIds)
+        );
+      } catch {}
+      return next;
+    });
+    void handleAwardTaskPoints(
+      task.points,
+      `Completed: ${task.title}`,
+      `community_${taskId}`,
+      `task_community_${taskId}`
     );
-    handleEarnPoints(task.points, `Completed: ${task.title}`);
   };
 
-  // Claim Daily Chest (Anti-cheat: One daily bonus per day)
+  // Claim Daily Chest (persistent JoyPoints & streak increment; once per day, 0 ads)
   const handleClaimChest = (earnedPoints: number, seed: string) => {
+    void seed;
     const todayStr = new Date().toISOString().slice(0, 10);
     if (claimedChestToday) {
       soundService.playClick();
@@ -1394,7 +1791,12 @@ export default function App() {
     setStreakDays(nextStreak);
     hapticService.heavy();
     markMandatoryTaskDone('daily_chest');
-    handleEarnPoints(earnedPoints, `Daily Streak Chest (Day ${nextStreak})`);
+    void handleAwardTaskPoints(
+      earnedPoints,
+      `Daily Streak Chest (Day ${nextStreak})`,
+      'daily_chest',
+      `task_chest_${todayStr}`
+    );
   };
 
   // Redeem in-app perk
@@ -1432,12 +1834,16 @@ export default function App() {
     todayPointsRef.current = 0;
     totalEarnedRef.current = 0;
     streakDaysRef.current = 0;
+    activityXpRef.current = 0;
+    convertedDollarRef.current = 0;
     currentUserRef.current = null;
     setCurrentUser(null);
     setPoints(0);
     setTodayPoints(0);
     setTotalJoyPointsEarned(0);
     setStreakDays(0);
+    setActivityXp(0);
+    setConvertedDollarBalance(0);
     soundService.playClick();
     showToast('Your account and personal data have been permanently deleted per Google Play Policy.', 'info');
   };
@@ -1800,6 +2206,134 @@ export default function App() {
       )
     : [];
 
+  // Compute verified Daily / Weekly / Lifetime analytics, structured Activity Tasks, and privacy-safe leaderboard
+  // IMPORTANT: All Hooks MUST stay strictly above any conditional early returns to satisfy Rules of Hooks.
+  const vaultSnapshotForStats = useMemo(
+    () => readLocalPointsVault(currentUser?.uid),
+    [currentUser?.uid, points, transactions.length]
+  );
+
+  const ledgerEntriesForStats: PointsLedgerEntry[] = useMemo(() => {
+    const merged: PointsLedgerEntry[] = [];
+    const seen = new Set<string>();
+    for (const entry of [...vaultSnapshotForStats.pendingTxs, ...vaultSnapshotForStats.verifiedTxs]) {
+      if (!entry?.txId || seen.has(entry.txId)) continue;
+      seen.add(entry.txId);
+      merged.push(entry);
+    }
+    return merged;
+  }, [vaultSnapshotForStats]);
+
+  const dailyStats = useMemo(
+    () =>
+      computeDailyStats({
+        transactions: ledgerEntriesForStats,
+        todayPointsState: todayPoints,
+        todayCompletedTaskIds: completedDailyTaskIds,
+      }),
+    [ledgerEntriesForStats, todayPoints, completedDailyTaskIds]
+  );
+
+  const weeklyStats = useMemo(
+    () =>
+      computeWeeklyStats({
+        uid: currentUser?.uid,
+        transactions: ledgerEntriesForStats,
+      }),
+    [currentUser?.uid, ledgerEntriesForStats]
+  );
+
+  const lifetimeStats = useMemo(
+    () =>
+      computeLifetimeStats({
+        availablePoints: points,
+        totalEarnedFromVault: Math.max(totalJoyPointsEarned, vaultSnapshotForStats.totalEarned),
+        eligiblePoints: vaultSnapshotForStats.totalEligiblePointsEarned,
+        streakDays,
+        transactions: ledgerEntriesForStats,
+        withdrawals: userWithdrawals,
+      }),
+    [points, totalJoyPointsEarned, vaultSnapshotForStats, streakDays, ledgerEntriesForStats, userWithdrawals]
+  );
+
+  const activityTasks = useMemo(
+    () =>
+      buildJoyEarnActivityTasks({
+        transactions: ledgerEntriesForStats,
+        todayCompletedIds: completedDailyTaskIds,
+        checkedInToday: completedDailyTaskIds.includes('daily_checkin'),
+      }),
+    [ledgerEntriesForStats, completedDailyTaskIds]
+  );
+
+  const privacySafeLeaderboardRows = useMemo(
+    () =>
+      getPrivacySafeWeeklyLeaderboard({
+        currentUserDisplayName: currentUser?.displayName || userName,
+        currentUserWeeklyPoints: weeklyStats.earnedThisWeek,
+        currentUserStreak: streakDays,
+        rawRows: weeklyLeaderboardRaw.map((row) => ({
+          displayName: row.firstName,
+          points: row.weeklyPoints,
+          streakDays: 0,
+        })),
+      }),
+    [currentUser?.displayName, userName, weeklyStats.earnedThisWeek, streakDays, weeklyLeaderboardRaw]
+  );
+
+  const handleClaimWeeklyBonus = async () => {
+    if (claimingWeeklyBonus || !weeklyStats.weeklyBonusEligible) return;
+    setClaimingWeeklyBonus(true);
+    try {
+      const res = await claimWeeklyRewardBonus({
+        uid: currentUser?.uid,
+        weekKey: weeklyStats.weekKey,
+        verifiedTasksThisWeek: weeklyStats.tasksCompletedThisWeek,
+        email: currentUser?.email || null,
+        displayName: currentUser?.displayName || userName,
+      });
+      if (res.status === 'committed') {
+        const nextPoints = Math.max(pointsRef.current, res.balance);
+        const nextTotal = Math.max(totalEarnedRef.current, res.totalEarned, nextPoints);
+        const nextToday = todayPointsRef.current + weeklyStats.weeklyBonusPoints;
+        pointsRef.current = nextPoints;
+        totalEarnedRef.current = nextTotal;
+        todayPointsRef.current = nextToday;
+        setPoints(nextPoints);
+        setTotalJoyPointsEarned(nextTotal);
+        setTodayPoints(nextToday);
+        setTransactions((prev) => [
+          {
+            id: res.txId,
+            title: `Weekly Consistency Target Bonus (${weeklyStats.weekKey})`,
+            type: 'earn',
+            points: weeklyStats.weeklyBonusPoints,
+            date: 'Just now',
+            status: 'Completed',
+          },
+          ...prev.filter((t) => t.id !== res.txId),
+        ]);
+        setActiveRewardCelebration({
+          id: `${res.txId}_weekly`,
+          status: 'committed',
+          points: weeklyStats.weeklyBonusPoints,
+          reason: `Weekly Consistency Bonus (${weeklyStats.weekKey})`,
+          txId: res.txId,
+        });
+      } else {
+        setActiveRewardCelebration({
+          id: `${res.txId}_weekly_status`,
+          status: res.status === 'queued_offline' ? 'queued_offline' : res.status,
+          points: res.status === 'queued_offline' ? weeklyStats.weeklyBonusPoints : 0,
+          reason: res.reason || 'Weekly consistency target status updated.',
+          txId: res.txId,
+        });
+      }
+    } finally {
+      setClaimingWeeklyBonus(false);
+    }
+  };
+
   // AUTHENTICATION SPLASH: While authReady is false, show a full-screen splash with the JoyEarn logo and a spinner, never the login screen
   if (!authReady) {
     return (
@@ -1822,10 +2356,8 @@ export default function App() {
     return (
       <FirstOpenAuthScreen
         onSuccessAuth={(user, bonus) => {
+          void bonus;
           handleUserChange(user);
-          if (bonus > 0) {
-            handleEarnPoints(bonus, 'Google Account Welcome Bonus 🎉');
-          }
           setHasCompletedFirstOpen(true);
           localStorage.setItem('joyearn_has_completed_onboarding', 'true');
         }}
@@ -1835,6 +2367,7 @@ export default function App() {
   }
 
   return (
+    <MotionConfig reducedMotion={reducedMotion ? 'always' : 'user'}>
     <div
       className={`min-h-screen ${isDarkMode ? 'bg-slate-950 text-slate-100' : `bg-gradient-to-br ${theme.gradient} text-slate-800`} transition-colors duration-500 flex flex-col items-center justify-start`}
     >
@@ -2029,7 +2562,7 @@ export default function App() {
                     <div className="text-[12.5px] text-white/95 font-bold mt-2 flex items-center gap-1">
                       <span>⭐</span>
                       <span>
-                        {points.toLocaleString()} JoyPoints ({getConfiguredPointsPerDollar().toLocaleString()} Pts = $1.00 USD)
+                        <AnimatedNumber value={points} reducedMotion={reducedMotion} /> JoyPoints ({getConfiguredPointsPerDollar().toLocaleString()} Pts = $1.00 USD)
                       </span>
                     </div>
                   </div>
@@ -2263,9 +2796,16 @@ export default function App() {
             <DailyTasksCard
               completedTaskIds={completedDailyTaskIds}
               onTaskAction={(actionKey) => {
+                const todayKey = getLocalDateKey();
+                const checkinReward = Math.max(10, appSettings.points?.dailyCheckinPoints || 50);
                 if (actionKey === 'checkin') {
                   markMandatoryTaskDone('daily_checkin');
-                  handleEarnPoints(50, 'Daily Check-in 📅');
+                  void handleAwardTaskPoints(
+                    checkinReward,
+                    'Daily Check-in 📅',
+                    'daily_checkin',
+                    `task_checkin_${todayKey}`
+                  );
                 } else if (actionKey === 'learn') {
                   handleOpenLearn('daily_quiz', 'daily_quiz');
                 } else if (actionKey === 'watch') {
@@ -2281,10 +2821,31 @@ export default function App() {
               seniorMode={effectiveUrdu}
               userId={currentUser?.uid}
               onCheckInCompleted={() => {
+                const todayKey = getLocalDateKey();
+                const checkinReward = Math.max(10, appSettings.points?.dailyCheckinPoints || 50);
                 markMandatoryTaskDone('daily_checkin');
-                handleEarnPoints(50, 'Daily Check-in 📅');
+                void handleAwardTaskPoints(
+                  checkinReward,
+                  'Daily Check-in 📅',
+                  'daily_checkin',
+                  `task_checkin_${todayKey}`
+                );
               }}
             />
+
+            {/* 5B. DAILY / WEEKLY / LIFETIME VERIFIED EARNINGS DASHBOARDS */}
+            <section className="px-4 py-2 max-w-lg mx-auto w-full">
+              <EarningDashboardsSection
+                dailyStats={dailyStats}
+                weeklyStats={weeklyStats}
+                lifetimeStats={lifetimeStats}
+                leaderboardRows={privacySafeLeaderboardRows}
+                reducedMotion={reducedMotion}
+                isUrdu={effectiveUrdu}
+                onClaimWeeklyBonus={handleClaimWeeklyBonus}
+                claimingWeeklyBonus={claimingWeeklyBonus}
+              />
+            </section>
 
             {/* 6. PRESERVED COMPACT DAILY FUN MISSIONS (Quick Quiz, Picture Puzzle, Brain Challenge) */}
             <section className="px-4 py-2 max-w-lg mx-auto w-full">
@@ -2400,6 +2961,146 @@ export default function App() {
           </div>
         </section>
 
+        {/* 6. BLOCK BLAST PUZZLE SPOTLIGHT BANNER */}
+        <section className="px-4 py-2 max-w-lg mx-auto w-full">
+          <div
+            onClick={() => {
+              soundService.playClick();
+              setActiveModal('block_blast');
+            }}
+            className="bg-gradient-to-r from-[#1d4ed8] via-[#0ea5e9] to-[#06b6d4] text-white rounded-3xl p-4 shadow-md hover:shadow-xl transition-all cursor-pointer tap-bounce border-2 border-cyan-300 relative overflow-hidden group"
+          >
+            <div className="absolute top-0 right-0 bg-cyan-300 text-slate-950 font-black text-[9.5px] px-3 py-0.5 rounded-bl-2xl uppercase tracking-wider shadow-xs">
+              🧩 {effectiveUrdu ? 'نیا پزل گیم' : 'New Puzzle Game'}
+            </div>
+
+            <div className="flex items-center gap-3.5">
+              <div className="w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center shadow-inner group-hover:scale-110 transition-transform border border-cyan-200/50">
+                <div className="grid grid-cols-2 gap-1 p-1.5">
+                  <span className="w-3.5 h-3.5 rounded-xs bg-gradient-to-br from-cyan-200 to-teal-500 border border-white/60 shadow-xs" />
+                  <span className="w-3.5 h-3.5 rounded-xs bg-gradient-to-br from-sky-200 to-cyan-500 border border-white/60 shadow-xs" />
+                  <span className="w-3.5 h-3.5 rounded-xs bg-gradient-to-br from-amber-200 to-amber-500 border border-white/60 shadow-xs" />
+                  <span className="w-3.5 h-3.5 rounded-xs bg-gradient-to-br from-teal-200 to-cyan-600 border border-white/60 shadow-xs" />
+                </div>
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2">
+                  <h3 className="font-black text-base text-white">
+                    Block Blast Puzzle
+                  </h3>
+                  <span className="text-[10px] font-black bg-white text-blue-700 px-2 py-0.2 rounded-full shadow-xs">
+                    8×8 Classic
+                  </span>
+                </div>
+                <p className="text-xs text-cyan-50 mt-0.5 line-clamp-1">
+                  {effectiveUrdu
+                    ? 'چمکدار بلاکس جوڑیں، لائنیں صاف کریں اور 3×3 ایکسٹرا اسپیس حاصل کریں!'
+                    : '3D turquoise blocks, row & column blasts, combos & 3×3 Extra Space rescue!'}
+                </p>
+                <div className="flex items-center gap-2 mt-2">
+                  <span className="text-[11px] font-black text-amber-200 group-hover:text-white transition-colors flex items-center gap-1">
+                    <span>{effectiveUrdu ? 'ابھی بلاک بلاسٹ کھیلیں' : 'Play Block Blast Now'}</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </span>
+                  <span className="text-[10px] text-white/85 font-bold">
+                    • Auto-Save
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 6B. MESSY ROOM: FIND & SORT SPOTLIGHT BANNER */}
+        <section className="px-4 py-2 max-w-lg mx-auto w-full">
+          <div
+            onClick={() => {
+              soundService.playClick();
+              setActiveModal('messy_room');
+            }}
+            className="bg-gradient-to-r from-[#6D28D9] via-[#7C3AED] to-[#A855F7] text-white rounded-3xl p-4 shadow-md hover:shadow-xl transition-all cursor-pointer tap-bounce border-2 border-purple-300 relative overflow-hidden group"
+          >
+            <div className="absolute top-0 right-0 bg-amber-300 text-slate-950 font-black text-[9.5px] px-3 py-0.5 rounded-bl-2xl uppercase tracking-wider shadow-xs">
+              🛋️ {effectiveUrdu ? '205 لیولز' : '205 Levels'}
+            </div>
+
+            <div className="flex items-center gap-3.5">
+              <div className="w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center text-3xl shadow-inner group-hover:scale-110 transition-transform border border-purple-200/50">
+                🧺
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2">
+                  <h3 className="font-black text-base text-white">
+                    Messy Room – Find &amp; Sort
+                  </h3>
+                  <span className="text-[10px] font-black bg-white text-purple-800 px-2 py-0.2 rounded-full shadow-xs">
+                    10 Rooms
+                  </span>
+                </div>
+                <p className="text-xs text-purple-100 mt-0.5 line-clamp-1">
+                  {effectiveUrdu
+                    ? 'بکھری چیزیں ڈھونڈیں، پرپل باکسز میں ترتیب دیں اور 6 پاور اپس استعمال کریں!'
+                    : 'Find hidden objects, fill purple boxes, manage 7 slots & unlock 10 rooms!'}
+                </p>
+                <div className="flex items-center gap-2 mt-2">
+                  <span className="text-[11px] font-black text-amber-200 group-hover:text-white transition-colors flex items-center gap-1">
+                    <span>{effectiveUrdu ? 'ابھی کھیلیں' : 'Play Messy Room'}</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </span>
+                  <span className="text-[10px] text-white/85 font-bold">
+                    • 6 Power-Ups
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 6C. CANNON BLAST 3D PHYSICS GAME BANNER */}
+        <section className="px-4 py-2 max-w-lg mx-auto w-full">
+          <div
+            onClick={() => {
+              soundService.playClick();
+              setActiveModal('cannon_blast');
+            }}
+            className="bg-gradient-to-r from-[#0F172A] via-[#1D4ED8] to-[#0284C7] text-white rounded-3xl p-4 shadow-md hover:shadow-xl transition-all cursor-pointer tap-bounce border-2 border-sky-300 relative overflow-hidden group"
+          >
+            <div className="absolute top-0 right-0 bg-amber-400 text-slate-950 font-black text-[9.5px] px-3 py-0.5 rounded-bl-2xl uppercase tracking-wider shadow-xs">
+              💣 {effectiveUrdu ? 'اصلی فزکس گیم' : '3D Physics'}
+            </div>
+
+            <div className="flex items-center gap-3.5">
+              <div className="w-14 h-14 rounded-2xl bg-white/15 backdrop-blur-xs flex items-center justify-center text-3xl shadow-inner group-hover:scale-110 transition-transform border border-sky-200/50">
+                🎯
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2">
+                  <h3 className="font-black text-base text-white">
+                    Cannon Blast 3D
+                  </h3>
+                  <span className="text-[10px] font-black bg-white text-blue-900 px-2 py-0.2 rounded-full shadow-xs">
+                    105 Levels
+                  </span>
+                </div>
+                <p className="text-xs text-sky-100 mt-0.5 line-clamp-1">
+                  {effectiveUrdu
+                    ? 'توپ کا نشانہ لگائیں، گولے چلائیں اور نیلے بلاکس کے ٹاور گرا دیں!'
+                    : 'Aim, shoot real physics cannonballs, topple towers & blast TNT barrels!'}
+                </p>
+                <div className="flex items-center gap-2 mt-2">
+                  <span className="text-[11px] font-black text-amber-200 group-hover:text-white transition-colors flex items-center gap-1">
+                    <span>{effectiveUrdu ? 'ابھی توپ چلائیں' : 'Play Cannon Blast'}</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </span>
+                  <span className="text-[10px] text-white/85 font-bold">
+                    • Matter.js Physics
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
 
 
         {/* 7. COMMUNITY VLOGS FEATURE BANNER */}
@@ -2456,6 +3157,15 @@ export default function App() {
             />
           </section>
         )}
+
+        {/* Policy-Safe Home Adaptive Banner Placement (Suppressed in Owner Ad-Free Mode & Offline) */}
+        <AdBannerSlot
+          placement="home"
+          variant="adaptive_banner"
+          userEmail={currentUser?.email}
+          hasAdFree={hasAdFree}
+          seniorMode={effectiveUrdu}
+        />
 
         {/* Quick Legal & Settings Links */}
         <footer className="px-4 py-3 max-w-lg mx-auto w-full">
@@ -2524,6 +3234,7 @@ export default function App() {
           <LearnPage
             quizzes={quizzes}
             onEarnPoints={handleEarnPoints}
+            onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
             seniorMode={effectiveUrdu}
             completedQuizIds={completedQuizIds}
             onCompleteQuiz={(quizId) => {
@@ -2565,42 +3276,84 @@ export default function App() {
 
         {/* DEDICATED VERIFIED TASKS PAGE */}
         {activeTab === 'tasks' && (
-          <TasksPage
-            tasks={tasks}
-            onCompleteTask={handleCompleteTask}
-            onEarnPoints={handleEarnPoints}
-            seniorMode={effectiveUrdu}
-            completedDailyTaskIds={completedDailyTaskIds}
-            onDailyTaskAction={(actionKey) => {
-              if (actionKey === 'checkin') {
-                markMandatoryTaskDone('daily_checkin');
-                handleEarnPoints(50, 'Daily Attendance Check-in 📅');
-              } else if (actionKey === 'learn') {
-                handleOpenLearn('daily_quiz', 'daily_quiz');
-              } else if (actionKey === 'watch') {
-                handleSelectTab('vlogs', 'videos');
-              } else if (actionKey === 'wheel') {
-                setActiveModal('wheel');
-              } else if (actionKey === 'chest') {
-                setActiveModal('chest');
-              }
-            }}
-            streakDays={streakDays}
-            todayPoints={todayPoints}
-            onBackToHome={() => handleSelectTab('home')}
-            currentUser={currentUser}
-            onOpenNotifications={() => {
-              const today = new Date().toISOString().slice(0, 10);
-              setNotifAcknowledgedDate(today);
-              try {
-                localStorage.setItem('joyearn_notif_last_viewed_date', today);
-              } catch {}
-              setActiveModal('notifications');
-            }}
-            onOpenProfile={() => setActiveModal('settings')}
-            unreadNotificationCount={totalBellBadgeCount}
-            onOpenInvite={() => setActiveModal('invite')}
-          />
+          <div className="pb-28">
+            <TasksPage
+              tasks={tasks}
+              onCompleteTask={handleCompleteTask}
+              onEarnPoints={handleEarnPoints}
+              seniorMode={effectiveUrdu}
+              completedDailyTaskIds={completedDailyTaskIds}
+              onDailyTaskAction={(actionKey) => {
+                const todayKey = getLocalDateKey();
+                const checkinReward = Math.max(10, appSettings.points?.dailyCheckinPoints || 50);
+                if (actionKey === 'checkin') {
+                  markMandatoryTaskDone('daily_checkin');
+                  void handleAwardTaskPoints(
+                    checkinReward,
+                    'Daily Attendance Check-in 📅',
+                    'daily_checkin',
+                    `task_checkin_${todayKey}`
+                  );
+                } else if (actionKey === 'learn') {
+                  handleOpenLearn('daily_quiz', 'daily_quiz');
+                } else if (actionKey === 'watch') {
+                  handleSelectTab('vlogs', 'videos');
+                } else if (actionKey === 'wheel') {
+                  setActiveModal('wheel');
+                } else if (actionKey === 'chest') {
+                  setActiveModal('chest');
+                }
+              }}
+              streakDays={streakDays}
+              todayPoints={todayPoints}
+              onBackToHome={() => handleSelectTab('home')}
+              currentUser={currentUser}
+              onOpenNotifications={() => {
+                const today = new Date().toISOString().slice(0, 10);
+                setNotifAcknowledgedDate(today);
+                try {
+                  localStorage.setItem('joyearn_notif_last_viewed_date', today);
+                } catch {}
+                setActiveModal('notifications');
+              }}
+              onOpenProfile={() => setActiveModal('settings')}
+              unreadNotificationCount={totalBellBadgeCount}
+              onOpenInvite={() => setActiveModal('invite')}
+              onTaskMonetization={triggerPostTaskAd}
+              activityTasks={activityTasks}
+              reducedMotion={reducedMotion}
+              onLaunchActivityTask={(task: TaskDefinition) => {
+                if (task.actionTab === 'learn') {
+                  handleOpenLearn('daily_quiz', 'daily_quiz');
+                } else if (task.actionTab === 'watch') {
+                  handleSelectTab('vlogs', 'videos');
+                } else if (task.actionTab === 'vlogs') {
+                  handleSelectTab('vlogs', 'vlogs');
+                } else if (task.actionTab === 'games') {
+                  setActiveModal('ludo');
+                } else if (task.actionTab === 'home') {
+                  const todayKey = getLocalDateKey();
+                  const checkinReward = Math.max(10, appSettings.points?.dailyCheckinPoints || 50);
+                  markMandatoryTaskDone('daily_checkin');
+                  void handleAwardTaskPoints(
+                    checkinReward,
+                    'Daily Attendance Check-in 📅',
+                    'daily_checkin',
+                    `task_checkin_${todayKey}`
+                  );
+                } else if (task.verificationMethod === 'weekly_target') {
+                  void handleClaimWeeklyBonus();
+                }
+              }}
+            />
+            <AdBannerSlot
+              placement="tasks"
+              variant="native_card"
+              userEmail={currentUser?.email}
+              hasAdFree={hasAdFree}
+              seniorMode={effectiveUrdu}
+            />
+          </div>
         )}
 
         {/* DEDICATED WALLET & VERIFIED EARNINGS PAGE */}
@@ -2609,10 +3362,14 @@ export default function App() {
             points={points}
             todayPoints={todayPoints}
             totalJoyPointsEarned={totalJoyPointsEarned}
+            activityXp={activityXp}
+            convertedDollarBalance={convertedDollarBalance}
             completedTasksCount={completedTasksCount}
             transactions={transactions}
-            onEarnPoints={handleEarnPoints}
+            onEarnPoints={handleRecordActivityXp}
+            onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
             onDeductPoints={handleDeductPoints}
+            onWithdrawalSubmitted={handleWithdrawalSubmitted}
             seniorMode={effectiveUrdu}
             currentUser={currentUser}
             onOpenAdminPortal={() => setShowAdminModal(true)}
@@ -2654,6 +3411,42 @@ export default function App() {
             onClose={() => handleCloseFeatureModal('play')}
             seniorMode={effectiveUrdu}
             onTriggerConfetti={handleTriggerConfetti}
+          />
+        )}
+
+        {/* Block Blast Puzzle Modal */}
+        {activeModal === 'block_blast' && (
+          <BlockBlastGameModal
+            isOpen={true}
+            onClose={() => setActiveModal(null)}
+            userUid={currentUser?.uid}
+            userEmail={currentUser?.email}
+            userName={userName}
+            defaultUrdu={effectiveUrdu}
+            onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
+          />
+        )}
+
+        {/* Messy Room – Find & Sort Modal */}
+        {activeModal === 'messy_room' && (
+          <MessyRoomGameModal
+            isOpen={true}
+            onClose={() => setActiveModal(null)}
+            userUid={currentUser?.uid}
+            userEmail={currentUser?.email}
+            userName={userName}
+            onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
+          />
+        )}
+
+        {/* Cannon Blast 3D Physics Game Modal */}
+        {activeModal === 'cannon_blast' && (
+          <CannonBlastGameModal
+            isOpen={true}
+            onClose={() => setActiveModal(null)}
+            userUid={currentUser?.uid}
+            userEmail={currentUser?.email}
+            onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
           />
         )}
 
@@ -2707,6 +3500,7 @@ export default function App() {
         {activeModal === 'wheel' && (
           <LuckyWheelModal
             onEarnPoints={handleEarnPoints}
+            onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
             onClose={() => handleCloseFeatureModal('wheel')}
             seniorMode={effectiveUrdu}
             hasSpunToday={hasSpunWheelToday}
@@ -2749,6 +3543,7 @@ export default function App() {
               setUserName(name);
               localStorage.setItem('joyearn_userName', name);
             }}
+            transactions={transactions}
           />
         )}
 
@@ -2794,11 +3589,12 @@ export default function App() {
 
         {/* Community Vlogs Modal */}
         {activeModal === 'vlogs' && (
-          <VlogsSection
+            <VlogsSection
             isOpen={true}
             onClose={() => handleCloseFeatureModal('vlogs')}
             currentUser={currentUser}
             seniorMode={effectiveUrdu}
+            onOpenLiveCamera={() => setIsCameraStudioOpen(true)}
             onOpenAuth={() => setActiveModal('auth')}
             initialTab={vlogsInitialTab}
             videos={videos}
@@ -2810,6 +3606,7 @@ export default function App() {
               markMandatoryTaskDone('daily_video');
             }}
             isModal={true}
+            refreshTrigger={vlogsRefreshTrigger}
             onOpenNotifications={() => {
               const today = new Date().toISOString().slice(0, 10);
               setNotifAcknowledgedDate(today);
@@ -2830,7 +3627,7 @@ export default function App() {
           <GoogleAuthModal
             currentUser={currentUser}
             onUserChange={handleUserChange}
-            onAwardWelcomeBonus={(pts) => handleEarnPoints(pts, 'Google Account Welcome Bonus 🎉')}
+            onAwardWelcomeBonus={() => {}}
             onClose={() => setActiveModal(null)}
             seniorMode={effectiveUrdu}
             currentPoints={points}
@@ -2866,6 +3663,9 @@ export default function App() {
             onDeleteAccount={handleDeleteAccount}
             onOpenAdmin={() => setShowAdminModal(true)}
             onOpenAdvertiseModal={() => setShowAdvertiseModal(true)}
+            appUpdateEval={appUpdateEval}
+            onCheckAppUpdates={() => handleCheckAppUpdates(true)}
+            onOpenAppUpdateModal={() => setIsUpdateModalOpen(true)}
           />
         )}
 
@@ -2877,13 +3677,10 @@ export default function App() {
           />
         )}
 
-        {/* Play Store App Rating Modal (Triggers after 5 completed activities) */}
+        {/* Play Store App Rating Modal (Triggers after 5 completed activities; 0 cash/point bonus) */}
         {showRateModal && (
           <AppRateModal
             onClose={() => setShowRateModal(false)}
-            onRateCompleted={(bonusPts) => {
-              handleEarnPoints(bonusPts, 'Play Store Review Bonus ⭐');
-            }}
             seniorMode={effectiveUrdu}
             completedActivitiesCount={totalActivitiesCompleted}
           />
@@ -2909,6 +3706,8 @@ export default function App() {
           streakDays={streakDays}
           userUid={currentUser?.uid}
           isLearningSessionActive={activeTab === 'learn'}
+          appUpdateEval={appUpdateEval}
+          onOpenAppUpdateModal={() => setIsUpdateModalOpen(true)}
         />
 
         {/* ANDROID RECENTS / APP INFO SWITCHER SHEET */}
@@ -2923,7 +3722,7 @@ export default function App() {
                   </div>
                   <div>
                     <h3 className="font-extrabold text-sm">JoyEarn Global App</h3>
-                    <p className="text-[10px] text-gray-400">Running v2.4.0 • Android 14 Material</p>
+                    <p className="text-[10px] text-gray-400">Running v{APP_VERSION} • Android 14 Material</p>
                   </div>
                 </div>
                 <button
@@ -2997,6 +3796,7 @@ export default function App() {
               }}
               seniorMode={effectiveUrdu}
               uncompletedTasksCount={uncompletedTasksCount}
+              reducedMotion={reducedMotion}
             />
           </div>
         </div>
@@ -3054,6 +3854,27 @@ export default function App() {
         seniorMode={effectiveUrdu}
       />
 
+      {/* App Update Prompt Modal (Optional vs Critical) */}
+      {appUpdateEval && (
+        <UpdateNotificationModal
+          isOpen={isUpdateModalOpen}
+          evaluation={appUpdateEval}
+          seniorMode={effectiveUrdu}
+          onDismissOptional={(version) => {
+            dismissOptionalUpdateVersion(version);
+            setAppUpdateEval((prev) =>
+              prev ? { ...prev, isDismissedForCurrentVersion: true, shouldPromptModal: false } : prev
+            );
+            setIsUpdateModalOpen(false);
+          }}
+          onClose={() => {
+            if (!appUpdateEval.isMandatory) {
+              setIsUpdateModalOpen(false);
+            }
+          }}
+        />
+      )}
+
       {/* First-Time Tutorial Coach-Mark Tooltip Overlay */}
       <FirstTimeTutorialOverlay
         seniorMode={effectiveUrdu}
@@ -3072,6 +3893,7 @@ export default function App() {
         isOpen={showFeatureExitInterstitial && !isOwnerLoggedIn && !hasAdFree}
         onClose={() => setShowFeatureExitInterstitial(false)}
         seniorMode={effectiveUrdu}
+        userEmail={currentUser?.email}
       />
 
       {/* Engagement Hub Modals (Levels/Shield, Knowledge Album, 30-Day Courses, Weekly Challenge, Event Quizzes) */}
@@ -3092,6 +3914,13 @@ export default function App() {
       <ConfettiEffect
         trigger={showConfetti}
         onComplete={() => setShowConfetti(false)}
+      />
+
+      {/* Verified Reward Feedback Overlay (Celebrates ONLY when status === 'committed') */}
+      <RewardCelebrationOverlay
+        reward={activeRewardCelebration}
+        reducedMotion={reducedMotion}
+        onDismiss={() => setActiveRewardCelebration(null)}
       />
 
       {/* Global Non-Blocking Toast Banner */}
@@ -3118,5 +3947,6 @@ export default function App() {
         </div>
       )}
     </div>
+    </MotionConfig>
   );
 }

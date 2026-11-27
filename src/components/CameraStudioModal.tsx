@@ -11,39 +11,71 @@ import {
   Play,
   Square,
   Pause,
-  Upload,
   User,
   Share2,
   Volume2,
   Grid,
-  Maximize2,
   RefreshCw,
   Sliders,
   Smile,
-  Heart,
   Mic,
-  Headphones
+  Headphones,
+  Zap,
+  ZapOff,
+  Sun,
+  Wand2,
+  Scissors,
+  Palette,
+  Crown,
 } from 'lucide-react';
+import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';
 import { AppUser } from '../types';
 import { CommunitySafetyModal } from './CommunitySafetyModal';
+import { VideoEditorModal } from './VideoEditorModal';
+import { generateVideoThumbnail } from '../services/videoStorageService';
+import { adMobManager } from '../services/adMobService';
 import {
   VoiceFilterId,
   VOICE_FILTER_PRESETS,
   VoiceFilterPipeline,
-  createVoiceFilterPipeline
+  createVoiceFilterPipeline,
 } from '../services/voiceFilterService';
 import {
   CameraPermissionState,
   SelectedMediaMetadata,
+  HardwareCameraCapabilities,
   detectCameraEnvironment,
   queryBrowserPermission,
   classifyCameraError,
   validateSelectedMediaFile,
   getSafeMediaFilename,
   formatFileSize,
+  extractHardwareCapabilities,
+  findMatchingCameraDevice,
+  openNativeAndroidCameraBridge,
 } from '../services/cameraPermissionService';
+import {
+  BEAUTY_PRESETS,
+  MAKEUP_PRESETS,
+  HIJAB_STYLES,
+  CREATIVE_FILTERS,
+  DEFAULT_BEAUTY_STATE,
+  BeautyStudioState,
+  BeautyPresetId,
+  MakeupPresetId,
+  HijabStyleId,
+  CreativeFilterId,
+  renderBeautyFrame,
+} from '../services/aiBeautyEngine';
+import {
+  initFaceLandmarker,
+  detectFaceLandmarksForVideoFrame,
+  disposeFaceLandmarker,
+  resetFaceTrackingCache,
+  getFaceTrackerStatus,
+} from '../services/faceLandmarkService';
 
 interface CameraStudioModalProps {
   isOpen: boolean;
@@ -54,12 +86,18 @@ interface CameraStudioModalProps {
   currentUser?: AppUser | null;
   initialMode?: 'photo' | 'video';
   onPublishVlog?: (
-    vlog: { title: string; category: string; videoUrl: string; duration: string; videoBlob?: Blob },
+    vlog: {
+      title: string;
+      description?: string;
+      category: string;
+      videoUrl: string;
+      duration: string;
+      thumbnailUrl?: string;
+      videoBlob?: Blob;
+    },
     onProgress?: (percent: number) => void
   ) => Promise<{ success: boolean; error?: string }> | void;
 }
-
-export type CameraFilter = 'normal' | 'warm' | 'vivid' | 'soft' | 'bw' | 'cyber' | 'vintage';
 
 export interface StickerOption {
   id: string;
@@ -76,6 +114,10 @@ const STICKERS: StickerOption[] = [
   { id: 'trophy', label: 'Champion', emoji: '🏆' },
 ];
 
+const LIPSTICK_SHADES = ['#d9466f', '#ec4899', '#e11d48', '#be123c', '#9f4a54', '#b91c1c'];
+
+type StudioDrawerTab = 'beauty' | 'makeup' | 'hijab' | 'filters' | 'voice' | 'stickers';
+
 export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   isOpen,
   onClose,
@@ -84,17 +126,15 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   onSetProfilePhoto,
   currentUser,
   initialMode = 'video',
-  onPublishVlog
+  onPublishVlog,
 }) => {
   const { light, success, warning, heavy, selection } = useHaptics();
 
-  // Mode: 'photo' (Snap picture) or 'video' (Record short video)
+  // Mode: 'photo' or 'video'
   const [mode, setMode] = useState<'photo' | 'video'>(initialMode);
-
-  // Facing mode: 'user' (front camera) or 'environment' (back camera)
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
 
-  // Camera stream & 10-state permission/readiness tracking
+  // Camera stream & permission states
   const envInfoRef = useRef(detectCameraEnvironment());
   const envInfo = envInfoRef.current;
   const [stream, setStream] = useState<MediaStream | null>(null);
@@ -102,7 +142,9 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameraErrorTitle, setCameraErrorTitle] = useState<string | null>(null);
   const [cameraSettingsGuidance, setCameraSettingsGuidance] = useState<string | null>(null);
-  const [cameraErrorKind, setCameraErrorKind] = useState<'permission' | 'policy' | 'hardware' | 'unsupported' | null>(null);
+  const [cameraErrorKind, setCameraErrorKind] = useState<
+    'permission' | 'policy' | 'hardware' | 'unsupported' | null
+  >(null);
   const [isInitializing, setIsInitializing] = useState(false);
   const [isVideoReady, setIsVideoReady] = useState(false);
   const [showStalledHelper, setShowStalledHelper] = useState(false);
@@ -112,18 +154,36 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   const [selectedMediaMeta, setSelectedMediaMeta] = useState<SelectedMediaMetadata | null>(null);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
 
-  // Filter, Voice Effect & Sticker
-  const [activeFilter, setActiveFilter] = useState<CameraFilter>('normal');
+  // Pro Hardware Controls: Flash/Torch, Exposure, Tap-to-Focus, Capabilities, Resolution
+  const [flashEnabled, setFlashEnabled] = useState(false);
+  const [flashSupported, setFlashSupported] = useState(false);
+  const [frontFillFlash, setFrontFillFlash] = useState(false);
+  const [showExposureSlider, setShowExposureSlider] = useState(false);
+  const [focusReticle, setFocusReticle] = useState<{ x: number; y: number } | null>(null);
+  const [hardwareCaps, setHardwareCaps] = useState<HardwareCameraCapabilities | null>(null);
+  const [resolutionPreset, setResolutionPreset] = useState<'720p' | '1080p' | '480p'>('720p');
+
+  // AI Beauty Studio State (Beauty + Makeup + Hijab + Creative Filters + Stickers)
+  const [beautyState, setBeautyState] = useState<BeautyStudioState>(DEFAULT_BEAUTY_STATE);
+  const beautyStateRef = useRef<BeautyStudioState>(DEFAULT_BEAUTY_STATE);
+  const [activeStudioTab, setActiveStudioTab] = useState<StudioDrawerTab>('beauty');
+  const [showStudioDrawer, setShowStudioDrawer] = useState(true);
+  const [showCustomMakeupSliders, setShowCustomMakeupSliders] = useState(false);
+  const [faceLocked, setFaceLocked] = useState(false);
+  const [faceTrackerReady, setFaceTrackerReady] = useState(false);
+
+  useEffect(() => {
+    beautyStateRef.current = beautyState;
+  }, [beautyState]);
+
+  // Voice Effect & Grid
   const [activeVoiceFilter, setActiveVoiceFilter] = useState<VoiceFilterId>('normal');
   const [isMonitoringVoice, setIsMonitoringVoice] = useState(false);
-  const [selectedSticker, setSelectedSticker] = useState<string | null>(null);
   const [showGrid, setShowGrid] = useState(false);
-
-  // Flash shutter effect
   const [isFlashing, setIsFlashing] = useState(false);
 
   // Community Safety Gate State
-  const [hasAcknowledgedSafety, setHasAcknowledgedSafety] = useState(() => {
+  const [, setHasAcknowledgedSafety] = useState(() => {
     try {
       return localStorage.getItem('joyearn_camera_safety_acknowledged') === 'true';
     } catch {
@@ -133,20 +193,20 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   const [showSafetyGate, setShowSafetyGate] = useState(false);
   const [showGuidelinesViewer, setShowGuidelinesViewer] = useState(false);
 
-  // Photo capture preview state
+  // Photo & Video Review States
   const [capturedPhotoUrl, setCapturedPhotoUrl] = useState<string | null>(null);
-
-  // Video recording state
   const [isRecording, setIsRecording] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [recordedVideoUrl, setRecordedVideoUrl] = useState<string | null>(null);
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
+  const [recordedThumbnailUrl, setRecordedThumbnailUrl] = useState<string>('');
   const [audioMeterLevel, setAudioMeterLevel] = useState(0);
+  const [isEditorOpen, setIsEditorOpen] = useState(false);
 
-  // Upload/publish form state
+  // Clean TikTok/YouTube-style Publish Form State
   const [videoTitle, setVideoTitle] = useState('');
-  const [videoCategory, setVideoCategory] = useState('learning');
+  const [videoDescription, setVideoDescription] = useState('');
   const [hasClaimedPoints, setHasClaimedPoints] = useState(false);
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
   const [isPublishing, setIsPublishing] = useState(false);
@@ -164,10 +224,15 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
 
   // DOM & mutable lifecycle refs
   const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
+  const beautyCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const playbackVideoRef = useRef<HTMLVideoElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const renderRafRef = useRef<number | null>(null);
+  const latestLandmarksRef = useRef<NormalizedLandmark[] | null>(null);
+  const lastDetectMsRef = useRef<number>(0);
+
   const audioContextRef = useRef<AudioContext | null>(null);
   const audioAnalyserRef = useRef<AnalyserNode | null>(null);
   const audioAnimFrameRef = useRef<number | null>(null);
@@ -176,7 +241,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   const monitorGainRef = useRef<GainNode | null>(null);
   const activeVoiceFilterRef = useRef<VoiceFilterId>('normal');
   const isMonitoringVoiceRef = useRef<boolean>(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   const nativeCaptureInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const isMountedRef = useRef<boolean>(true);
@@ -184,20 +249,19 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   const recordedUrlRef = useRef<string | null>(null);
   const recordingSecondsRef = useRef<number>(0);
   const activeDeviceIdRef = useRef<string | null>(null);
+  const facingModeRef = useRef<'user' | 'environment'>(facingMode);
+  const canvasCaptureStreamRef = useRef<MediaStream | null>(null);
+  const resolutionPresetRef = useRef<'720p' | '1080p' | '480p'>(resolutionPreset);
 
-  // Max recording duration: 60 seconds
+  useEffect(() => {
+    facingModeRef.current = facingMode;
+  }, [facingMode]);
+
+  useEffect(() => {
+    resolutionPresetRef.current = resolutionPreset;
+  }, [resolutionPreset]);
+
   const MAX_RECORDING_SECONDS = 60;
-
-  // CSS Filter styles
-  const filterStyles: Record<CameraFilter, string> = {
-    normal: 'none',
-    warm: 'sepia(0.3) saturate(1.4) brightness(1.05)',
-    vivid: 'saturate(1.7) contrast(1.15)',
-    soft: 'brightness(1.1) contrast(0.95) saturate(1.2)',
-    bw: 'grayscale(1) contrast(1.25)',
-    cyber: 'hue-rotate(35deg) saturate(1.6)',
-    vintage: 'sepia(0.45) contrast(1.1) brightness(0.95)',
-  };
 
   const cleanupAudioPipeline = useCallback(() => {
     if (audioAnimFrameRef.current !== null) {
@@ -228,8 +292,16 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     setAudioMeterLevel(0);
   }, []);
 
+  const stopRenderLoop = useCallback(() => {
+    if (renderRafRef.current !== null) {
+      cancelAnimationFrame(renderRafRef.current);
+      renderRafRef.current = null;
+    }
+  }, []);
+
   const stopMediaResources = useCallback((): boolean => {
     let stoppedActiveTracks = false;
+    stopRenderLoop();
     if (timerIntervalRef.current) {
       clearInterval(timerIntervalRef.current);
       timerIntervalRef.current = null;
@@ -243,6 +315,15 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     mediaRecorderRef.current = null;
 
     cleanupAudioPipeline();
+
+    if (canvasCaptureStreamRef.current) {
+      canvasCaptureStreamRef.current.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {}
+      });
+      canvasCaptureStreamRef.current = null;
+    }
 
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => {
@@ -260,90 +341,114 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     }
     activeDeviceIdRef.current = null;
     setStream(null);
+    setHardwareCaps(null);
     setHasAudioTrack(false);
+    setFlashEnabled(false);
+    setFlashSupported(false);
+    setFrontFillFlash(false);
     setIsVideoReady(false);
     setShowStalledHelper(false);
     return stoppedActiveTracks;
-  }, [cleanupAudioPipeline]);
+  }, [cleanupAudioPipeline, stopRenderLoop]);
 
-  const attachStreamToVideoElement = useCallback((videoEl: HTMLVideoElement | null, mediaStream: MediaStream | null) => {
-    if (!videoEl || !mediaStream) return;
-    // Explicitly force muted + playsInline DOM properties so WebKit/Android WebViews allow autoplay
-    videoEl.muted = true;
-    videoEl.defaultMuted = true;
-    videoEl.volume = 0;
-    videoEl.playsInline = true;
-    videoEl.setAttribute('muted', '');
-    videoEl.setAttribute('playsinline', 'true');
-    videoEl.setAttribute('webkit-playsinline', 'true');
+  const attachStreamToVideoElement = useCallback(
+    (videoEl: HTMLVideoElement | null, mediaStream: MediaStream | null) => {
+      if (!videoEl || !mediaStream) return;
+      videoEl.muted = true;
+      videoEl.defaultMuted = true;
+      videoEl.volume = 0;
+      videoEl.playsInline = true;
+      videoEl.setAttribute('muted', '');
+      videoEl.setAttribute('playsinline', 'true');
+      videoEl.setAttribute('webkit-playsinline', 'true');
 
-    // Attach video tracks only to preview element to prevent mic echo or iOS audio-session pause
-    const videoTracks = mediaStream.getVideoTracks();
-    const previewStream = videoTracks.length > 0 ? new MediaStream(videoTracks) : mediaStream;
-    const currentObj = videoEl.srcObject as MediaStream | null;
-    const currentTrackIds = currentObj ? currentObj.getVideoTracks().map((t) => t.id).join(',') : '';
-    const nextTrackIds = previewStream.getVideoTracks().map((t) => t.id).join(',');
+      const videoTracks = mediaStream.getVideoTracks();
+      const previewStream = videoTracks.length > 0 ? new MediaStream(videoTracks) : mediaStream;
+      const currentObj = videoEl.srcObject as MediaStream | null;
+      const currentTrackIds = currentObj
+        ? currentObj
+            .getVideoTracks()
+            .map((t) => t.id)
+            .join(',')
+        : '';
+      const nextTrackIds = previewStream
+        .getVideoTracks()
+        .map((t) => t.id)
+        .join(',');
 
-    if (currentTrackIds !== nextTrackIds || !currentObj) {
-      videoEl.srcObject = previewStream;
-    }
-    videoEl.play().catch(() => {});
-  }, []);
-
-  const setupAudioPipeline = useCallback((mediaStream: MediaStream, requestId: number) => {
-    const audioTrack = mediaStream.getAudioTracks()[0];
-    if (!audioTrack || typeof window === 'undefined') return;
-
-    cleanupAudioPipeline();
-
-    try {
-      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-      if (!AudioContextClass) return;
-
-      const audioCtx = new AudioContextClass();
-      if (audioCtx.state === 'suspended') {
-        audioCtx.resume().catch(() => {});
+      if (currentTrackIds !== nextTrackIds || !currentObj) {
+        videoEl.srcObject = previewStream;
       }
-      const analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 64;
-      const source = audioCtx.createMediaStreamSource(new MediaStream([audioTrack]));
+      videoEl.play().catch(() => {});
+    },
+    []
+  );
 
-      const pipeline = createVoiceFilterPipeline(audioCtx, activeVoiceFilterRef.current);
-      const processedDest = audioCtx.createMediaStreamDestination();
-      const monitorGain = audioCtx.createGain();
-      monitorGain.gain.value = isMonitoringVoiceRef.current ? 0.85 : 0;
+  const setupAudioPipeline = useCallback(
+    (mediaStream: MediaStream, requestId: number) => {
+      const audioTrack = mediaStream.getAudioTracks()[0];
+      if (!audioTrack || typeof window === 'undefined') return;
 
-      source.connect(pipeline.input);
-      pipeline.output.connect(analyser);
-      pipeline.output.connect(processedDest);
-      pipeline.output.connect(monitorGain);
-      monitorGain.connect(audioCtx.destination);
+      cleanupAudioPipeline();
 
-      audioContextRef.current = audioCtx;
-      audioAnalyserRef.current = analyser;
-      voicePipelineRef.current = pipeline;
-      processedAudioDestRef.current = processedDest;
-      monitorGainRef.current = monitorGain;
+      try {
+        const AudioContextClass =
+          window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!AudioContextClass) return;
 
-      const buffer = new Uint8Array(analyser.frequencyBinCount);
-      const checkLevel = () => {
-        if (!isMountedRef.current || requestId !== cameraRequestIdRef.current) return;
-        if (audioAnalyserRef.current) {
-          audioAnalyserRef.current.getByteFrequencyData(buffer);
-          let sum = 0;
-          for (let i = 0; i < buffer.length; i++) sum += buffer[i];
-          const avg = sum / buffer.length;
-          setAudioMeterLevel(Math.min(100, Math.round((avg / 128) * 100)));
+        const audioCtx = new AudioContextClass();
+        if (audioCtx.state === 'suspended') {
+          audioCtx.resume().catch(() => {});
         }
-        audioAnimFrameRef.current = requestAnimationFrame(checkLevel);
-      };
-      checkLevel();
-    } catch (e) {
-      console.warn('Audio processing/metering unavailable:', e);
-    }
-  }, [cleanupAudioPipeline]);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 64;
+        const source = audioCtx.createMediaStreamSource(new MediaStream([audioTrack]));
+
+        const pipeline = createVoiceFilterPipeline(audioCtx, activeVoiceFilterRef.current);
+        const processedDest = audioCtx.createMediaStreamDestination();
+        const monitorGain = audioCtx.createGain();
+        monitorGain.gain.value = isMonitoringVoiceRef.current ? 0.85 : 0;
+
+        source.connect(pipeline.input);
+        pipeline.output.connect(analyser);
+        pipeline.output.connect(processedDest);
+        pipeline.output.connect(monitorGain);
+        monitorGain.connect(audioCtx.destination);
+
+        audioContextRef.current = audioCtx;
+        audioAnalyserRef.current = analyser;
+        voicePipelineRef.current = pipeline;
+        processedAudioDestRef.current = processedDest;
+        monitorGainRef.current = monitorGain;
+
+        const buffer = new Uint8Array(analyser.frequencyBinCount);
+        const checkLevel = () => {
+          if (!isMountedRef.current || requestId !== cameraRequestIdRef.current) return;
+          if (audioAnalyserRef.current) {
+            audioAnalyserRef.current.getByteFrequencyData(buffer);
+            let sum = 0;
+            for (let i = 0; i < buffer.length; i++) sum += buffer[i];
+            const avg = sum / buffer.length;
+            setAudioMeterLevel(Math.min(100, Math.round((avg / 128) * 100)));
+          }
+          audioAnimFrameRef.current = requestAnimationFrame(checkLevel);
+        };
+        checkLevel();
+      } catch (e) {
+        console.warn('Audio processing/metering unavailable:', e);
+      }
+    },
+    [cleanupAudioPipeline]
+  );
 
   const revokeRecordedUrl = useCallback(() => {
+    if (playbackVideoRef.current) {
+      try {
+        playbackVideoRef.current.pause();
+        playbackVideoRef.current.removeAttribute('src');
+        playbackVideoRef.current.load();
+      } catch {}
+    }
     if (recordedUrlRef.current && recordedUrlRef.current.startsWith('blob:')) {
       try {
         URL.revokeObjectURL(recordedUrlRef.current);
@@ -359,18 +464,88 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
       isMountedRef.current = false;
       cameraRequestIdRef.current += 1;
       stopMediaResources();
+      disposeFaceLandmarker();
       revokeRecordedUrl();
     };
   }, [stopMediaResources, revokeRecordedUrl]);
 
-  // Helper: request getUserMedia with watchdog timeout so stalled prompts never spin forever
-  const getUserMediaWithTimeout = (constraints: MediaStreamConstraints, timeoutMs = 12000): Promise<MediaStream> => {
+  // Initialize on-device MediaPipe FaceLandmarker when live camera preview is active
+  useEffect(() => {
+    if (!isOpen || cameraError || capturedPhotoUrl || recordedVideoUrl) return;
+    let cancelled = false;
+    initFaceLandmarker().then((lm) => {
+      if (!cancelled && isMountedRef.current) {
+        setFaceTrackerReady(Boolean(lm) || getFaceTrackerStatus() === 'ready');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, cameraError, capturedPhotoUrl, recordedVideoUrl]);
+
+  // Continuous 30-60 FPS AI Beauty Canvas Compositor Loop (Live Preview + Video Recording Source)
+  useEffect(() => {
+    const isLiveStage =
+      isOpen && !cameraError && !capturedPhotoUrl && !recordedVideoUrl && Boolean(stream);
+    if (!isLiveStage) {
+      stopRenderLoop();
+      return;
+    }
+
+    const CANVAS_W = 540;
+    const CANVAS_H = 960;
+
+    const renderTick = (nowMs: number) => {
+      if (!isMountedRef.current) return;
+      const video = videoPreviewRef.current;
+      const canvas = beautyCanvasRef.current;
+      if (video && canvas && video.readyState >= 2 && video.videoWidth > 0) {
+        if (canvas.width !== CANVAS_W || canvas.height !== CANVAS_H) {
+          canvas.width = CANVAS_W;
+          canvas.height = CANVAS_H;
+        }
+
+        // Throttle face landmark detection to ~20Hz to keep battery & thermal budget low
+        if (nowMs - lastDetectMsRef.current >= 48) {
+          lastDetectMsRef.current = nowMs;
+          const frame = detectFaceLandmarksForVideoFrame(video, nowMs);
+          const hasLandmarks = Boolean(frame?.landmarks && frame.landmarks.length >= 468);
+          latestLandmarksRef.current = frame?.landmarks || null;
+          setFaceLocked((prev) => (prev !== hasLandmarks ? hasLandmarks : prev));
+        }
+
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          renderBeautyFrame({
+            ctx,
+            width: CANVAS_W,
+            height: CANVAS_H,
+            video,
+            mirrored: facingModeRef.current === 'user',
+            state: beautyStateRef.current,
+            landmarks: latestLandmarksRef.current,
+          });
+        }
+      }
+      renderRafRef.current = requestAnimationFrame(renderTick);
+    };
+
+    renderRafRef.current = requestAnimationFrame(renderTick);
+    return () => stopRenderLoop();
+  }, [isOpen, cameraError, capturedPhotoUrl, recordedVideoUrl, stream, stopRenderLoop]);
+
+  const getUserMediaWithTimeout = (
+    constraints: MediaStreamConstraints,
+    timeoutMs = 12000
+  ): Promise<MediaStream> => {
     return new Promise((resolve, reject) => {
       let settled = false;
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
-          const timeoutErr: any = new Error('Camera permission prompt timed out. Please allow camera access or use Device Camera.');
+          const timeoutErr: any = new Error(
+            'Camera permission prompt timed out. Please allow camera access or use Device Camera.'
+          );
           timeoutErr.name = 'CameraTimeoutError';
           reject(timeoutErr);
         }
@@ -380,7 +555,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         .getUserMedia(constraints)
         .then((s) => {
           if (settled) {
-            // Timed out earlier; immediately release orphaned tracks
             s.getTracks().forEach((t) => {
               try {
                 t.stop();
@@ -401,7 +575,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     });
   };
 
-  // Start or restart camera stream
+  // Start or restart real camera stream with adaptive 720p -> 480p fallback
   const startCamera = useCallback(
     async (
       facing: 'user' | 'environment',
@@ -419,10 +593,10 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
       setMicDeniedWarning(false);
       setIsVideoReady(false);
       setShowStalledHelper(false);
+      resetFaceTrackingCache();
 
       const hadActiveTracks = stopMediaResources();
 
-      // Give mobile/desktop camera drivers a brief moment to release hardware after stopping tracks
       if (hadActiveTracks) {
         await new Promise((r) => setTimeout(r, 180));
         if (!isMountedRef.current || requestId !== cameraRequestIdRef.current) return;
@@ -432,15 +606,18 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         setIsInitializing(false);
         setPermissionState('unsupported_browser');
         setCameraErrorKind('unsupported');
-        setCameraErrorTitle(!envInfo.isSecureContext ? 'HTTPS Required for Live Camera' : 'Unsupported Browser');
+        setCameraErrorTitle(
+          !envInfo.isSecureContext ? 'HTTPS Required for Live Camera' : 'Unsupported Browser'
+        );
         const insecureHint = !envInfo.isSecureContext
           ? 'Live camera preview requires a secure HTTPS connection.'
           : 'Live browser camera preview is not supported in this browser.';
-        setCameraError(`${insecureHint} Use "Open Device Camera (Native)" or choose an existing file below.`);
+        setCameraError(
+          `${insecureHint} Use "Open Device Camera (Native)" below to record with your system camera.`
+        );
         return;
       }
 
-      // Check Permissions-Policy / Feature-Policy (e.g. embedded iframe restrictions)
       let policyBlocked = false;
       try {
         const docAny = document as any;
@@ -468,8 +645,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         return;
       }
 
-      // Query permission state without blocking explicit user-gesture retries.
-      // Only skip auto-prompt on initial modal open if browser already reports 'denied'.
       const browserPermState = await queryBrowserPermission('camera');
       if (!isMountedRef.current || requestId !== cameraRequestIdRef.current) return;
 
@@ -487,14 +662,39 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         return;
       }
 
+      const targetDims =
+        resolutionPresetRef.current === '1080p'
+          ? { w: 1920, h: 1080 }
+          : resolutionPresetRef.current === '480p'
+          ? { w: 854, h: 480 }
+          : { w: 1280, h: 720 };
+
       const baseVideoAttempts: MediaTrackConstraints[] = preferredDeviceId
         ? [
-            { deviceId: { exact: preferredDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+            {
+              deviceId: { exact: preferredDeviceId },
+              width: { ideal: targetDims.w },
+              height: { ideal: targetDims.h },
+              frameRate: { ideal: 30, max: 60 },
+            },
+            { deviceId: { exact: preferredDeviceId }, width: { ideal: 854 }, height: { ideal: 480 } },
             { deviceId: { exact: preferredDeviceId } },
             { facingMode: { ideal: facing } },
           ]
         : [
-            { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+            {
+              facingMode: { exact: facing },
+              width: { ideal: targetDims.w },
+              height: { ideal: targetDims.h },
+              frameRate: { ideal: 30, max: 60 },
+            },
+            {
+              facingMode: { ideal: facing },
+              width: { ideal: targetDims.w },
+              height: { ideal: targetDims.h },
+              frameRate: { ideal: 30 },
+            },
+            { facingMode: { ideal: facing }, width: { ideal: 854 }, height: { ideal: 480 } },
             { facingMode: { ideal: facing } },
           ];
 
@@ -511,7 +711,10 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
           ]
         : videoOnlyAttempts;
 
-      const tryAcquireStream = async (): Promise<{ stream: MediaStream; audioDeniedFallback: boolean }> => {
+      const tryAcquireStream = async (): Promise<{
+        stream: MediaStream;
+        audioDeniedFallback: boolean;
+      }> => {
         let lastError: any = null;
         let audioFailedEarlier = false;
 
@@ -531,7 +734,8 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
             if (errName === 'CameraTimeoutError') {
               throw err;
             }
-            const isPermissionDenied = errName === 'NotAllowedError' || errName === 'PermissionDeniedError';
+            const isPermissionDenied =
+              errName === 'NotAllowedError' || errName === 'PermissionDeniedError';
             if (isPermissionDenied && !constraints.audio) {
               throw err;
             }
@@ -563,21 +767,35 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         }
 
         const primaryVideoTrack = mediaStream.getVideoTracks()[0];
-        if (primaryVideoTrack) {
-          activeDeviceIdRef.current = primaryVideoTrack.getSettings?.().deviceId || null;
-        }
-
-        const liveAudio = mediaStream.getAudioTracks().some((t) => t.readyState === 'live');
-        setHasAudioTrack(liveAudio);
-
+        let enumeratedVideoDevices: MediaDeviceInfo[] = [];
         try {
           if (navigator.mediaDevices.enumerateDevices) {
             const devices = await navigator.mediaDevices.enumerateDevices();
             if (isMountedRef.current && requestId === cameraRequestIdRef.current) {
-              setVideoDevices(devices.filter((d) => d.kind === 'videoinput'));
+              enumeratedVideoDevices = devices.filter((d) => d.kind === 'videoinput');
+              setVideoDevices(enumeratedVideoDevices);
             }
           }
         } catch {}
+
+        if (primaryVideoTrack) {
+          const hwCaps = extractHardwareCapabilities(primaryVideoTrack, enumeratedVideoDevices);
+          activeDeviceIdRef.current = hwCaps.deviceId || null;
+          setHardwareCaps(hwCaps);
+          setFlashSupported(hwCaps.hasTorch);
+
+          // Listen for hardware disconnect / OS revocation cleanly
+          primaryVideoTrack.addEventListener('ended', () => {
+            if (!isMountedRef.current || streamRef.current !== mediaStream) return;
+            setIsVideoReady(false);
+            setCameraErrorKind('hardware');
+            setCameraErrorTitle('Camera Hardware Disconnected');
+            setCameraError('Your camera stream ended or was claimed by another app. Tap Retry to reconnect.');
+          });
+        }
+
+        const liveAudio = mediaStream.getAudioTracks().some((t) => t.readyState === 'live');
+        setHasAudioTrack(liveAudio);
 
         streamRef.current = mediaStream;
         setStream(mediaStream);
@@ -626,7 +844,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     [stopMediaResources, attachStreamToVideoElement, setupAudioPipeline, envInfo]
   );
 
-  // Attach microphone audio track to an existing live video stream without restarting camera hardware
   const attachAudioToExistingStream = useCallback(async () => {
     const existingStream = streamRef.current;
     if (!existingStream || existingStream.getAudioTracks().some((t) => t.readyState === 'live')) {
@@ -649,7 +866,9 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     } catch {
       setHasAudioTrack(false);
       setMicDeniedWarning(true);
-      setFeedbackNotice('Microphone denied — video will record without audio. Allow microphone in settings to record sound.');
+      setFeedbackNotice(
+        'Microphone denied — video will record without audio. Allow microphone in settings to record sound.'
+      );
     }
   }, [setupAudioPipeline]);
 
@@ -667,8 +886,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     onClose();
   };
 
-  // Initialize camera when modal opens, clean up when closed.
-  // Preserves confirmed photo/video if modal is closed and reopened until user retakes/discards.
   useEffect(() => {
     if (isOpen) {
       if (!capturedPhotoUrl && !recordedVideoUrl) {
@@ -681,22 +898,28 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     } else {
       cameraRequestIdRef.current += 1;
       setShowSafetyGate(false);
+      setIsEditorOpen(false);
       isMonitoringVoiceRef.current = false;
       setIsMonitoringVoice(false);
       stopMediaResources();
+      if (playbackVideoRef.current) {
+        try {
+          playbackVideoRef.current.pause();
+        } catch {}
+      }
+      disposeFaceLandmarker();
       setIsRecording(false);
       setIsPaused(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
-  // Handle app backgrounding / foreground restoration & returning from Android Settings
+  // Background/foreground lifecycle handling
   useEffect(() => {
     if (!isOpen || typeof document === 'undefined') return;
 
     const handleVisibilityOrFocus = async () => {
       if (document.visibilityState === 'hidden') {
-        // Release camera tracks & finalize any active recording when backgrounded or interrupted by call
         if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
           try {
             mediaRecorderRef.current.stop();
@@ -706,7 +929,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         return;
       }
 
-      // Foregrounded: check if permission was just enabled in Android/browser settings
       if (!capturedPhotoUrl && !recordedVideoUrl && !isInitializing) {
         const perm = await queryBrowserPermission('camera');
         if (!isMountedRef.current) return;
@@ -726,17 +948,19 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
     };
-  }, [isOpen, capturedPhotoUrl, recordedVideoUrl, isInitializing, facingMode, mode, stopMediaResources, startCamera]);
+  }, [
+    isOpen,
+    capturedPhotoUrl,
+    recordedVideoUrl,
+    isInitializing,
+    facingMode,
+    mode,
+    stopMediaResources,
+    startCamera,
+  ]);
 
-  // Re-attach live stream to <video> whenever returning from photo/video review (Retake) or camera error recovery
   useEffect(() => {
-    if (
-      isOpen &&
-      stream &&
-      !capturedPhotoUrl &&
-      !recordedVideoUrl &&
-      !cameraError
-    ) {
+    if (isOpen && stream && !capturedPhotoUrl && !recordedVideoUrl && !cameraError) {
       const hasLiveVideo = stream.getVideoTracks().some((t) => t.readyState === 'live');
       if (!hasLiveVideo) {
         startCamera(facingMode, mode === 'video');
@@ -746,11 +970,28 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         attachStreamToVideoElement(videoPreviewRef.current, stream);
       }
     }
-  }, [isOpen, stream, capturedPhotoUrl, recordedVideoUrl, cameraError, attachStreamToVideoElement, startCamera, facingMode, mode]);
+  }, [
+    isOpen,
+    stream,
+    capturedPhotoUrl,
+    recordedVideoUrl,
+    cameraError,
+    attachStreamToVideoElement,
+    startCamera,
+    facingMode,
+    mode,
+  ]);
 
-  // If live stream started but video frames don't appear within 3s, surface non-blocking helper
   useEffect(() => {
-    if (!isOpen || !stream || isInitializing || isVideoReady || cameraError || capturedPhotoUrl || recordedVideoUrl) {
+    if (
+      !isOpen ||
+      !stream ||
+      isInitializing ||
+      isVideoReady ||
+      cameraError ||
+      capturedPhotoUrl ||
+      recordedVideoUrl
+    ) {
       setShowStalledHelper(false);
       return;
     }
@@ -761,31 +1002,216 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
       }
     }, 3000);
     return () => clearTimeout(timer);
-  }, [isOpen, stream, isInitializing, isVideoReady, cameraError, capturedPhotoUrl, recordedVideoUrl]);
+  }, [
+    isOpen,
+    stream,
+    isInitializing,
+    isVideoReady,
+    cameraError,
+    capturedPhotoUrl,
+    recordedVideoUrl,
+  ]);
 
-  // Flip camera between front/back or cycle multiple video inputs
+  // Hot-plug camera / microphone listener while modal is open
+  useEffect(() => {
+    if (!isOpen || typeof navigator === 'undefined' || !navigator.mediaDevices?.addEventListener) return;
+    const refreshDevices = async () => {
+      try {
+        const list = await navigator.mediaDevices.enumerateDevices();
+        if (isMountedRef.current) {
+          setVideoDevices(list.filter((d) => d.kind === 'videoinput'));
+        }
+      } catch {}
+    };
+    navigator.mediaDevices.addEventListener('devicechange', refreshDevices);
+    return () => {
+      navigator.mediaDevices.removeEventListener('devicechange', refreshDevices);
+    };
+  }, [isOpen]);
+
+  // Listen for Native Android CameraX bridge callback
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    (window as unknown as Record<string, unknown>).__joyearnOnNativeMediaCaptured = (
+      dataUrl: string,
+      mimeType: string
+    ) => {
+      if (!isMountedRef.current || !dataUrl) return;
+      if (mimeType.startsWith('image/')) {
+        setCapturedPhotoUrl(dataUrl);
+      } else {
+        fetch(dataUrl)
+          .then((r) => r.blob())
+          .then(async (blob) => {
+            if (!isMountedRef.current) return;
+            revokeRecordedUrl();
+            const objUrl = URL.createObjectURL(blob);
+            recordedUrlRef.current = objUrl;
+            setRecordedBlob(blob);
+            setRecordedVideoUrl(objUrl);
+            try {
+              const thumb = await generateVideoThumbnail(blob);
+              if (thumb && isMountedRef.current) setRecordedThumbnailUrl(thumb);
+            } catch {}
+          })
+          .catch(() => {});
+      }
+    };
+    return () => {
+      delete (window as unknown as Record<string, unknown>).__joyearnOnNativeMediaCaptured;
+    };
+  }, [revokeRecordedUrl]);
+
+  const triggerNativeDeviceCamera = useCallback(() => {
+    soundService.playClick();
+    if (openNativeAndroidCameraBridge(mode, facingMode)) {
+      return;
+    }
+    nativeCaptureInputRef.current?.click();
+  }, [mode, facingMode]);
+
+  // Flip camera front/rear cleanly using matched physical device or exact facingMode
   const handleToggleCamera = () => {
     soundService.playClick();
     selection();
     const nextFacing = facingMode === 'user' ? 'environment' : 'user';
     setFacingMode(nextFacing);
 
-    if (videoDevices.length > 1) {
-      const currentIdx = videoDevices.findIndex((d) => d.deviceId === activeDeviceIdRef.current);
-      const nextDevice = videoDevices[(currentIdx + 1) % videoDevices.length];
-      startCamera(nextFacing, mode === 'video', nextDevice?.deviceId);
+    const matched = findMatchingCameraDevice(
+      videoDevices,
+      nextFacing,
+      activeDeviceIdRef.current
+    );
+    if (matched) {
+      startCamera(nextFacing, mode === 'video', matched.deviceId, true);
       return;
     }
 
-    if (videoDevices.length === 1 && streamRef.current?.getVideoTracks().some((t) => t.readyState === 'live')) {
-      setFeedbackNotice('Only 1 camera detected on this device (view mirrored toggled).');
+    if (
+      videoDevices.length === 1 &&
+      streamRef.current?.getVideoTracks().some((t) => t.readyState === 'live')
+    ) {
+      setFeedbackNotice('Only 1 camera hardware lens detected (mirror view toggled).');
       return;
     }
 
-    startCamera(nextFacing, mode === 'video');
+    startCamera(nextFacing, mode === 'video', undefined, true);
   };
 
-  // Switch real-time Web Audio voice filter preset
+  // Cycle Hardware Resolution Preset (480p -> 720p -> 1080p)
+  const handleCycleResolution = () => {
+    soundService.playClick();
+    selection();
+    const nextPreset: '480p' | '720p' | '1080p' =
+      resolutionPreset === '720p' ? '1080p' : resolutionPreset === '1080p' ? '480p' : '720p';
+    setResolutionPreset(nextPreset);
+    resolutionPresetRef.current = nextPreset;
+    startCamera(facingMode, mode === 'video', activeDeviceIdRef.current || undefined, true);
+  };
+
+  // Toggle Rear Hardware Torch Flash or Front Screen Softlight Flash
+  const handleToggleFlash = async () => {
+    soundService.playClick();
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (track && flashSupported) {
+      const nextFlash = !flashEnabled;
+      try {
+        await track.applyConstraints({
+          advanced: [{ torch: nextFlash } as MediaTrackConstraintSet],
+        });
+        setFlashEnabled(nextFlash);
+        setFrontFillFlash(false);
+        return;
+      } catch {
+        setFeedbackNotice('Could not toggle hardware torch on this lens.');
+        return;
+      }
+    }
+
+    if (facingMode === 'user') {
+      const nextFront = !frontFillFlash;
+      setFrontFillFlash(nextFront);
+      setFlashEnabled(nextFront);
+      return;
+    }
+
+    setFeedbackNotice('Hardware flash torch is not exposed on this camera lens.');
+  };
+
+  // Tap-to-Focus with visual reticle + real hardware focusMode constraint
+  const handleTapToFocus = async (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const xPct = Math.max(0.08, Math.min(0.92, (e.clientX - rect.left) / rect.width));
+    const yPct = Math.max(0.08, Math.min(0.92, (e.clientY - rect.top) / rect.height));
+    setFocusReticle({ x: xPct * 100, y: yPct * 100 });
+    setTimeout(() => setFocusReticle(null), 950);
+
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track || !hardwareCaps?.hasFocusMode) return;
+    const focusTargetMode = hardwareCaps.focusModes.includes('single-shot')
+      ? 'single-shot'
+      : hardwareCaps.focusModes.includes('continuous')
+      ? 'continuous'
+      : null;
+    if (!focusTargetMode) return;
+    try {
+      await track.applyConstraints({
+        advanced: [
+          {
+            focusMode: focusTargetMode,
+            pointsOfInterest: [{ x: xPct, y: yPct }],
+          } as unknown as MediaTrackConstraintSet,
+        ],
+      });
+    } catch {
+      // Camera lens manages focus autonomously
+    }
+  };
+
+  // Cycle Zoom (uses hardware optical/sensor zoom when supported + seamless digital compositor)
+  const handleCycleZoom = async () => {
+    soundService.playClick();
+    selection();
+    const nextZoom = beautyState.zoomLevel < 1.3 ? 1.5 : beautyState.zoomLevel < 1.8 ? 2 : 1;
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (track && hardwareCaps?.hasZoom) {
+      const clampedHw = Math.max(
+        hardwareCaps.zoomMin,
+        Math.min(hardwareCaps.zoomMax, nextZoom)
+      );
+      try {
+        await track.applyConstraints({
+          advanced: [{ zoom: clampedHw } as unknown as MediaTrackConstraintSet],
+        });
+        // Keep software zoom at 1 when hardware lens performs the optical zoom cleanly
+        setBeautyState((prev) => ({ ...prev, zoomLevel: nextZoom }));
+        return;
+      } catch {
+        // Fallback to compositor zoom below
+      }
+    }
+    setBeautyState((prev) => ({ ...prev, zoomLevel: nextZoom }));
+  };
+
+  // Apply real sensor exposureCompensation when lens exposes it + software exposure bias
+  const handleExposureChange = async (bias: number) => {
+    setBeautyState((p) => ({ ...p, exposureBias: bias }));
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (track && hardwareCaps?.hasExposure) {
+      const ratio = bias / 30; // -1..1
+      const hwExp =
+        ratio >= 0
+          ? ratio * hardwareCaps.exposureMax
+          : Math.abs(ratio) * hardwareCaps.exposureMin;
+      try {
+        await track.applyConstraints({
+          advanced: [{ exposureCompensation: hwExp } as unknown as MediaTrackConstraintSet],
+        });
+      } catch {}
+    }
+  };
+
+  // Voice filters
   const handleSelectVoiceFilter = (filterId: VoiceFilterId) => {
     soundService.playClick();
     selection();
@@ -799,12 +1225,11 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     }
   };
 
-  // Toggle live headphone voice filter monitor (muted by default to avoid speaker feedback)
   const handleToggleVoiceMonitor = () => {
     soundService.playClick();
     light();
-    const hasAudioTrack = (streamRef.current?.getAudioTracks().length ?? 0) > 0;
-    if (!hasAudioTrack) {
+    const hasAudio = (streamRef.current?.getAudioTracks().length ?? 0) > 0;
+    if (!hasAudio) {
       warning();
       setFeedbackNotice('Microphone access is required to preview voice filters.');
       return;
@@ -824,7 +1249,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     }
   };
 
-  // Capture Photo
+  // Capture Photo directly from the AI Beauty Compositor Canvas
   const handleCapturePhoto = () => {
     const video = videoPreviewRef.current;
     if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
@@ -835,82 +1260,48 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
 
     soundService.playClick();
     heavy();
-
-    // Trigger visual shutter flash
     setIsFlashing(true);
     setTimeout(() => setIsFlashing(false), 220);
 
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth || 1280;
-    canvas.height = video.videoHeight || 720;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    // Apply mirroring if front camera
-    if (facingMode === 'user') {
-      ctx.translate(canvas.width, 0);
-      ctx.scale(-1, 1);
-    }
-
-    // Apply CSS filter
-    ctx.filter = filterStyles[activeFilter] === 'none' ? 'none' : filterStyles[activeFilter];
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-    // Reset transform for sticker rendering
-    if (facingMode === 'user') {
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-    }
-    ctx.filter = 'none';
-
-    // Render sticker overlay if chosen
-    if (selectedSticker) {
-      const stickerObj = STICKERS.find((s) => s.id === selectedSticker);
-      if (stickerObj) {
-        const badgeHeight = 60;
-        const badgeWidth = 260;
-        const x = 30;
-        const y = canvas.height - badgeHeight - 40;
-
-        // Draw pill background (with roundRect fallback for older Android WebViews)
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-        ctx.beginPath();
-        if (typeof ctx.roundRect === 'function') {
-          ctx.roundRect(x, y, badgeWidth, badgeHeight, 20);
-        } else {
-          ctx.rect(x, y, badgeWidth, badgeHeight);
-        }
-        ctx.fill();
-
-        ctx.strokeStyle = '#f43f5e';
-        ctx.lineWidth = 3;
-        ctx.stroke();
-
-        // Draw sticker emoji and text
-        ctx.font = 'bold 30px system-ui, sans-serif';
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(`${stickerObj.emoji} ${stickerObj.label}`, x + 18, y + 42);
+    const outCanvas = document.createElement('canvas');
+    const sourceCanvas = beautyCanvasRef.current;
+    if (sourceCanvas && sourceCanvas.width > 0 && sourceCanvas.height > 0) {
+      outCanvas.width = 720;
+      outCanvas.height = 1280;
+      const ctx = outCanvas.getContext('2d');
+      if (!ctx) return;
+      renderBeautyFrame({
+        ctx,
+        width: outCanvas.width,
+        height: outCanvas.height,
+        video,
+        mirrored: facingMode === 'user',
+        state: beautyState,
+        landmarks: latestLandmarksRef.current,
+      });
+      ctx.font = 'bold 20px system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
+      ctx.fillText('📸 JoyEarn Studio', Math.max(20, outCanvas.width - 195), outCanvas.height - 28);
+    } else {
+      outCanvas.width = video.videoWidth || 1280;
+      outCanvas.height = video.videoHeight || 720;
+      const ctx = outCanvas.getContext('2d');
+      if (!ctx) return;
+      if (facingMode === 'user') {
+        ctx.translate(outCanvas.width, 0);
+        ctx.scale(-1, 1);
       }
+      ctx.drawImage(video, 0, 0, outCanvas.width, outCanvas.height);
     }
 
-    // Watermark tag
-    ctx.font = 'bold 22px system-ui, sans-serif';
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-    ctx.fillText('📸 JoyEarn Studio', Math.max(20, canvas.width - 210), canvas.height - 30);
-
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.92);
     setCapturedPhotoUrl(dataUrl);
-
-    // Award photo creation points once
-    if (!hasClaimedPoints) {
-      setHasClaimedPoints(true);
-      onEarnPoints(50, 'Captured Learning Photo with JoyEarn Camera 📸');
-      setFeedbackNotice('+50 JoyPoints Earned for Capturing Photo!');
-      soundService.playCoin();
-      success();
-    }
+    setFeedbackNotice('Photo captured! Review, save, or retake.');
+    soundService.playCoin();
+    success();
   };
 
-  // Stop Video Recording (uses MediaRecorder state directly to avoid stale closure issues)
+  // Stop Recording
   const handleStopRecording = useCallback(() => {
     if (timerIntervalRef.current) {
       clearInterval(timerIntervalRef.current);
@@ -927,8 +1318,8 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     }
   }, []);
 
-  // Start Video Recording (strictly prevents duplicate recordings)
-  const handleStartRecording = () => {
+  // Start Recording (captures the Beauty + Makeup + Hijab + Filters Compositor Canvas + Voice-filtered Audio!)
+  const handleStartRecording = async () => {
     if (isRecording || (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive')) {
       return;
     }
@@ -943,7 +1334,9 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     if (typeof MediaRecorder === 'undefined') {
       warning();
       setPermissionState('unsupported_browser');
-      setCameraError('Video recording is not supported in this browser. Use "Open Device Camera (Native)" or choose an existing video below.');
+      setCameraError(
+        'Video recording is not supported in this browser. Use "Open Device Camera (Native)" below.'
+      );
       return;
     }
 
@@ -954,8 +1347,8 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     recordingSecondsRef.current = 0;
     setRecordingSeconds(0);
     setIsPaused(false);
+    setRecordedThumbnailUrl('');
 
-    // Determine supported mimeType
     const mimeTypes = [
       'video/webm;codecs=vp9,opus',
       'video/webm;codecs=vp8,opus',
@@ -973,22 +1366,58 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     }
 
     if (audioContextRef.current && audioContextRef.current.state === 'suspended') {
-      audioContextRef.current.resume().catch(() => {});
+      await Promise.race([
+        audioContextRef.current.resume().catch(() => {}),
+        new Promise((r) => setTimeout(r, 200)),
+      ]);
+    }
+
+    // Build filtered video track from Beauty Canvas (falls back to raw video track if unavailable)
+    let videoTracksToRecord = activeStream.getVideoTracks();
+    const canvas = beautyCanvasRef.current;
+    if (canvas && typeof canvas.captureStream === 'function') {
+      try {
+        if (canvasCaptureStreamRef.current) {
+          canvasCaptureStreamRef.current.getTracks().forEach((t) => {
+            try {
+              t.stop();
+            } catch {}
+          });
+        }
+        const canvasStream = canvas.captureStream(30);
+        const canvasVideoTracks = canvasStream.getVideoTracks();
+        if (canvasVideoTracks.length > 0 && canvasVideoTracks[0].readyState === 'live') {
+          canvasCaptureStreamRef.current = canvasStream;
+          videoTracksToRecord = canvasVideoTracks;
+        }
+      } catch {
+        // Fallback to raw activeStream video track cleanly
+      }
     }
 
     const processedAudioTracks = processedAudioDestRef.current?.stream.getAudioTracks() || [];
-    const hasLiveProcessedAudio = processedAudioTracks.some((track) => track.readyState === 'live');
-    const recordingStream = hasLiveProcessedAudio
-      ? new MediaStream([...activeStream.getVideoTracks(), ...processedAudioTracks])
-      : activeStream;
+    const rawAudioTracks = activeStream.getAudioTracks();
+    const audioTracksToRecord = processedAudioTracks.some((t) => t.readyState === 'live')
+      ? processedAudioTracks
+      : rawAudioTracks;
+
+    const recordingStream = new MediaStream([...videoTracksToRecord, ...audioTracksToRecord]);
 
     try {
       let recorder: MediaRecorder;
       try {
-        recorder = new MediaRecorder(recordingStream, selectedMimeType ? { mimeType: selectedMimeType } : undefined);
+        recorder = new MediaRecorder(
+          recordingStream,
+          selectedMimeType
+            ? { mimeType: selectedMimeType, videoBitsPerSecond: 2_600_000 }
+            : undefined
+        );
       } catch (primaryErr) {
         if (recordingStream !== activeStream) {
-          recorder = new MediaRecorder(activeStream, selectedMimeType ? { mimeType: selectedMimeType } : undefined);
+          recorder = new MediaRecorder(
+            activeStream,
+            selectedMimeType ? { mimeType: selectedMimeType } : undefined
+          );
         } else {
           throw primaryErr;
         }
@@ -1000,10 +1429,18 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         }
       };
 
-      recorder.onstop = () => {
+      recorder.onstop = async () => {
         if (timerIntervalRef.current) {
           clearInterval(timerIntervalRef.current);
           timerIntervalRef.current = null;
+        }
+        if (canvasCaptureStreamRef.current) {
+          canvasCaptureStreamRef.current.getTracks().forEach((t) => {
+            try {
+              t.stop();
+            } catch {}
+          });
+          canvasCaptureStreamRef.current = null;
         }
         mediaRecorderRef.current = null;
         setIsRecording(false);
@@ -1035,27 +1472,26 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
           kind: 'video',
         });
 
-        // Award video creator points once
-        if (!hasClaimedPoints) {
-          setHasClaimedPoints(true);
-          onEarnPoints(100, 'Recorded Learning Video Vlog 🎥');
-          setFeedbackNotice(
-            hasAudioTrack
-              ? '+100 JoyPoints Earned! Video recorded with audio.'
-              : '+100 JoyPoints Earned! Video recorded (video only — microphone was unavailable).'
-          );
-          soundService.playFanfare();
-          success();
-        }
+        // Auto-extract real thumbnail for clean feed preview
+        try {
+          const thumb = await generateVideoThumbnail(finalBlob);
+          if (thumb && isMountedRef.current) setRecordedThumbnailUrl(thumb);
+        } catch {}
+
+        setFeedbackNotice(
+          hasAudioTrack
+            ? 'Video recorded! Review, edit, or post to the feed.'
+            : 'Video recorded without microphone audio. Ready to review or post.'
+        );
+        soundService.playFanfare();
+        success();
       };
 
-      recorder.start(250); // 250ms timeslices capture short clips reliably
+      recorder.start(250);
       mediaRecorderRef.current = recorder;
       setIsRecording(true);
 
-      if (timerIntervalRef.current) {
-        clearInterval(timerIntervalRef.current);
-      }
+      if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
       timerIntervalRef.current = setInterval(() => {
         setRecordingSeconds((prev) => {
           const next = prev + 1;
@@ -1070,11 +1506,12 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     } catch (err) {
       console.error('Failed to start MediaRecorder:', err);
       warning();
-      setCameraError('Recording not supported on this browser profile. You can upload a pre-recorded video.');
+      setCameraError(
+        'Recording not supported on this browser profile. Use Device Camera instead.'
+      );
     }
   };
 
-  // Cancel active recording without keeping clip
   const handleCancelRecording = () => {
     soundService.playClick();
     warning();
@@ -1089,6 +1526,14 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         recorder.stop();
       } catch {}
     }
+    if (canvasCaptureStreamRef.current) {
+      canvasCaptureStreamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {}
+      });
+      canvasCaptureStreamRef.current = null;
+    }
     mediaRecorderRef.current = null;
     recordedChunksRef.current = [];
     setIsRecording(false);
@@ -1098,7 +1543,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     setFeedbackNotice('Recording canceled.');
   };
 
-  // Pause / Resume Recording (guarded for browsers that do not support MediaRecorder.pause)
   const handleTogglePause = () => {
     const recorder = mediaRecorderRef.current;
     if (!recorder || recorder.state === 'inactive' || !envInfo.supportsPauseResume) return;
@@ -1134,7 +1578,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     }
   };
 
-  // Download captured photo
   const handleDownloadPhoto = () => {
     if (!capturedPhotoUrl) return;
     soundService.playClick();
@@ -1148,7 +1591,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     setFeedbackNotice('Photo saved to your device storage!');
   };
 
-  // Download recorded video (preserves correct .mp4 / .webm extension)
   const handleDownloadVideo = () => {
     if (!recordedVideoUrl) return;
     soundService.playClick();
@@ -1162,7 +1604,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     setFeedbackNotice('Video saved to your device storage!');
   };
 
-  // Set as profile avatar
   const handleSetProfileAvatar = () => {
     if (!capturedPhotoUrl) return;
     soundService.playClick();
@@ -1180,30 +1621,36 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     setFeedbackNotice('Profile Avatar updated successfully! 🌟');
   };
 
-  // Publish video to Vlog Shorts / Community Feed (waits for real Cloud Storage + Firestore write)
+  // Publish recorded/edited video cleanly with Title + Description
   const handlePublishVideoToFeed = async () => {
     if (!recordedVideoUrl || isPublishing) return;
     setPublishError(null);
     setIsPublishing(true);
     setUploadProgress(2);
+    adMobManager.setWorkflowBusy('upload', true);
 
-    const title = videoTitle.trim() || 'My JoyEarn Video';
+    const cleanTitle = videoTitle.trim() || 'My JoyEarn Video';
+    const cleanDesc = videoDescription.trim() || cleanTitle;
     const secs = recordingSecondsRef.current || recordingSeconds;
 
     try {
       const result = await onPublishVlog?.(
         {
-          title,
-          category: videoCategory,
+          title: cleanTitle,
+          description: cleanDesc,
+          category: 'other',
           videoUrl: recordedVideoUrl,
           duration: secs > 0 ? `${secs}s` : 'Recorded',
+          thumbnailUrl: recordedThumbnailUrl || undefined,
           videoBlob: recordedBlob || undefined,
         },
         (pct) => setUploadProgress(pct)
       );
 
       if (result && !result.success) {
-        setPublishError(result.error || 'Could not publish video. Please check your connection and try again.');
+        setPublishError(
+          result.error || 'Could not publish video. Please check your connection and try again.'
+        );
         setIsPublishing(false);
         return;
       }
@@ -1211,29 +1658,30 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
       soundService.playFanfare();
       success();
       setUploadProgress(100);
-      setFeedbackNotice('Video uploaded and published to the community feed!');
+      setFeedbackNotice('Your vlog has been uploaded successfully.');
       setTimeout(() => {
         setIsPublishing(false);
         revokeRecordedUrl();
         setRecordedVideoUrl(null);
         setRecordedBlob(null);
+        setRecordedThumbnailUrl('');
+        setVideoTitle('');
+        setVideoDescription('');
         setSelectedMediaMeta(null);
         onClose();
-      }, 1500);
+      }, 1400);
     } catch (err: any) {
       setPublishError(err?.message || 'Upload failed. Please try again.');
       setIsPublishing(false);
+    } finally {
+      adMobManager.setWorkflowBusy('upload', false);
     }
   };
 
-  // Validated device camera capture / existing media picker handler
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleNativeCameraFileResult = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) {
-      // User canceled selection cleanly
-      return;
-    }
+    if (!file) return;
 
     const validation = validateSelectedMediaFile(file);
     if (!validation.valid || !validation.metadata) {
@@ -1251,32 +1699,27 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
       const reader = new FileReader();
       reader.onload = () => {
         setCapturedPhotoUrl(reader.result as string);
-        if (!hasClaimedPoints) {
-          setHasClaimedPoints(true);
-          onEarnPoints(50, 'Imported Photo to JoyEarn Studio 📸');
-          setFeedbackNotice('+50 JoyPoints Earned for Photo!');
-        }
+        setFeedbackNotice('Photo ready! Review, save, or retake.');
       };
       reader.onerror = () => {
         warning();
-        setFeedbackNotice('Could not read the selected photo file. Please choose another image.');
+        setFeedbackNotice('Could not read the captured photo.');
       };
       reader.readAsDataURL(file);
     } else {
       revokeRecordedUrl();
       const url = URL.createObjectURL(file);
       recordedUrlRef.current = url;
-      setRecordedVideoUrl(url);
       setRecordedBlob(file);
-      if (!hasClaimedPoints) {
-        setHasClaimedPoints(true);
-        onEarnPoints(100, 'Imported Video to JoyEarn Studio 🎥');
-        setFeedbackNotice(`Video ready (${validation.metadata.sizeLabel}) • +100 JoyPoints Earned!`);
-      }
+      setRecordedVideoUrl(url);
+      try {
+        const thumb = await generateVideoThumbnail(file);
+        if (thumb && isMountedRef.current) setRecordedThumbnailUrl(thumb);
+      } catch {}
+      setFeedbackNotice(`Recorded video ready (${validation.metadata.sizeLabel}).`);
     }
   };
 
-  // Format timer seconds (MM:SS)
   const formatTimer = (sec: number) => {
     const m = Math.floor(sec / 60);
     const s = sec % 60;
@@ -1286,796 +1729,1172 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-60 flex items-center justify-center p-2 sm:p-4 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="w-full max-w-lg h-[92vh] max-h-[820px] bg-slate-900 text-white rounded-3xl overflow-hidden flex flex-col relative shadow-2xl border border-slate-800">
-        
-        {/* Shutter flash animation overlay */}
-        {isFlashing && (
-          <div className="absolute inset-0 z-50 bg-white pointer-events-none animate-out fade-out duration-200" />
-        )}
-
-        {/* Top Header */}
-        <div className="p-3 bg-slate-950/80 backdrop-blur-md border-b border-slate-800 flex items-center justify-between z-20">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-rose-500/20 text-rose-400 flex items-center justify-center font-bold text-lg">
-              {mode === 'photo' ? '📸' : '🎥'}
-            </div>
-            <div>
-              <h3 className="font-black text-sm text-white">
-                {seniorMode
-                  ? mode === 'photo'
-                    ? 'تصویر لیں (کیمرہ اسٹوڈیو)'
-                    : 'ویڈیو بنائیں (ویڈیو ریکارڈر)'
-                  : mode === 'photo'
-                  ? 'JoyEarn Photo Studio'
-                  : 'JoyEarn Video Recorder'}
-              </h3>
-              <p className="text-[10px] text-slate-400 font-medium">
-                {seniorMode ? 'خاندانی تحفظ • تعلیمی اسٹوڈیو' : 'Safe & verified educational content creator'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {/* Grid toggle */}
-            {!capturedPhotoUrl && !recordedVideoUrl && (
-              <button
-                onClick={() => setShowGrid(!showGrid)}
-                className={`p-1.5 rounded-xl border text-xs tap-bounce ${
-                  showGrid ? 'bg-rose-500/20 border-rose-500 text-rose-300' : 'bg-slate-800 border-slate-700 text-slate-400'
-                }`}
-                title="Toggle 3x3 Composition Grid"
-              >
-                <Grid className="w-4 h-4" />
-              </button>
-            )}
-
-            {/* Switch Camera */}
-            {!capturedPhotoUrl && !recordedVideoUrl && (
-              <button
-                onClick={handleToggleCamera}
-                className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs tap-bounce"
-                title="Switch Front/Back Camera"
-              >
-                <RefreshCw className="w-4 h-4" />
-              </button>
-            )}
-
-            {/* Community Safety Guidelines Button */}
-            <button
-              onClick={() => {
-                soundService.playClick();
-                setShowGuidelinesViewer(true);
-              }}
-              className="px-2 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-pink-400 hover:text-pink-300 text-[10px] font-black flex items-center gap-1 tap-bounce"
-              title="Community Safety Guidelines"
-            >
-              <span>🛡️</span>
-              <span className="hidden sm:inline">Rules</span>
-            </button>
-
-            {/* Close Button */}
-            <button
-              onClick={onClose}
-              className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center tap-bounce"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Feedback Alert Notice */}
-        {feedbackNotice && (
-          <div className="bg-emerald-600/90 text-white font-bold text-xs p-2 px-3 flex items-center justify-between border-b border-emerald-500 animate-in slide-in-from-top-2">
-            <span className="flex items-center gap-1.5">
-              <CheckCircle2 className="w-4 h-4" />
-              <span>{feedbackNotice}</span>
-            </span>
-            <button onClick={() => setFeedbackNotice(null)} className="text-white/80 hover:text-white font-bold">✕</button>
-          </div>
-        )}
-
-        {/* Always-mounted native capture & file inputs so fallbacks work from any state */}
-        <input
-          type="file"
-          ref={nativeCaptureInputRef}
-          accept={mode === 'photo' ? 'image/*' : 'video/*'}
-          capture={facingMode === 'user' ? 'user' : 'environment'}
-          onChange={handleFileUpload}
-          className="hidden"
-        />
-        <input
-          type="file"
-          ref={fileInputRef}
-          accept={mode === 'photo' ? 'image/*' : 'video/*'}
-          onChange={handleFileUpload}
-          className="hidden"
-        />
-
-        {/* Mode Switcher Pill (Photo 📸 vs Video 🎥) */}
-        {!capturedPhotoUrl && !recordedVideoUrl && (
-          <div className="p-2 bg-slate-950/60 border-b border-slate-800/80 flex justify-center z-10">
-            <div className="bg-slate-800/90 p-1 rounded-2xl flex gap-1 border border-slate-700">
-              <button
-                type="button"
-                onClick={() => {
-                  soundService.playClick();
-                  selection();
-                  setMode('photo');
-                  isMonitoringVoiceRef.current = false;
-                  setIsMonitoringVoice(false);
-                  if (monitorGainRef.current && audioContextRef.current) {
-                    monitorGainRef.current.gain.setTargetAtTime(0, audioContextRef.current.currentTime, 0.02);
-                  }
-                  if (isRecording) handleStopRecording();
-                }}
-                className={`px-4 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all tap-bounce ${
-                  mode === 'photo'
-                    ? 'bg-rose-600 text-white shadow-xs'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <Camera className="w-3.5 h-3.5" />
-                <span>{seniorMode ? 'تصویر لیں (Photo)' : 'Take Photo'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  soundService.playClick();
-                  selection();
-                  setMode('video');
-                  const currentStream = streamRef.current;
-                  const hasLiveVideo = Boolean(currentStream?.getVideoTracks().some((t) => t.readyState === 'live'));
-                  if (!currentStream || !hasLiveVideo) {
-                    startCamera(facingMode, true);
-                  } else if (currentStream.getAudioTracks().length === 0) {
-                    attachAudioToExistingStream();
-                  }
-                }}
-                className={`px-4 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all tap-bounce ${
-                  mode === 'video'
-                    ? 'bg-rose-600 text-white shadow-xs'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <Video className="w-3.5 h-3.5" />
-                <span>{seniorMode ? 'ویڈیو بنائیں (Video)' : 'Record Video'}</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Main Viewport Area */}
-        <div className="flex-1 relative bg-black flex items-center justify-center overflow-hidden">
-          
-          {/* CAMERA ERROR / PERMISSION DENIED FALLBACK */}
-          {cameraError && !capturedPhotoUrl && !recordedVideoUrl && (
-            <div className="p-6 text-center space-y-4 max-w-sm">
-              <div className="w-14 h-14 rounded-3xl bg-rose-500/20 text-rose-400 border border-rose-500/30 flex items-center justify-center text-3xl mx-auto">
-                {cameraErrorKind === 'permission' || cameraErrorKind === 'policy' ? '🔒' : '📷'}
-              </div>
-              <div className="space-y-1.5">
-                <h4 className="font-black text-sm text-white">
-                  {cameraErrorTitle ||
-                    (cameraErrorKind === 'permission'
-                      ? 'Allow Camera Permission'
-                      : cameraErrorKind === 'policy'
-                      ? 'Use Device Camera'
-                      : 'Camera Access Needed')}
-                </h4>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  {cameraError}
-                </p>
-                {cameraSettingsGuidance && (
-                  <p className="text-[11px] text-amber-300/95 bg-amber-950/50 border border-amber-500/30 rounded-xl p-2 leading-snug">
-                    {cameraSettingsGuidance}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-2 pt-1">
-                {permissionState !== 'unsupported_browser' && (
-                  <button
-                    type="button"
-                    onClick={() => startCamera(facingMode, mode === 'video', undefined, true)}
-                    className="w-full py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-black text-xs rounded-xl tap-bounce shadow"
-                  >
-                    Allow &amp; Retry Camera Access
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundService.playClick();
-                    nativeCaptureInputRef.current?.click();
-                  }}
-                  className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs rounded-xl tap-bounce shadow flex items-center justify-center gap-2"
-                >
-                  <Camera className="w-3.5 h-3.5" />
-                  <span>Open Device Camera (Native)</span>
-                </button>
-
-                <div className="relative py-2">
-                  <div className="absolute inset-0 flex items-center"><div className="w-full border-t border-slate-800" /></div>
-                  <div className="relative flex justify-center text-[10px] uppercase"><span className="bg-black px-2 text-slate-500 font-bold">Or select from device</span></div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundService.playClick();
-                    fileInputRef.current?.click();
-                  }}
-                  className="w-full py-2.5 bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 font-bold text-xs rounded-xl tap-bounce flex items-center justify-center gap-2"
-                >
-                  <Upload className="w-3.5 h-3.5 text-rose-400" />
-                  <span>Choose Existing {mode === 'photo' ? 'Photo' : 'Video'} File</span>
-                </button>
-              </div>
-            </div>
+    <>
+      <div className="fixed inset-0 z-60 flex items-center justify-center p-0 sm:p-3 bg-slate-950/90 backdrop-blur-md animate-in fade-in duration-200">
+        <div className="w-full max-w-lg h-full sm:h-[94vh] sm:max-h-[860px] bg-slate-950 text-white sm:rounded-3xl overflow-hidden flex flex-col relative shadow-2xl border border-slate-800">
+          {/* Shutter Flash Effect */}
+          {isFlashing && (
+            <div className="absolute inset-0 z-50 bg-white pointer-events-none animate-out fade-out duration-200" />
           )}
 
-          {/* INITIALIZING SPINNER */}
-          {isInitializing && !cameraError && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/75 z-30 space-y-3 p-6 text-center">
-              <RefreshCw className="w-8 h-8 text-rose-500 animate-spin" />
-              <div className="space-y-1">
-                <span className="text-xs font-bold text-slate-200 block">Activating camera...</span>
-                <span className="text-[11px] text-slate-400 block">Tap &ldquo;Allow&rdquo; if your browser asks for permission</span>
+          {/* Top Bar */}
+          <div className="px-3 py-2.5 bg-slate-950/90 backdrop-blur-md border-b border-slate-800/80 flex items-center justify-between z-20 shrink-0">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#ff1b8d] to-[#ec0078] text-white flex items-center justify-center shadow-sm">
+                {mode === 'photo' ? <Camera className="w-4 h-4" /> : <Video className="w-4 h-4" />}
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  cameraRequestIdRef.current += 1;
-                  setIsInitializing(false);
-                  setCameraErrorKind('permission');
-                  setCameraError('Switched to your device camera. Tap Retry Camera Access anytime to use live preview.');
-                  nativeCaptureInputRef.current?.click();
-                }}
-                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold tap-bounce shadow flex items-center gap-1.5"
-              >
-                <Camera className="w-3.5 h-3.5" />
-                <span>Use Device Camera Instead</span>
-              </button>
-            </div>
-          )}
-
-          {/* LIVE CAMERA FEED */}
-          {!capturedPhotoUrl && !recordedVideoUrl && !cameraError && (
-            <div className="w-full h-full relative flex items-center justify-center">
-              <video
-                ref={videoPreviewRef}
-                autoPlay
-                playsInline
-                muted
-                onLoadedMetadata={(e) => {
-                  const v = e.currentTarget;
-                  v.muted = true;
-                  v.defaultMuted = true;
-                  v.play().catch(() => {});
-                  if (v.videoWidth > 0) {
-                    setIsVideoReady(true);
-                    setShowStalledHelper(false);
-                  }
-                }}
-                onPlaying={() => {
-                  setIsVideoReady(true);
-                  setShowStalledHelper(false);
-                  setPermissionState((prev) => (prev === 'microphone_unavailable' ? prev : 'camera_ready'));
-                }}
-                style={{
-                  filter: filterStyles[activeFilter],
-                  transform: facingMode === 'user' ? 'scaleX(-1)' : 'none',
-                }}
-                className="w-full h-full object-cover"
-              />
-
-              {/* Non-blocking stalled preview recovery pill */}
-              {showStalledHelper && !isInitializing && (
-                <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 bg-slate-900/90 border border-slate-700 rounded-2xl px-3 py-2 flex items-center gap-2 shadow-xl backdrop-blur-md">
-                  <span className="text-[11px] text-slate-300 font-semibold whitespace-nowrap">Preview blank?</span>
-                  <button
-                    type="button"
-                    onClick={() => startCamera(facingMode, mode === 'video')}
-                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black tap-bounce whitespace-nowrap"
-                  >
-                    Retry
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => nativeCaptureInputRef.current?.click()}
-                    className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-black tap-bounce whitespace-nowrap"
-                  >
-                    Device Cam
-                  </button>
-                </div>
-              )}
-
-              {/* 3x3 Composition Grid Guide */}
-              {showGrid && (
-                <div className="absolute inset-0 grid grid-cols-3 grid-rows-3 pointer-events-none">
-                  <div className="border-r border-b border-white/25" />
-                  <div className="border-r border-b border-white/25" />
-                  <div className="border-b border-white/25" />
-                  <div className="border-r border-b border-white/25" />
-                  <div className="border-r border-b border-white/25" />
-                  <div className="border-b border-white/25" />
-                  <div className="border-r border-white/25" />
-                  <div className="border-r border-white/25" />
-                  <div />
-                </div>
-              )}
-
-              {/* Selected Sticker Badge Preview */}
-              {selectedSticker && (
-                <div className="absolute bottom-6 left-4 bg-slate-900/85 border border-rose-500 rounded-2xl p-2 px-3.5 text-xs font-black text-white flex items-center gap-1.5 shadow-lg backdrop-blur-xs">
-                  <span>{STICKERS.find((s) => s.id === selectedSticker)?.emoji}</span>
-                  <span>{STICKERS.find((s) => s.id === selectedSticker)?.label}</span>
-                  <button
-                    onClick={() => setSelectedSticker(null)}
-                    className="ml-1 text-slate-400 hover:text-white"
-                  >
-                    ✕
-                  </button>
-                </div>
-              )}
-
-              {/* Active Voice Filter HUD Badge (Video Mode, pre-record or paused) */}
-              {mode === 'video' && !isRecording && activeVoiceFilter !== 'normal' && (
-                <div className="absolute top-4 left-4 z-30 bg-indigo-600/90 backdrop-blur-xs border border-indigo-400/50 text-white text-[11px] font-black px-3 py-1 rounded-full flex items-center gap-1.5 shadow-lg">
-                  <Mic className="w-3 h-3" />
+              <div>
+                <h3 className="font-black text-xs sm:text-sm text-white leading-tight">
+                  {seniorMode
+                    ? mode === 'photo'
+                      ? 'بیوٹی کیمرہ'
+                      : 'ویڈیو ریکارڈر'
+                    : 'JoyEarn Beauty Camera'}
+                </h3>
+                <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      faceLocked ? 'bg-emerald-400' : faceTrackerReady ? 'bg-amber-400' : 'bg-pink-400'
+                    }`}
+                  />
                   <span>
-                    {VOICE_FILTER_PRESETS.find((v) => v.id === activeVoiceFilter)?.emoji}{' '}
-                    {VOICE_FILTER_PRESETS.find((v) => v.id === activeVoiceFilter)?.label} Voice
+                    {faceLocked
+                      ? `AI Face Locked${hardwareCaps?.height ? ` · ${hardwareCaps.height}p` : ''}`
+                      : faceTrackerReady
+                      ? `Point face for AR${hardwareCaps?.height ? ` · ${hardwareCaps.height}p` : ''}`
+                      : hardwareCaps?.height
+                      ? `Live ${hardwareCaps.width}×${hardwareCaps.height}`
+                      : 'HD Studio Ready'}
                   </span>
                 </div>
-              )}
-
-              {/* Live Video Recording Timer & Indicators */}
-              {mode === 'video' && isRecording && (
-                <div className="absolute top-4 left-4 right-4 flex items-center justify-between gap-2 z-30">
-                  <div className="flex items-center gap-1.5">
-                    <div className="bg-red-600/90 text-white font-black text-xs px-3 py-1.5 rounded-full flex items-center gap-2 shadow-lg backdrop-blur-xs animate-pulse">
-                      <span className="w-2.5 h-2.5 rounded-full bg-white" />
-                      <span>REC {formatTimer(recordingSeconds)} / 01:00</span>
-                    </div>
-                    {activeVoiceFilter !== 'normal' && (
-                      <div className="bg-indigo-600/90 border border-indigo-400/50 text-white font-black text-[10px] px-2.5 py-1.5 rounded-full flex items-center gap-1 shadow-lg backdrop-blur-xs">
-                        <span>{VOICE_FILTER_PRESETS.find((v) => v.id === activeVoiceFilter)?.emoji}</span>
-                        <span className="hidden sm:inline">
-                          {VOICE_FILTER_PRESETS.find((v) => v.id === activeVoiceFilter)?.label}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Audio Volume Level Meter */}
-                  <div className="bg-slate-900/80 px-2.5 py-1 rounded-full border border-slate-700 flex items-center gap-1.5">
-                    <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
-                    <div className="w-12 h-2 bg-slate-800 rounded-full overflow-hidden p-0.5">
-                      <div
-                        className="h-full bg-emerald-400 rounded-full transition-all duration-75"
-                        style={{ width: `${audioMeterLevel}%` }}
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* CAPTURED PHOTO REVIEW SCREEN */}
-          {capturedPhotoUrl && (
-            <div className="w-full h-full relative flex flex-col items-center justify-center bg-black">
-              <img
-                src={capturedPhotoUrl}
-                alt="Captured Snapshot"
-                className="w-full h-full object-contain"
-              />
-              <div className="absolute top-4 left-4 bg-slate-950/80 backdrop-blur-xs border border-emerald-500/40 text-emerald-400 text-xs font-black px-3 py-1 rounded-full flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Photo Captured!</span>
               </div>
             </div>
-          )}
 
-          {/* RECORDED / SELECTED VIDEO REVIEW SCREEN */}
-          {recordedVideoUrl && (
-            <div className="w-full h-full relative flex flex-col items-center justify-center bg-black">
-              {playbackError ? (
-                <div className="p-6 text-center space-y-3 max-w-xs">
-                  <AlertCircle className="w-10 h-10 text-amber-400 mx-auto" />
-                  <p className="text-xs text-slate-200 font-bold">{playbackError}</p>
+            <div className="flex items-center gap-1.5">
+              {!capturedPhotoUrl && !recordedVideoUrl && (
+                <>
                   <button
                     type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black tap-bounce"
+                    onClick={handleToggleFlash}
+                    className={`p-1.5 rounded-xl border text-xs tap-bounce ${
+                      flashEnabled
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                        : 'bg-slate-900 border-slate-700 text-slate-300'
+                    }`}
+                    title="Flash / Torch"
+                    aria-label="Toggle Flash"
                   >
-                    Choose Another Video
+                    {flashEnabled ? <Zap className="w-4 h-4" /> : <ZapOff className="w-4 h-4" />}
                   </button>
-                </div>
-              ) : (
-                <video
-                  key={recordedVideoUrl}
-                  ref={playbackVideoRef}
-                  src={recordedVideoUrl}
-                  controls
-                  autoPlay
-                  playsInline
-                  onError={() =>
-                    setPlaybackError(
-                      'This video format could not be played or the file may be corrupted. Please choose a standard MP4 or WebM video.'
-                    )
-                  }
-                  className="w-full h-full object-contain"
-                />
-              )}
-              <div className="absolute top-3 left-3 right-3 flex flex-wrap items-center justify-between gap-1.5 pointer-events-none">
-                <div className="bg-slate-950/85 backdrop-blur-xs border border-emerald-500/40 text-emerald-400 text-[11px] font-black px-2.5 py-1 rounded-full flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>{recordingSeconds > 0 ? `Video Recorded (${recordingSeconds}s)` : 'Video Ready'}</span>
-                </div>
-                {micDeniedWarning && recordingSeconds > 0 && (
-                  <div className="bg-amber-950/90 border border-amber-500/50 text-amber-300 text-[10px] font-bold px-2.5 py-1 rounded-full">
-                    Video Only (Mic Denied)
-                  </div>
-                )}
-              </div>
-              {selectedMediaMeta && !playbackError && (
-                <div className="absolute bottom-3 left-3 right-3 bg-slate-950/80 backdrop-blur-xs border border-slate-700/80 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10.5px] text-slate-300">
-                  <span className="truncate font-semibold">{selectedMediaMeta.name}</span>
-                  <span className="shrink-0 font-bold text-rose-300">{selectedMediaMeta.sizeLabel}</span>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
 
-        {/* FILTER & STICKER TOOLBAR (When in live camera view) */}
-        {!capturedPhotoUrl && !recordedVideoUrl && !cameraError && (
-          <div className="bg-slate-950/90 border-t border-slate-800/80 p-2.5 space-y-2 z-20">
-            {/* Filter Pills */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
-              <span className="text-[10px] uppercase font-black text-slate-500 shrink-0 mr-1 flex items-center gap-1">
-                <Sliders className="w-3 h-3" />
-                <span>Filters:</span>
-              </span>
-              {(['normal', 'warm', 'vivid', 'soft', 'bw', 'cyber', 'vintage'] as CameraFilter[]).map((filterKey) => (
-                <button
-                  type="button"
-                  key={filterKey}
-                  onClick={() => {
-                    soundService.playClick();
-                    setActiveFilter(filterKey);
-                  }}
-                  className={`px-2.5 py-1 rounded-xl font-bold uppercase text-[10px] shrink-0 transition-all tap-bounce ${
-                    activeFilter === filterKey
-                      ? 'bg-rose-600 text-white font-black shadow-xs'
-                      : 'bg-slate-900 hover:bg-slate-800 text-slate-400 border border-slate-800'
-                  }`}
-                >
-                  {filterKey}
-                </button>
-              ))}
-            </div>
-
-            {/* Sticker Chips (for Photo Mode) */}
-            {mode === 'photo' && (
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-xs">
-                <span className="text-[10px] uppercase font-black text-slate-500 shrink-0 mr-1 flex items-center gap-1">
-                  <Smile className="w-3 h-3" />
-                  <span>Stickers:</span>
-                </span>
-                {STICKERS.map((stk) => (
                   <button
                     type="button"
-                    key={stk.id}
                     onClick={() => {
                       soundService.playClick();
-                      setSelectedSticker(selectedSticker === stk.id ? null : stk.id);
+                      setShowExposureSlider((s) => !s);
                     }}
-                    className={`px-2.5 py-1 rounded-xl text-[10.5px] font-bold shrink-0 flex items-center gap-1 transition-all tap-bounce ${
-                      selectedSticker === stk.id
-                        ? 'bg-amber-500 text-slate-950 font-black shadow-xs'
-                        : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800'
+                    className={`p-1.5 rounded-xl border text-xs tap-bounce ${
+                      showExposureSlider || beautyState.exposureBias !== 0
+                        ? 'bg-pink-500/20 border-pink-400 text-pink-300'
+                        : 'bg-slate-900 border-slate-700 text-slate-300'
                     }`}
+                    title="Exposure"
+                    aria-label="Adjust Exposure"
                   >
-                    <span>{stk.emoji}</span>
-                    <span>{stk.label}</span>
+                    <Sun className="w-4 h-4" />
                   </button>
-                ))}
-              </div>
-            )}
-
-            {/* Voice Filter Presets (for Video Mode) */}
-            {mode === 'video' && (
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-xs">
-                <span className="text-[10px] uppercase font-black text-slate-500 shrink-0 mr-0.5 flex items-center gap-1">
-                  <Mic className="w-3 h-3 text-indigo-400" />
-                  <span>Voice:</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={handleToggleVoiceMonitor}
-                  className={`px-2 py-1 rounded-xl text-[10px] font-black shrink-0 flex items-center gap-1 transition-all tap-bounce border ${
-                    isMonitoringVoice
-                      ? 'bg-emerald-600 border-emerald-400 text-white shadow-xs'
-                      : 'bg-slate-900 hover:bg-slate-800 text-slate-400 border-slate-800'
-                  }`}
-                  title={isMonitoringVoice ? 'Mute live headphone monitor' : 'Preview voice filter live (use headphones)'}
-                >
-                  <Headphones className="w-3 h-3" />
-                  <span>{isMonitoringVoice ? 'Live' : 'Monitor'}</span>
-                </button>
-                {VOICE_FILTER_PRESETS.map((preset) => (
-                  <button
-                    type="button"
-                    key={preset.id}
-                    onClick={() => handleSelectVoiceFilter(preset.id)}
-                    title={preset.description}
-                    className={`px-2.5 py-1 rounded-xl text-[10.5px] font-bold shrink-0 flex items-center gap-1 transition-all tap-bounce ${
-                      activeVoiceFilter === preset.id
-                        ? 'bg-indigo-600 text-white font-black shadow-xs'
-                        : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800'
-                    }`}
-                  >
-                    <span>{preset.emoji}</span>
-                    <span>{preset.label}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* BOTTOM ACTION BAR */}
-        <div className="p-4 bg-slate-950 border-t border-slate-800 flex flex-col gap-3 z-20">
-          
-          {/* STATE A: LIVE CAMERA CONTROLS */}
-          {!capturedPhotoUrl && !recordedVideoUrl && !cameraError && (
-            <div className="flex items-center justify-around">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="w-12 h-12 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-700 flex flex-col items-center justify-center text-slate-400 hover:text-white tap-bounce text-[9px] font-bold"
-                title="Select media from device"
-              >
-                <Upload className="w-4 h-4 mb-0.5 text-rose-400" />
-                <span>Import</span>
-              </button>
-
-              {/* PHOTO MODE: COMPACT SHUTTER BUTTON */}
-              {mode === 'photo' && (
-                <button
-                  type="button"
-                  onClick={handleCapturePhoto}
-                  className="w-14 h-14 rounded-full bg-white p-1 shadow-lg hover:scale-105 active:scale-95 transition-transform flex items-center justify-center border-4 border-rose-500"
-                  title="Snap Photo"
-                >
-                  <div className="w-full h-full rounded-full bg-rose-600 flex items-center justify-center text-white">
-                    <Camera className="w-5 h-5" />
-                  </div>
-                </button>
-              )}
-
-              {/* VIDEO MODE: COMPACT RECORD / STOP / PAUSE / CANCEL CONTROLS */}
-              {mode === 'video' && (
-                <div className="flex items-center gap-2.5">
-                  {isRecording && (
-                    <button
-                      type="button"
-                      onClick={handleCancelRecording}
-                      className="w-10 h-10 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 flex items-center justify-center tap-bounce"
-                      title="Cancel Recording"
-                      aria-label="Cancel Recording"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  )}
-
-                  {isRecording && envInfo.supportsPauseResume && (
-                    <button
-                      type="button"
-                      onClick={handleTogglePause}
-                      className="w-10 h-10 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white flex items-center justify-center tap-bounce"
-                      title={isPaused ? 'Resume Recording' : 'Pause Recording'}
-                      aria-label={isPaused ? 'Resume Recording' : 'Pause Recording'}
-                    >
-                      {isPaused ? <Play className="w-4 h-4 fill-white" /> : <Pause className="w-4 h-4" />}
-                    </button>
-                  )}
 
                   <button
                     type="button"
-                    onClick={isRecording ? handleStopRecording : handleStartRecording}
-                    className={`w-14 h-14 rounded-full p-1 shadow-lg hover:scale-105 active:scale-95 transition-transform flex items-center justify-center border-4 ${
-                      isRecording ? 'border-red-400 bg-white' : 'border-rose-500 bg-white'
+                    onClick={() => setShowGrid((g) => !g)}
+                    className={`p-1.5 rounded-xl border text-xs tap-bounce ${
+                      showGrid
+                        ? 'bg-rose-500/20 border-rose-500 text-rose-300'
+                        : 'bg-slate-900 border-slate-700 text-slate-300'
                     }`}
-                    title={isRecording ? 'Stop Recording' : 'Start Recording'}
-                    aria-label={isRecording ? 'Stop Recording' : 'Start Recording'}
+                    title="3x3 Grid"
+                    aria-label="Toggle Grid"
                   >
-                    <div className={`w-full h-full transition-all flex items-center justify-center text-white ${
-                      isRecording ? 'rounded-xl bg-red-600' : 'rounded-full bg-rose-600'
-                    }`}>
-                      {isRecording ? <Square className="w-5 h-5 fill-white" /> : <div className="w-4 h-4 rounded-full bg-white" />}
-                    </div>
+                    <Grid className="w-4 h-4" />
                   </button>
-                </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundService.playClick();
+                      setShowStudioDrawer((s) => !s);
+                    }}
+                    className={`p-1.5 rounded-xl border text-xs tap-bounce ${
+                      showStudioDrawer
+                        ? 'bg-[#ec0078]/25 border-[#ec0078] text-pink-300'
+                        : 'bg-slate-900 border-slate-700 text-slate-300'
+                    }`}
+                    title="Toggle Beauty Studio Tools"
+                    aria-label="Toggle Beauty Studio Tools"
+                  >
+                    <Wand2 className="w-4 h-4" />
+                  </button>
+                </>
               )}
-
-              {/* Flip camera */}
-              <button
-                type="button"
-                onClick={handleToggleCamera}
-                className="w-12 h-12 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-700 flex flex-col items-center justify-center text-slate-400 hover:text-white tap-bounce text-[9px] font-bold"
-                title="Switch Front/Back Camera"
-              >
-                <RefreshCw className="w-4 h-4 mb-0.5 text-sky-400" />
-                <span>Flip</span>
-              </button>
-            </div>
-          )}
-
-          {/* STATE B: PHOTO REVIEW ACTION BAR */}
-          {capturedPhotoUrl && (
-            <div className="space-y-2">
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundService.playClick();
-                    setCapturedPhotoUrl(null);
-                  }}
-                  className="py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 font-bold text-xs tap-bounce flex items-center justify-center gap-1.5"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Retake</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleDownloadPhoto}
-                  className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-black text-xs tap-bounce flex items-center justify-center gap-1.5"
-                >
-                  <Download className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Save Photo</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleSetProfileAvatar}
-                  className="py-2.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs tap-bounce shadow flex items-center justify-center gap-1.5"
-                >
-                  <User className="w-3.5 h-3.5" />
-                  <span>Set as Avatar</span>
-                </button>
-              </div>
 
               <button
                 type="button"
                 onClick={onClose}
-                className="w-full py-2 bg-slate-900 text-slate-400 hover:text-white rounded-xl text-xs font-bold tap-bounce"
+                aria-label="Close Camera"
+                className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center tap-bounce"
               >
-                Done / Close Studio
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Feedback Notice */}
+          {feedbackNotice && (
+            <div className="bg-emerald-600/95 text-white font-bold text-xs px-3 py-1.5 flex items-center justify-between border-b border-emerald-500 z-20 shrink-0">
+              <span className="flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{feedbackNotice}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setFeedbackNotice(null)}
+                className="text-white/80 hover:text-white font-bold ml-2"
+              >
+                ✕
               </button>
             </div>
           )}
 
-          {/* STATE C: VIDEO REVIEW ACTION BAR */}
-          {recordedVideoUrl && (
-            <div className="space-y-3">
-              <div className="space-y-2 bg-slate-900 p-3 rounded-2xl border border-slate-800 text-xs">
-                <span className="font-bold text-slate-300 block">Post Video to Vlog Feed:</span>
-                <input
-                  type="text"
-                  value={videoTitle}
-                  onChange={(e) => setVideoTitle(e.target.value)}
-                  placeholder="Vlog Title: e.g. Daily Science Discovery"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-bold outline-hidden focus:border-rose-500"
-                />
-                <select
-                  value={videoCategory}
-                  onChange={(e) => setVideoCategory(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-bold outline-hidden"
-                >
-                  <option value="learning">Learning & Skills</option>
-                  <option value="nature">Nature & Science</option>
-                  <option value="cooking">Cooking & Recipes</option>
-                  <option value="funny and wholesome">Arts & Wholesome</option>
-                  <option value="home and family">Home & Family</option>
-                  <option value="health">Health & Wellness</option>
-                  <option value="gardening">Gardening & Plants</option>
-                  <option value="travel">Travel & Outdoors</option>
-                  <option value="other">General Education</option>
-                </select>
-              </div>
+          {/* Native device camera capture input (STRICTLY camera capture, never gallery) */}
+          <input
+            type="file"
+            ref={nativeCaptureInputRef}
+            accept={mode === 'photo' ? 'image/*' : 'video/*'}
+            capture={facingMode === 'user' ? 'user' : 'environment'}
+            onChange={handleNativeCameraFileResult}
+            className="hidden"
+          />
 
-              {isPublishing && (
-                <div className="space-y-1.5 bg-slate-900/90 border border-rose-500/40 rounded-xl p-2.5">
-                  <div className="flex items-center justify-between text-xs font-bold text-rose-300">
-                    <span>Uploading video to cloud...</span>
-                    <span>{uploadProgress}%</span>
-                  </div>
-                  <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-gradient-to-r from-rose-500 to-pink-400 transition-all duration-200"
-                      style={{ width: `${Math.max(4, uploadProgress)}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {publishError && (
-                <div className="bg-red-950/80 border border-red-500/50 rounded-xl p-2.5 text-xs text-red-200 flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-                  <span>{publishError}</span>
-                </div>
-              )}
-
-              <div className="grid grid-cols-3 gap-2">
+          {/* Mode Switcher Pill (Photo vs Video) */}
+          {!capturedPhotoUrl && !recordedVideoUrl && (
+            <div className="py-1.5 px-3 bg-slate-950/90 border-b border-slate-800/70 flex items-center justify-between gap-2 z-10 shrink-0">
+              <div className="bg-slate-900 p-0.5 rounded-xl flex gap-1 border border-slate-800">
                 <button
                   type="button"
-                  disabled={isPublishing}
                   onClick={() => {
                     soundService.playClick();
-                    revokeRecordedUrl();
-                    setRecordedVideoUrl(null);
-                    setRecordedBlob(null);
-                    setPublishError(null);
-                    recordingSecondsRef.current = 0;
-                    setRecordingSeconds(0);
+                    selection();
+                    setMode('photo');
+                    isMonitoringVoiceRef.current = false;
+                    setIsMonitoringVoice(false);
+                    if (isRecording) handleStopRecording();
                   }}
-                  className="py-2.5 px-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 font-bold text-xs tap-bounce flex items-center justify-center gap-1 disabled:opacity-50"
+                  className={`px-3 py-1 rounded-lg text-[11px] font-black flex items-center gap-1 transition-all ${
+                    mode === 'photo'
+                      ? 'bg-[#ec0078] text-white shadow-xs'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Retake</span>
+                  <Camera className="w-3 h-3" />
+                  <span>Photo</span>
                 </button>
 
                 <button
                   type="button"
-                  disabled={isPublishing}
-                  onClick={handleDownloadVideo}
-                  className="py-2.5 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-black text-xs tap-bounce flex items-center justify-center gap-1 disabled:opacity-50"
+                  onClick={() => {
+                    soundService.playClick();
+                    selection();
+                    setMode('video');
+                    const currentStream = streamRef.current;
+                    const hasLiveVideo = Boolean(
+                      currentStream?.getVideoTracks().some((t) => t.readyState === 'live')
+                    );
+                    if (!currentStream || !hasLiveVideo) {
+                      startCamera(facingMode, true, undefined, true);
+                    } else if (currentStream.getAudioTracks().length === 0) {
+                      attachAudioToExistingStream();
+                    }
+                  }}
+                  className={`px-3 py-1 rounded-lg text-[11px] font-black flex items-center gap-1 transition-all ${
+                    mode === 'video'
+                      ? 'bg-[#ec0078] text-white shadow-xs'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
                 >
-                  <Download className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Save</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isPublishing}
-                  onClick={handlePublishVideoToFeed}
-                  className="py-2.5 px-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs tap-bounce shadow flex items-center justify-center gap-1 disabled:opacity-60"
-                >
-                  <Share2 className="w-3.5 h-3.5" />
-                  <span>{isPublishing ? `${uploadProgress}%` : 'Publish'}</span>
+                  <Video className="w-3 h-3" />
+                  <span>Video</span>
                 </button>
               </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleCycleResolution}
+                  className="px-2 py-1 rounded-full bg-slate-900 border border-slate-700 text-[10px] font-black text-emerald-300 tabular-nums tap-bounce"
+                  title="Switch Camera Resolution (480p / 720p / 1080p)"
+                >
+                  {resolutionPreset.toUpperCase()}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCycleZoom}
+                  className="px-2.5 py-1 rounded-full bg-slate-900 border border-slate-700 text-[11px] font-black text-pink-300 tabular-nums tap-bounce"
+                  title="Cycle Camera Zoom"
+                >
+                  {beautyState.zoomLevel}x Zoom
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  soundService.playClick();
+                  setShowGuidelinesViewer(true);
+                }}
+                className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[10px] font-bold text-slate-300"
+              >
+                🛡️ Safe
+              </button>
             </div>
           )}
 
+          {/* Main Camera / Canvas / Review Viewport */}
+          <div className="flex-1 min-h-0 relative bg-black flex items-center justify-center overflow-hidden">
+            {/* CAMERA ERROR / PERMISSION FALLBACK */}
+            {cameraError && !capturedPhotoUrl && !recordedVideoUrl && (
+              <div className="p-6 text-center space-y-4 max-w-sm z-20">
+                <div className="w-14 h-14 rounded-3xl bg-rose-500/20 text-rose-400 border border-rose-500/30 flex items-center justify-center text-3xl mx-auto">
+                  {cameraErrorKind === 'permission' || cameraErrorKind === 'policy' ? '🔒' : '📷'}
+                </div>
+                <div className="space-y-1.5">
+                  <h4 className="font-black text-sm text-white">
+                    {cameraErrorTitle || 'Camera Access Needed'}
+                  </h4>
+                  <p className="text-xs text-slate-300 leading-relaxed">{cameraError}</p>
+                  {cameraSettingsGuidance && (
+                    <p className="text-[11px] text-amber-300/95 bg-amber-950/50 border border-amber-500/30 rounded-xl p-2 leading-snug">
+                      {cameraSettingsGuidance}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-2 pt-1">
+                  {permissionState !== 'unsupported_browser' && (
+                    <button
+                      type="button"
+                      onClick={() => startCamera(facingMode, mode === 'video', undefined, true)}
+                      className="w-full py-2.5 bg-[#ec0078] hover:bg-pink-600 text-white font-black text-xs rounded-xl tap-bounce shadow"
+                    >
+                      Allow &amp; Retry Camera Access
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={triggerNativeDeviceCamera}
+                    className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs rounded-xl tap-bounce shadow flex items-center justify-center gap-2"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Open Device Camera (Native)</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* INITIALIZING SPINNER */}
+            {isInitializing && !cameraError && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 z-30 space-y-3 p-6 text-center">
+                <RefreshCw className="w-8 h-8 text-[#ec0078] animate-spin" />
+                <div className="space-y-1">
+                  <span className="text-xs font-bold text-slate-200 block">
+                    Activating Beauty Camera...
+                  </span>
+                  <span className="text-[11px] text-slate-400 block">
+                    Tap &ldquo;Allow&rdquo; if prompted for camera access
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    cameraRequestIdRef.current += 1;
+                    setIsInitializing(false);
+                    setCameraErrorKind('permission');
+                    setCameraError(
+                      'Switched to your device camera. Tap Retry Camera Access anytime for live AI beauty effects.'
+                    );
+                    nativeCaptureInputRef.current?.click();
+                  }}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold tap-bounce shadow flex items-center gap-1.5"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Use Device Camera Instead</span>
+                </button>
+              </div>
+            )}
+
+            {/* LIVE CAMERA + REAL-TIME AI BEAUTY CANVAS */}
+            {!capturedPhotoUrl && !recordedVideoUrl && !cameraError && (
+              <div
+                onClick={handleTapToFocus}
+                className="w-full h-full relative flex items-center justify-center cursor-crosshair select-none"
+              >
+                {/* Keep underlying hardware <video> at full opacity behind canvas so mobile/iOS/Android decoders never throttle */}
+                <video
+                  ref={videoPreviewRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  onLoadedMetadata={(e) => {
+                    const v = e.currentTarget;
+                    v.muted = true;
+                    v.defaultMuted = true;
+                    v.play().catch(() => {});
+                    if (v.videoWidth > 0) {
+                      setIsVideoReady(true);
+                      setShowStalledHelper(false);
+                    }
+                  }}
+                  onPlaying={() => {
+                    setIsVideoReady(true);
+                    setShowStalledHelper(false);
+                    setPermissionState((prev) =>
+                      prev === 'microphone_unavailable' ? prev : 'camera_ready'
+                    );
+                  }}
+                  className={`absolute inset-0 z-0 w-full h-full object-cover opacity-100 pointer-events-none ${
+                    facingMode === 'user' ? '-scale-x-100' : ''
+                  }`}
+                />
+
+                {/* Visible Real-Time AI Beauty + AR Makeup + Hijab + Filter Compositor Canvas */}
+                <canvas
+                  ref={beautyCanvasRef}
+                  className="relative z-10 w-full h-full object-cover"
+                />
+
+                {/* Front Selfie Softlight Screen Fill Flash */}
+                {frontFillFlash && (
+                  <div className="absolute inset-0 z-15 pointer-events-none border-[14px] border-white/60 shadow-[inset_0_0_90px_rgba(255,255,255,0.45)]" />
+                )}
+
+                {/* Tap-to-Focus Animated Pink Reticle */}
+                {focusReticle && (
+                  <div
+                    className="absolute z-25 w-14 h-14 -ml-7 -mt-7 rounded-2xl border-2 border-[#ec0078] shadow-[0_0_16px_rgba(236,0,120,0.65)] pointer-events-none animate-ping"
+                    style={{ left: `${focusReticle.x}%`, top: `${focusReticle.y}%` }}
+                  />
+                )}
+
+                {/* Quick Floating Exposure Adjustment Pill */}
+                {showExposureSlider && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute top-3 right-3 z-30 bg-slate-950/90 border border-pink-500/40 rounded-2xl px-3 py-2 flex items-center gap-2 shadow-xl backdrop-blur-md"
+                  >
+                    <Sun className="w-3.5 h-3.5 text-amber-300" />
+                    <input
+                      type="range"
+                      min={-30}
+                      max={30}
+                      value={beautyState.exposureBias}
+                      onChange={(e) => handleExposureChange(Number(e.target.value))}
+                      aria-label="Exposure Brightness"
+                      className="w-24 accent-[#ec0078]"
+                    />
+                    <span className="text-[10px] font-mono tabular-nums text-pink-200 w-7 text-right">
+                      {beautyState.exposureBias > 0
+                        ? `+${beautyState.exposureBias}`
+                        : beautyState.exposureBias}
+                    </span>
+                  </div>
+                )}
+
+                {/* Non-blocking stalled helper */}
+                {showStalledHelper && !isInitializing && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 bg-slate-900/95 border border-slate-700 rounded-2xl px-3 py-2 flex items-center gap-2 shadow-xl"
+                  >
+                    <span className="text-[11px] text-slate-300 font-semibold whitespace-nowrap">
+                      Preview blank?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => startCamera(facingMode, mode === 'video', undefined, true)}
+                      className="px-2.5 py-1 rounded-lg bg-[#ec0078] text-white text-[11px] font-black"
+                    >
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => nativeCaptureInputRef.current?.click()}
+                      className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-black"
+                    >
+                      Device Cam
+                    </button>
+                  </div>
+                )}
+
+                {/* 3x3 Grid Guide */}
+                {showGrid && (
+                  <div className="absolute inset-0 grid grid-cols-3 grid-rows-3 pointer-events-none">
+                    <div className="border-r border-b border-white/25" />
+                    <div className="border-r border-b border-white/25" />
+                    <div className="border-b border-white/25" />
+                    <div className="border-r border-b border-white/25" />
+                    <div className="border-r border-b border-white/25" />
+                    <div className="border-b border-white/25" />
+                    <div className="border-r border-white/25" />
+                    <div className="border-r border-white/25" />
+                    <div />
+                  </div>
+                )}
+
+                {/* Live Video Recording HUD */}
+                {mode === 'video' && isRecording && (
+                  <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 z-30 pointer-events-none">
+                    <div className="bg-red-600/90 text-white font-black text-xs px-3 py-1 rounded-full flex items-center gap-2 shadow-lg animate-pulse">
+                      <span className="w-2 h-2 rounded-full bg-white" />
+                      <span>
+                        REC {formatTimer(recordingSeconds)} / 01:00{isPaused ? ' (PAUSED)' : ''}
+                      </span>
+                    </div>
+
+                    <div className="bg-slate-900/80 px-2.5 py-1 rounded-full border border-slate-700 flex items-center gap-1.5">
+                      <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                      <div className="w-10 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-400 rounded-full transition-all duration-75"
+                          style={{ width: `${audioMeterLevel}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* CAPTURED PHOTO REVIEW */}
+            {capturedPhotoUrl && (
+              <div className="w-full h-full relative flex flex-col items-center justify-center bg-black">
+                <img
+                  src={capturedPhotoUrl}
+                  alt="Captured Snapshot"
+                  className="w-full h-full object-contain"
+                />
+                <div className="absolute top-3 left-3 bg-slate-950/85 border border-emerald-500/40 text-emerald-400 text-xs font-black px-3 py-1 rounded-full flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Beauty Photo Ready</span>
+                </div>
+              </div>
+            )}
+
+            {/* RECORDED VIDEO REVIEW */}
+            {recordedVideoUrl && (
+              <div className="w-full h-full relative flex flex-col items-center justify-center bg-black">
+                {playbackError ? (
+                  <div className="p-6 text-center space-y-3 max-w-xs">
+                    <AlertCircle className="w-10 h-10 text-amber-400 mx-auto" />
+                    <p className="text-xs text-slate-200 font-bold">{playbackError}</p>
+                  </div>
+                ) : (
+                  <video
+                    key={recordedVideoUrl}
+                    ref={playbackVideoRef}
+                    src={recordedVideoUrl}
+                    controls
+                    autoPlay
+                    playsInline
+                    onError={() =>
+                      setPlaybackError('Could not play preview. You can still retake or post.')
+                    }
+                    className="w-full h-full object-contain"
+                  />
+                )}
+                <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
+                  <div className="bg-slate-950/85 border border-emerald-500/40 text-emerald-400 text-[11px] font-black px-2.5 py-1 rounded-full flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>
+                      {recordingSeconds > 0 ? `Recorded (${recordingSeconds}s)` : 'Video Ready'}
+                    </span>
+                  </div>
+                  {micDeniedWarning && recordingSeconds > 0 && (
+                    <span className="bg-amber-950/90 border border-amber-500/50 text-amber-300 text-[10px] font-bold px-2.5 py-1 rounded-full">
+                      No Audio (Mic Denied)
+                    </span>
+                  )}
+                </div>
+                {selectedMediaMeta && (
+                  <div className="hidden">{selectedMediaMeta.name}</div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* PRO AI BEAUTY, MAKEUP, HIJAB & FILTERS STUDIO DOCK */}
+          {!capturedPhotoUrl && !recordedVideoUrl && !cameraError && showStudioDrawer && (
+            <div className="bg-slate-950/95 border-t border-slate-800/80 px-2.5 pt-2 pb-2 space-y-2 z-20 shrink-0">
+              {/* Studio Tabs */}
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                {(
+                  [
+                    { id: 'beauty', label: 'Beauty', Icon: Sparkles },
+                    { id: 'makeup', label: 'Makeup', Icon: Palette },
+                    { id: 'hijab', label: 'Hijab', Icon: Crown },
+                    { id: 'filters', label: 'Filters', Icon: Sliders },
+                    ...(mode === 'video' ? [{ id: 'voice', label: 'Voice', Icon: Mic }] : []),
+                    { id: 'stickers', label: 'Badges', Icon: Smile },
+                  ] as const
+                ).map(({ id, label, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      soundService.playClick();
+                      setActiveStudioTab(id as StudioDrawerTab);
+                    }}
+                    className={`px-2.5 py-1 rounded-xl text-[10.5px] font-extrabold flex items-center gap-1 shrink-0 transition-colors ${
+                      activeStudioTab === id
+                        ? 'bg-[#ec0078] text-white'
+                        : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+                    }`}
+                  >
+                    <Icon className="w-3 h-3" />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+
+              {/* Tab 1: 8 Natural AI Beauty Presets + Intensity Slider */}
+              {activeStudioTab === 'beauty' && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2 px-1">
+                    <span className="text-[10px] font-bold text-pink-300 shrink-0">
+                      Intensity {beautyState.beautyIntensity}%
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={beautyState.beautyIntensity}
+                      onChange={(e) =>
+                        setBeautyState((p) => ({ ...p, beautyIntensity: Number(e.target.value) }))
+                      }
+                      aria-label="Beauty Intensity"
+                      className="flex-1 h-1.5 accent-[#ec0078]"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                    {BEAUTY_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          soundService.playClick();
+                          setBeautyState((p) => ({
+                            ...p,
+                            beautyPreset: preset.id as BeautyPresetId,
+                          }));
+                        }}
+                        className={`px-2.5 py-1 rounded-xl text-[10.5px] font-bold whitespace-nowrap shrink-0 border ${
+                          beautyState.beautyPreset === preset.id
+                            ? 'bg-pink-600 border-pink-400 text-white'
+                            : 'bg-slate-900 border-slate-800 text-slate-300'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Tab 2: 8 Makeup Presets + Individual Controls */}
+              {activeStudioTab === 'makeup' && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                    {(Object.keys(MAKEUP_PRESETS) as MakeupPresetId[]).map((key) => {
+                      const preset = MAKEUP_PRESETS[key];
+                      const active = beautyState.makeup.preset === key;
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => {
+                            soundService.playClick();
+                            setBeautyState((p) => ({ ...p, makeup: { ...preset } }));
+                          }}
+                          className={`px-2.5 py-1 rounded-xl text-[10.5px] font-bold whitespace-nowrap shrink-0 border ${
+                            active
+                              ? 'bg-[#ec0078] border-pink-400 text-white'
+                              : 'bg-slate-900 border-slate-800 text-slate-300'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomMakeupSliders((s) => !s)}
+                      className={`px-2.5 py-1 rounded-xl text-[10.5px] font-black shrink-0 border ${
+                        showCustomMakeupSliders
+                          ? 'bg-amber-500 border-amber-300 text-slate-950'
+                          : 'bg-slate-800 border-slate-700 text-pink-300'
+                      }`}
+                    >
+                      {showCustomMakeupSliders ? 'Hide Sliders' : 'Customize'}
+                    </button>
+                  </div>
+
+                  {showCustomMakeupSliders && (
+                    <div className="bg-slate-900/95 rounded-2xl p-2.5 border border-slate-800 space-y-2 text-[10px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-pink-300 font-bold">Lip Shade</span>
+                        <div className="flex items-center gap-1.5">
+                          {LIPSTICK_SHADES.map((hex) => (
+                            <button
+                              key={hex}
+                              type="button"
+                              onClick={() =>
+                                setBeautyState((p) => ({
+                                  ...p,
+                                  makeup: { ...p.makeup, lipstickColor: hex },
+                                }))
+                              }
+                              className={`w-4 h-4 rounded-full border ${
+                                beautyState.makeup.lipstickColor === hex
+                                  ? 'border-white scale-125'
+                                  : 'border-slate-600'
+                              }`}
+                              style={{ backgroundColor: hex }}
+                              aria-label={`Lip shade ${hex}`}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+                        <label className="text-slate-300">
+                          Lipstick {Math.round(beautyState.makeup.lipstickOpacity * 100)}%
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={Math.round(beautyState.makeup.lipstickOpacity * 100)}
+                            onChange={(e) =>
+                              setBeautyState((p) => ({
+                                ...p,
+                                makeup: { ...p.makeup, lipstickOpacity: Number(e.target.value) / 100 },
+                              }))
+                            }
+                            className="w-full accent-[#ec0078]"
+                          />
+                        </label>
+                        <label className="text-slate-300">
+                          Eyeliner {Math.round(beautyState.makeup.eyelinerOpacity * 100)}%
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={Math.round(beautyState.makeup.eyelinerOpacity * 100)}
+                            onChange={(e) =>
+                              setBeautyState((p) => ({
+                                ...p,
+                                makeup: { ...p.makeup, eyelinerOpacity: Number(e.target.value) / 100 },
+                              }))
+                            }
+                            className="w-full accent-[#ec0078]"
+                          />
+                        </label>
+                        <label className="text-slate-300">
+                          Eyelashes {Math.round(beautyState.makeup.eyelashesOpacity * 100)}%
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={Math.round(beautyState.makeup.eyelashesOpacity * 100)}
+                            onChange={(e) =>
+                              setBeautyState((p) => ({
+                                ...p,
+                                makeup: { ...p.makeup, eyelashesOpacity: Number(e.target.value) / 100 },
+                              }))
+                            }
+                            className="w-full accent-[#ec0078]"
+                          />
+                        </label>
+                        <label className="text-slate-300">
+                          Blush {Math.round(beautyState.makeup.blushOpacity * 100)}%
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={Math.round(beautyState.makeup.blushOpacity * 100)}
+                            onChange={(e) =>
+                              setBeautyState((p) => ({
+                                ...p,
+                                makeup: { ...p.makeup, blushOpacity: Number(e.target.value) / 100 },
+                              }))
+                            }
+                            className="w-full accent-[#ec0078]"
+                          />
+                        </label>
+                        <label className="text-slate-300">
+                          Foundation {Math.round(beautyState.makeup.foundationOpacity * 100)}%
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={Math.round(beautyState.makeup.foundationOpacity * 100)}
+                            onChange={(e) =>
+                              setBeautyState((p) => ({
+                                ...p,
+                                makeup: { ...p.makeup, foundationOpacity: Number(e.target.value) / 100 },
+                              }))
+                            }
+                            className="w-full accent-[#ec0078]"
+                          />
+                        </label>
+                        <label className="text-slate-300">
+                          Eyeshadow {Math.round(beautyState.makeup.eyeshadowOpacity * 100)}%
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={Math.round(beautyState.makeup.eyeshadowOpacity * 100)}
+                            onChange={(e) =>
+                              setBeautyState((p) => ({
+                                ...p,
+                                makeup: { ...p.makeup, eyeshadowOpacity: Number(e.target.value) / 100 },
+                              }))
+                            }
+                            className="w-full accent-[#ec0078]"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Tab 3: Hijab Beauty Studio (7 Styles + Off) */}
+              {activeStudioTab === 'hijab' && (
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                  {HIJAB_STYLES.map((style) => (
+                    <button
+                      key={style.id}
+                      type="button"
+                      onClick={() => {
+                        soundService.playClick();
+                        setBeautyState((p) => ({ ...p, hijab: style.id as HijabStyleId }));
+                      }}
+                      className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-bold whitespace-nowrap shrink-0 flex items-center gap-1.5 border ${
+                        beautyState.hijab === style.id
+                          ? 'bg-[#ec0078] border-pink-300 text-white'
+                          : 'bg-slate-900 border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      <span
+                        className="w-3 h-3 rounded-full border border-white/50 shrink-0"
+                        style={{ backgroundColor: style.swatch }}
+                      />
+                      <span>{style.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Tab 4: 10 Creative Color Filters + Original */}
+              {activeStudioTab === 'filters' && (
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                  {CREATIVE_FILTERS.map((flt) => (
+                    <button
+                      key={flt.id}
+                      type="button"
+                      onClick={() => {
+                        soundService.playClick();
+                        setBeautyState((p) => ({
+                          ...p,
+                          creativeFilter: flt.id as CreativeFilterId,
+                        }));
+                      }}
+                      className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-bold whitespace-nowrap shrink-0 flex items-center gap-1.5 border ${
+                        beautyState.creativeFilter === flt.id
+                          ? 'bg-[#ec0078] border-pink-300 text-white'
+                          : 'bg-slate-900 border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: flt.swatch }}
+                      />
+                      <span>{flt.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Tab 5: Voice Effects */}
+              {activeStudioTab === 'voice' && mode === 'video' && (
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                  <button
+                    type="button"
+                    onClick={handleToggleVoiceMonitor}
+                    className={`px-2 py-1 rounded-xl text-[10px] font-black shrink-0 flex items-center gap-1 border ${
+                      isMonitoringVoice
+                        ? 'bg-emerald-600 border-emerald-400 text-white'
+                        : 'bg-slate-900 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    <Headphones className="w-3 h-3" />
+                    <span>{isMonitoringVoice ? 'Live' : 'Monitor'}</span>
+                  </button>
+                  {VOICE_FILTER_PRESETS.map((preset) => (
+                    <button
+                      type="button"
+                      key={preset.id}
+                      onClick={() => handleSelectVoiceFilter(preset.id)}
+                      className={`px-2.5 py-1 rounded-xl text-[10.5px] font-bold shrink-0 flex items-center gap-1 border ${
+                        activeVoiceFilter === preset.id
+                          ? 'bg-indigo-600 border-indigo-400 text-white'
+                          : 'bg-slate-900 border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      <span>{preset.emoji}</span>
+                      <span>{preset.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Tab 6: JoyEarn Stickers */}
+              {activeStudioTab === 'stickers' && (
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBeautyState((p) => ({ ...p, stickerEmoji: null, stickerLabel: null }))
+                    }
+                    className={`px-2.5 py-1 rounded-xl text-[10.5px] font-bold shrink-0 border ${
+                      !beautyState.stickerEmoji
+                        ? 'bg-[#ec0078] border-pink-400 text-white'
+                        : 'bg-slate-900 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    None
+                  </button>
+                  {STICKERS.map((stk) => (
+                    <button
+                      type="button"
+                      key={stk.id}
+                      onClick={() => {
+                        soundService.playClick();
+                        setBeautyState((p) => ({
+                          ...p,
+                          stickerEmoji: stk.emoji,
+                          stickerLabel: stk.label,
+                        }));
+                      }}
+                      className={`px-2.5 py-1 rounded-xl text-[10.5px] font-bold shrink-0 flex items-center gap-1 border ${
+                        beautyState.stickerLabel === stk.label
+                          ? 'bg-amber-500 border-amber-300 text-slate-950'
+                          : 'bg-slate-900 border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      <span>{stk.emoji}</span>
+                      <span>{stk.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* BOTTOM CAPTURE / RECORD / REVIEW BAR */}
+          <div className="p-3.5 bg-slate-950 border-t border-slate-800 flex flex-col gap-2.5 z-20 shrink-0">
+            {/* STATE A: LIVE SHUTTER / RECORD BAR */}
+            {!capturedPhotoUrl && !recordedVideoUrl && !cameraError && (
+              <div className="flex items-center justify-around">
+                <button
+                  type="button"
+                  onClick={triggerNativeDeviceCamera}
+                  className="w-12 h-12 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-700 flex flex-col items-center justify-center text-slate-300 hover:text-white tap-bounce text-[9px] font-bold"
+                  title="Open System Camera App"
+                >
+                  <Camera className="w-4 h-4 mb-0.5 text-pink-400" />
+                  <span>Native</span>
+                </button>
+
+                {mode === 'photo' && (
+                  <button
+                    type="button"
+                    onClick={handleCapturePhoto}
+                    className="w-15 h-15 rounded-full bg-white p-1 shadow-lg hover:scale-105 active:scale-95 transition-transform flex items-center justify-center border-4 border-[#ec0078]"
+                    title="Snap Photo"
+                    aria-label="Capture Photo"
+                  >
+                    <div className="w-full h-full rounded-full bg-[#ec0078] flex items-center justify-center text-white">
+                      <Camera className="w-5 h-5" />
+                    </div>
+                  </button>
+                )}
+
+                {mode === 'video' && (
+                  <div className="flex items-center gap-2.5">
+                    {isRecording && (
+                      <button
+                        type="button"
+                        onClick={handleCancelRecording}
+                        className="w-10 h-10 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 flex items-center justify-center tap-bounce"
+                        title="Cancel Recording"
+                        aria-label="Cancel Recording"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+
+                    {isRecording && envInfo.supportsPauseResume && (
+                      <button
+                        type="button"
+                        onClick={handleTogglePause}
+                        className="w-10 h-10 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white flex items-center justify-center tap-bounce"
+                        title={isPaused ? 'Resume Recording' : 'Pause Recording'}
+                        aria-label={isPaused ? 'Resume Recording' : 'Pause Recording'}
+                      >
+                        {isPaused ? (
+                          <Play className="w-4 h-4 fill-white" />
+                        ) : (
+                          <Pause className="w-4 h-4" />
+                        )}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={isRecording ? handleStopRecording : handleStartRecording}
+                      className={`w-15 h-15 rounded-full p-1 shadow-lg hover:scale-105 active:scale-95 transition-transform flex items-center justify-center border-4 ${
+                        isRecording ? 'border-red-400 bg-white' : 'border-[#ec0078] bg-white'
+                      }`}
+                      title={isRecording ? 'Stop Recording' : 'Start Recording'}
+                      aria-label={isRecording ? 'Stop Recording' : 'Start Recording'}
+                    >
+                      <div
+                        className={`w-full h-full transition-all flex items-center justify-center text-white ${
+                          isRecording ? 'rounded-xl bg-red-600' : 'rounded-full bg-[#ec0078]'
+                        }`}
+                      >
+                        {isRecording ? (
+                          <Square className="w-5 h-5 fill-white" />
+                        ) : (
+                          <div className="w-4 h-4 rounded-full bg-white" />
+                        )}
+                      </div>
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleToggleCamera}
+                  className="w-12 h-12 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-700 flex flex-col items-center justify-center text-slate-300 hover:text-white tap-bounce text-[9px] font-bold"
+                  title="Flip Front/Back Camera"
+                >
+                  <RefreshCw className="w-4 h-4 mb-0.5 text-sky-400" />
+                  <span>Flip</span>
+                </button>
+              </div>
+            )}
+
+            {/* STATE B: PHOTO REVIEW ACTION BAR */}
+            {capturedPhotoUrl && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundService.playClick();
+                      setCapturedPhotoUrl(null);
+                    }}
+                    className="py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 font-bold text-xs tap-bounce flex items-center justify-center gap-1.5"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Retake</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleDownloadPhoto}
+                    className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-black text-xs tap-bounce flex items-center justify-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Save Photo</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleSetProfileAvatar}
+                    className="py-2.5 px-3 rounded-xl bg-[#ec0078] hover:bg-pink-600 text-white font-black text-xs tap-bounce shadow flex items-center justify-center gap-1.5"
+                  >
+                    <User className="w-3.5 h-3.5" />
+                    <span>Avatar</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="w-full py-2 bg-slate-900 text-slate-400 hover:text-white rounded-xl text-xs font-bold"
+                >
+                  Done / Close Studio
+                </button>
+              </div>
+            )}
+
+            {/* STATE C: RECORDED VIDEO REVIEW -> EDIT OR CLEAN POST */}
+            {recordedVideoUrl && (
+              <div className="space-y-2.5">
+                <div className="space-y-2 bg-slate-900 p-3 rounded-2xl border border-slate-800 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-pink-300">Upload Vlog</span>
+                    <button
+                      type="button"
+                      disabled={isPublishing}
+                      onClick={() => setIsEditorOpen(true)}
+                      className="px-2.5 py-1 rounded-lg bg-[#ec0078]/20 border border-[#ec0078]/50 text-pink-300 font-bold flex items-center gap-1 hover:bg-[#ec0078]/30 disabled:opacity-50"
+                    >
+                      <Scissors className="w-3 h-3" />
+                      <span>Edit Video</span>
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    disabled={isPublishing}
+                    value={videoTitle}
+                    onChange={(e) => setVideoTitle(e.target.value)}
+                    placeholder="Video Title..."
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-bold outline-hidden focus:border-[#ec0078]"
+                  />
+                  <input
+                    type="text"
+                    maxLength={240}
+                    disabled={isPublishing}
+                    value={videoDescription}
+                    onChange={(e) => setVideoDescription(e.target.value)}
+                    placeholder="Short description (optional)..."
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-slate-200 font-medium outline-hidden focus:border-[#ec0078]"
+                  />
+                </div>
+
+                {isPublishing && (
+                  <div className="space-y-1.5 bg-slate-900/90 border border-pink-500/40 rounded-xl p-2.5">
+                    <div className="flex items-center justify-between text-xs font-bold text-pink-300">
+                      <span>Uploading video...</span>
+                      <span className="tabular-nums">{uploadProgress}%</span>
+                    </div>
+                    <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-[#ec0078] to-pink-400 transition-all duration-200"
+                        style={{ width: `${Math.max(4, uploadProgress)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {publishError && (
+                  <div className="bg-red-950/80 border border-red-500/50 rounded-xl p-2.5 text-xs text-red-200 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                    <span>{publishError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    disabled={isPublishing}
+                    onClick={() => {
+                      soundService.playClick();
+                      revokeRecordedUrl();
+                      setRecordedVideoUrl(null);
+                      setRecordedBlob(null);
+                      setRecordedThumbnailUrl('');
+                      setPublishError(null);
+                      recordingSecondsRef.current = 0;
+                      setRecordingSeconds(0);
+                    }}
+                    className="py-2.5 px-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 font-bold text-xs tap-bounce flex items-center justify-center gap-1 disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Retake</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isPublishing}
+                    onClick={handleDownloadVideo}
+                    className="py-2.5 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-black text-xs tap-bounce flex items-center justify-center gap-1 disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Save</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isPublishing}
+                    onClick={handlePublishVideoToFeed}
+                    className="py-2.5 px-2 rounded-xl bg-gradient-to-r from-[#ec0078] to-pink-500 text-white font-black text-xs tap-bounce shadow flex items-center justify-center gap-1 disabled:opacity-60"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>
+                      {isPublishing
+                        ? `${uploadProgress}%`
+                        : publishError
+                        ? 'Retry Upload'
+                        : 'Upload Video'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Community Safety Modals */}
+          <CommunitySafetyModal
+            isOpen={showSafetyGate}
+            onClose={handleCancelSafetyGate}
+            onConfirm={handleConfirmSafetyGate}
+            isSafetyGate={true}
+            seniorMode={seniorMode}
+          />
+          <CommunitySafetyModal
+            isOpen={showGuidelinesViewer}
+            onClose={() => setShowGuidelinesViewer(false)}
+            isSafetyGate={false}
+            seniorMode={seniorMode}
+          />
         </div>
-
-        {/* Community Safety Gate Modal (Requires confirmation before camera stream starts) */}
-        <CommunitySafetyModal
-          isOpen={showSafetyGate}
-          onClose={handleCancelSafetyGate}
-          onConfirm={handleConfirmSafetyGate}
-          isSafetyGate={true}
-          seniorMode={seniorMode}
-        />
-
-        {/* Community Safety Guidelines Viewer */}
-        <CommunitySafetyModal
-          isOpen={showGuidelinesViewer}
-          onClose={() => setShowGuidelinesViewer(false)}
-          isSafetyGate={false}
-          seniorMode={seniorMode}
-        />
-
       </div>
-    </div>
+
+      {/* Real Video Editor Modal */}
+      <VideoEditorModal
+        isOpen={isEditorOpen}
+        sourceBlob={recordedBlob}
+        sourceUrl={recordedVideoUrl}
+        initialTitle={videoTitle}
+        onClose={() => setIsEditorOpen(false)}
+        onExportComplete={async (editedBlob, durLabel) => {
+          setIsEditorOpen(false);
+          revokeRecordedUrl();
+          const nextUrl = URL.createObjectURL(editedBlob);
+          recordedUrlRef.current = nextUrl;
+          setRecordedBlob(editedBlob);
+          setRecordedVideoUrl(nextUrl);
+          setFeedbackNotice(`Edited video ready (${durLabel})!`);
+          try {
+            const thumb = await generateVideoThumbnail(editedBlob);
+            if (thumb && isMountedRef.current) setRecordedThumbnailUrl(thumb);
+          } catch {}
+        }}
+      />
+    </>
   );
 };

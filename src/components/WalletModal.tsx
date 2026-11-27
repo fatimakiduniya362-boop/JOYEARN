@@ -28,6 +28,8 @@ import { soundService } from '../services/soundService';
 import { hapticService } from '../services/haptics';
 import { submitWithdrawalRequestToCloud, loadUserWithdrawals } from '../services/firestoreService';
 import { ADMIN_EMAIL } from './AdminWithdrawalModal';
+import { AdMobRewardedModal, VerifiedRewardedAdCallbackPayload } from './AdMobRewardedModal';
+import { adMobManager } from '../services/adMobService';
 
 import {
   POINTS_PER_DOLLAR,
@@ -35,6 +37,7 @@ import {
   MIN_WITHDRAWAL_POINTS as MIN_WITHDRAW_POINTS,
   DAILY_MAX_POINTS,
   MANDATORY_REWARDS_NOTICE,
+  eligiblePointsToUsd,
 } from '../config/paymentConfig';
 
 export {
@@ -52,7 +55,9 @@ interface WalletModalProps {
   transactions: TransactionRecord[];
   onRedeemPerk: (perkId: string, perkName: string, cost: number) => boolean;
   onEarnPoints: (points: number, reason: string) => void;
+  onVerifiedRewardedAd?: (verified: VerifiedRewardedAdCallbackPayload) => void;
   onDeductPoints?: (points: number, reason: string) => void;
+  onWithdrawalSubmitted?: (cashAmount: number, pointsDeducted: number, trackingId: string) => void;
   onClose: () => void;
   seniorMode: boolean;
   hasAdFree?: boolean;
@@ -67,7 +72,9 @@ export const WalletModal: React.FC<WalletModalProps> = ({
   transactions,
   onRedeemPerk,
   onEarnPoints,
+  onVerifiedRewardedAd,
   onDeductPoints,
+  onWithdrawalSubmitted,
   onClose,
   seniorMode,
   hasAdFree = false,
@@ -86,6 +93,11 @@ export const WalletModal: React.FC<WalletModalProps> = ({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [showConfirmModal, setShowConfirmModal] = useState<boolean>(false);
   const [isSubmittingWithdrawal, setIsSubmittingWithdrawal] = useState(false);
+
+  useEffect(() => {
+    adMobManager.setWorkflowBusy('checkout', showConfirmModal || isSubmittingWithdrawal);
+    return () => adMobManager.setWorkflowBusy('checkout', false);
+  }, [showConfirmModal, isSubmittingWithdrawal]);
   const [withdrawSuccessModal, setWithdrawSuccessModal] = useState<WithdrawalRequest | null>(null);
   const [withdrawalHistory, setWithdrawalHistory] = useState<WithdrawalRequest[]>([]);
 
@@ -99,9 +111,8 @@ export const WalletModal: React.FC<WalletModalProps> = ({
     }
   });
 
-  // Simulated ad & cooldown state
-  const [simulatedAdPlaying, setSimulatedAdPlaying] = useState(false);
-  const [simulatedAdSeconds, setSimulatedAdSeconds] = useState(5);
+  // Rewarded perk modal & cooldown state
+  const [showRewardedModal, setShowRewardedModal] = useState(false);
   const [cooldownRemaining, setCooldownRemaining] = useState<number>(0);
   const [purchaseSuccessMessage, setPurchaseSuccessMessage] = useState<string | null>(null);
   const [actionErrorNotice, setActionErrorNotice] = useState<string | null>(null);
@@ -133,8 +144,8 @@ export const WalletModal: React.FC<WalletModalProps> = ({
     return () => clearInterval(interval);
   }, []);
 
-  // Real Cash Value Calculations
-  const cashValue = (points / POINTS_PER_DOLLAR).toFixed(2);
+  // Real Cash Value Calculations (strictly $1.00 USD per 10,000 eligible points; $0 below 10,000)
+  const cashValue = eligiblePointsToUsd(points).toFixed(2);
   const minCashRequired = (MIN_WITHDRAW_POINTS / POINTS_PER_DOLLAR).toFixed(2);
   const progressToMin = Math.min(100, Math.round((points / MIN_WITHDRAW_POINTS) * 100));
   const canWithdraw = points >= MIN_WITHDRAW_POINTS;
@@ -145,10 +156,12 @@ export const WalletModal: React.FC<WalletModalProps> = ({
       return `Minimum withdrawal requires ${MIN_WITHDRAW_POINTS.toLocaleString()} points ($${minCashRequired}).`;
     }
 
-    // Block new request while a Pending one exists
-    const hasPending = withdrawalHistory.some((w) => w.status === 'Pending');
+    // Block new request while any active withdrawal is in progress
+    const hasPending = withdrawalHistory.some((w) =>
+      ['Pending', 'Submitted', 'Under review', 'Verified'].includes(w.status)
+    );
     if (hasPending) {
-      return 'You already have a Pending payout request. Please wait until it is processed before submitting another.';
+      return 'You already have an active payout request under review. Please wait until it is processed before submitting another.';
     }
 
     const acc = accountDetails.trim();
@@ -198,7 +211,9 @@ export const WalletModal: React.FC<WalletModalProps> = ({
     setIsSubmittingWithdrawal(true);
     soundService.playClick();
 
-    const pointsToDeduct = Math.min(points, Math.max(MIN_WITHDRAW_POINTS, withdrawPointsAmount));
+    const pointsToDeduct =
+      Math.floor(Math.min(points, Math.max(MIN_WITHDRAW_POINTS, withdrawPointsAmount)) / POINTS_PER_DOLLAR) *
+      POINTS_PER_DOLLAR;
     const cashEquivalent = pointsToDeduct / POINTS_PER_DOLLAR;
 
     try {
@@ -211,10 +226,12 @@ export const WalletModal: React.FC<WalletModalProps> = ({
         paymentMethod,
         accountDetails: accountDetails.trim(),
         accountName: accountName.trim(),
-        status: 'Pending',
+        status: 'Submitted',
       });
 
-      if (onDeductPoints) {
+      if (onWithdrawalSubmitted) {
+        onWithdrawalSubmitted(cashEquivalent, pointsToDeduct, request.id);
+      } else if (onDeductPoints) {
         onDeductPoints(pointsToDeduct, `Withdrawal Request: ${paymentMethod} ($${cashEquivalent.toFixed(2)})`);
       }
 
@@ -260,73 +277,57 @@ export const WalletModal: React.FC<WalletModalProps> = ({
     }
   };
 
-  // Rewarded Video Ad with Anti-Cheat Cooldown
+  // Verified Rewarded Video Ad: grants +1 Eligible Wallet Point (10,000 pts = $1.00 USD) & +1 Study Quiz Hint
   const handleWatchRewardedAd = () => {
-    if (simulatedAdPlaying) return;
-
     if (cooldownRemaining > 0) {
       soundService.playClick();
-      setActionErrorNotice(`Anti-cheat cooldown active: Please wait ${cooldownRemaining}s before watching another sponsored video.`);
-      setTimeout(() => setActionErrorNotice(null), 4000);
-      return;
-    }
-
-    // Check daily max limit
-    if (todayPoints >= DAILY_MAX_POINTS) {
-      setActionErrorNotice(`Daily points limit reached (${DAILY_MAX_POINTS.toLocaleString()} Pts). Please return tomorrow to continue earning!`);
+      setActionErrorNotice(`Anti-cheat cooldown active: Please wait ${cooldownRemaining}s before opening another rewarded perk ad.`);
       setTimeout(() => setActionErrorNotice(null), 4000);
       return;
     }
 
     soundService.playClick();
     hapticService.light();
-    setSimulatedAdPlaying(true);
-    setSimulatedAdSeconds(5);
-
-    const timer = setInterval(() => {
-      setSimulatedAdSeconds((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
+    setShowRewardedModal(true);
   };
 
-  useEffect(() => {
-    if (simulatedAdPlaying && simulatedAdSeconds === 0) {
-      setSimulatedAdPlaying(false);
-      soundService.playCoin();
-      hapticService.success();
-      try {
-        localStorage.setItem('joyearn_last_rewarded_video_time', String(Date.now()));
-      } catch {}
-      setCooldownRemaining(REWARDED_VIDEO_COOLDOWN_SECONDS);
-      onEarnPoints(50, 'Watched Rewarded Family Partner Ad');
-    }
-  }, [simulatedAdPlaying, simulatedAdSeconds, onEarnPoints]);
+  // Preserve prop compatibility without awarding unverified or ad-funded wallet points
+  void onEarnPoints;
 
-  const handleSimulatePurchase = (product: InAppProduct) => {
+  const handlePlayBillingPurchase = async (product: InAppProduct) => {
     soundService.playClick();
-    hapticService.heavy();
-    soundService.playFanfare();
+    const w = window as any;
 
-    if (product.id === 'ad_free_lifetime' && onBuyAdFree) {
-      onBuyAdFree();
-    } else {
-      onEarnPoints(product.rawPrice * 100, `Purchased In-App Bundle: ${product.title}`);
+    if (w.AndroidBilling && typeof w.AndroidBilling.launchPurchaseFlow === 'function') {
+      try {
+        const result = await w.AndroidBilling.launchPurchaseFlow(product.id);
+        if (result?.verified) {
+          hapticService.heavy();
+          soundService.playFanfare();
+          if (product.id === 'ad_free_lifetime' && onBuyAdFree) {
+            onBuyAdFree();
+          }
+          setPurchaseSuccessMessage(`✓ Verified Play Billing purchase for ${product.title}!`);
+          setTimeout(() => setPurchaseSuccessMessage(null), 4500);
+          return;
+        }
+      } catch (err: any) {
+        setActionErrorNotice(err?.message || 'Google Play Billing purchase did not complete.');
+        setTimeout(() => setActionErrorNotice(null), 4500);
+        return;
+      }
     }
 
-    setPurchaseSuccessMessage(`✓ Successfully simulated purchase of ${product.title}!`);
-    setTimeout(() => {
-      setPurchaseSuccessMessage(null);
-    }, 4500);
+    hapticService.warning();
+    setActionErrorNotice(
+      'Google Play In-App Billing is only available in the signed Google Play Store Android release. No unverified purchase or free points were granted.'
+    );
+    setTimeout(() => setActionErrorNotice(null), 5000);
   };
 
-  const isAdmin =
-    currentUser?.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
-    localStorage.getItem('joyearn_admin_override') === 'true';
+  const isAdmin = Boolean(
+    currentUser?.email && currentUser.email.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase()
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3">
@@ -517,7 +518,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
                 </div>
 
                 <p className="text-xs text-emerald-100 leading-relaxed">
-                  Earn points by completing daily 5-question quizzes, maintaining streaks, and optional rewarded videos.
+                  Earn +1 Eligible Wallet Point per SDK-verified Rewarded Ad (10,000 eligible points = $1.00 USD). Daily quizzes and streaks grant Activity XP.
                 </p>
 
                 {/* Minimum withdrawal: $100 & Progress bar toward $100 */}
@@ -553,7 +554,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
                 </button>
               </div>
 
-              {/* Watch Rewarded Video Ad Card */}
+              {/* Verified Rewarded Ad Card: +1 Eligible Wallet Point & +1 Study Quiz Hint */}
               <div className="bg-white dark:bg-slate-800 border-2 border-amber-300 dark:border-slate-700 rounded-2xl p-3.5 space-y-2.5 shadow-sm">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -562,51 +563,42 @@ export const WalletModal: React.FC<WalletModalProps> = ({
                     </div>
                     <div>
                       <h4 className="font-black text-xs text-slate-900 dark:text-white">
-                        Watch Sponsored Ad (+50 Points)
+                        {seniorMode
+                          ? 'مکمل اشتہار پر +1 اہل پوائنٹ اور +1 کوئز ہنٹ'
+                          : 'Watch Rewarded Ad (+1 Eligible Point)'}
                       </h4>
                       <p className="text-[10px] text-slate-500 dark:text-slate-400">
                         {cooldownRemaining > 0
                           ? `Cooldown: ${cooldownRemaining}s remaining`
-                          : 'Optional video • Anti-cheat protected'}
+                          : '1 completed ad = 1 wallet point (10,000 pts = $1) + 1 Quiz Hint'}
                       </p>
                     </div>
                   </div>
 
-                  <span className="text-[10px] font-black bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 px-2 py-0.5 rounded-full">
-                    +50 Pts
+                  <span className="text-[10px] font-black bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 px-2 py-0.5 rounded-full whitespace-nowrap">
+                    +1 Pt &amp; +1 Hint
                   </span>
                 </div>
 
-                {simulatedAdPlaying ? (
-                  <div className="p-3 bg-slate-900 text-white rounded-xl text-center space-y-1.5">
-                    <p className="text-xs font-bold text-amber-400">Playing Partner Message ({simulatedAdSeconds}s)</p>
-                    <div className="w-full bg-slate-700 h-1.5 rounded-full overflow-hidden">
-                      <div
-                        className="bg-amber-400 h-full transition-all duration-1000"
-                        style={{ width: `${((5 - simulatedAdSeconds) / 5) * 100}%` }}
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <button
-                    onClick={handleWatchRewardedAd}
-                    disabled={cooldownRemaining > 0}
-                    className={`w-full py-2.5 rounded-xl font-black text-xs tap-bounce flex items-center justify-center gap-1.5 shadow-sm ${
-                      cooldownRemaining > 0
-                        ? 'bg-slate-200 dark:bg-slate-700 text-slate-400 cursor-not-allowed'
-                        : 'bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 hover:opacity-95'
-                    }`}
-                  >
-                    <Tv className="w-3.5 h-3.5" />
-                    <span>
-                      {cooldownRemaining > 0
-                        ? `Wait ${cooldownRemaining}s`
-                        : seniorMode
-                        ? 'ویڈیو دیکھیں (+50 پوائنٹس)'
-                        : 'Watch Video (+50 Pts)'}
-                    </span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={handleWatchRewardedAd}
+                  disabled={cooldownRemaining > 0}
+                  className={`w-full py-2.5 rounded-xl font-black text-xs tap-bounce flex items-center justify-center gap-1.5 shadow-sm ${
+                    cooldownRemaining > 0
+                      ? 'bg-slate-200 dark:bg-slate-700 text-slate-400 cursor-not-allowed'
+                      : 'bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 hover:opacity-95'
+                  }`}
+                >
+                  <Tv className="w-3.5 h-3.5" />
+                  <span>
+                    {cooldownRemaining > 0
+                      ? `Wait ${cooldownRemaining}s`
+                      : seniorMode
+                      ? '+1 اہل پوائنٹ اور ہنٹ کے لیے اشتہار دیکھیں'
+                      : 'Watch Ad (+1 Eligible Pt & +1 Hint)'}
+                  </span>
+                </button>
               </div>
             </div>
           )}
@@ -1036,7 +1028,8 @@ export const WalletModal: React.FC<WalletModalProps> = ({
                       </div>
 
                       <button
-                        onClick={() => handleSimulatePurchase(prod)}
+                        type="button"
+                        onClick={() => void handlePlayBillingPurchase(prod)}
                         disabled={isOwned}
                         className={`px-3 py-1.5 rounded-xl font-extrabold text-xs tap-bounce ${
                           isOwned
@@ -1052,6 +1045,25 @@ export const WalletModal: React.FC<WalletModalProps> = ({
               </div>
             </div>
           )}
+          {/* Dedicated Bottom Important Note Card (EN + UR) */}
+          <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-3.5 space-y-1.5 text-amber-950">
+            <div className="flex items-center gap-1.5">
+              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+              <h4 className="text-[11px] font-black uppercase tracking-wider text-amber-900">
+                {seniorMode ? 'اہم نوٹ — انعام اور رقم نکالنے کے اصول' : 'Important Note — Reward & Withdrawal Rules'}
+              </h4>
+            </div>
+            <ul className="space-y-0.5 text-[10.5px] font-semibold leading-snug list-disc pl-4">
+              <li>1 verified ad = 1 point</li>
+              <li>10,000 points = $1</li>
+              <li>$100 minimum withdrawal</li>
+              <li>1,000,000 points required for $100</li>
+              <li>Verification required before withdrawal</li>
+            </ul>
+            <p className="text-[10.5px] font-bold text-amber-900/90 leading-snug pt-1 border-t border-amber-200" dir="rtl">
+              اہم نوٹ: 1 تصدیق شدہ اشتہار = 1 پوائنٹ • 10,000 پوائنٹس = $1 • کم از کم رقم نکالنے کی حد $100 (1,000,000 پوائنٹس لازمی) • رقم نکالنے سے پہلے تصدیق ضروری ہے۔
+            </p>
+          </div>
         </div>
 
         {/* Withdrawal Success Confirmation Popup */}
@@ -1090,6 +1102,26 @@ export const WalletModal: React.FC<WalletModalProps> = ({
         )}
 
       </div>
+
+      <AdMobRewardedModal
+        isOpen={showRewardedModal}
+        onClose={() => setShowRewardedModal(false)}
+        onRewardEarned={(_pts, verified) => {
+          if (verified?.sdkVerified && verified.adStatus === 'reward_earned') {
+            onVerifiedRewardedAd?.(verified);
+          }
+          try {
+            localStorage.setItem('joyearn_last_rewarded_video_time', String(Date.now()));
+          } catch {}
+          setCooldownRemaining(REWARDED_VIDEO_COOLDOWN_SECONDS);
+          setPurchaseSuccessMessage('✓ +1 Eligible Point & +1 Quiz Hint unlocked via verified AdMob ad!');
+          setTimeout(() => setPurchaseSuccessMessage(null), 4000);
+        }}
+        format="rewarded"
+        placement="wallet_perk_hint"
+        userUid={currentUser?.uid || null}
+        seniorMode={seniorMode}
+      />
     </div>
   );
 };

@@ -17,9 +17,6 @@ export interface ScheduledDailyQuest {
   verificationCondition: string;
 }
 
-const CATEGORY_NAMES: ScheduledDailyQuest['category'][] = [
-  'Craft', 'Science', 'Drawing', 'Language', 'DIY', 'Kindness', 'Health', 'Math'
-];
 
 const TASK_TOPICS = [
   // 1-10 Nature & Garden
@@ -62,7 +59,6 @@ const TASK_TOPICS = [
 export const SCHEDULED_TASKS_150: ScheduledDailyQuest[] = Array.from({ length: 150 }, (_, i) => {
   const day = i + 1;
   const topic = TASK_TOPICS[(day - 1) % TASK_TOPICS.length];
-  const cat = CATEGORY_NAMES[(day - 1) % CATEGORY_NAMES.length];
 
   return {
     dayNumber: day,

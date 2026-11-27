@@ -72,7 +72,7 @@ export const OfflineLearningPanel: React.FC<OfflineLearningPanelProps> = ({
       getOfflineProgressQueue(userUid).filter((i) => i.status === 'pending_sync').length
   );
   const [isOffline, setIsOffline] = useState<boolean>(() =>
-    typeof navigator !== 'undefined' ? !navigator.onLine : false
+    typeof navigator !== 'undefined' ? navigator.onLine === false : false
   );
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncNotice, setSyncNotice] = useState<{ type: 'ok' | 'warn' | 'err'; text: string } | null>(

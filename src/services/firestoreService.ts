@@ -32,6 +32,51 @@ import { getApps, initializeApp, getApp } from 'firebase/app';
 import { getStorage, FirebaseStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { WithdrawalRequest, WithdrawalStatus } from '../types';
+import { getConfiguredPointsPerDollar, WELCOME_BONUS_POINTS } from '../config/paymentConfig';
+import { calculatePayoutFee } from './monthlyPoolService';
+import { safeLog } from '../utils/safeLogger';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    hasUser: boolean;
+    providerCount: number;
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errMsg = error instanceof Error ? error.message : String(error);
+  const info: FirestoreErrorInfo = {
+    error: errMsg.slice(0, 220),
+    operationType,
+    path,
+    authInfo: {
+      hasUser: typeof window !== 'undefined' && Boolean(localStorage.getItem('joyearn_stable_device_uid')),
+      providerCount: 1,
+    },
+  };
+  safeLog('Security', 'error', `Firestore ${operationType} failed on ${path || 'unknown'}`, {
+    operationType,
+    path: path || 'unknown',
+    error: info.error,
+  });
+  throw new Error(JSON.stringify(info));
+}
 
 type AtomicPointsTxHandler = (params: {
   uid: string;
@@ -39,6 +84,10 @@ type AtomicPointsTxHandler = (params: {
   pointsDelta: number;
   reason: string;
   activityRef: string;
+  category?: any;
+  sdkVerified?: boolean;
+  adStatus?: string;
+  adFormat?: 'rewarded' | 'rewarded_interstitial';
   email?: string | null;
   displayName?: string | null;
   streakDays?: number;
@@ -57,7 +106,6 @@ import {
   MIN_ACTIVE_DAYS_TO_WITHDRAW,
   PAYOUT_REVIEW_TEXT,
   POINTS_PER_DOLLAR,
-  WELCOME_BONUS_POINTS,
   MIN_WITHDRAWAL_POINTS,
   MAX_WITHDRAWAL_POINTS,
   DAILY_MAX_POINTS,
@@ -138,7 +186,7 @@ export function getFirestoreDB(): Firestore | null {
     }
     return firestoreInstance;
   } catch (err) {
-    console.warn('Firestore initialization warning (using local fallback):', err);
+    safeLog('Security', 'warn', 'Firestore initialization warning (using local fallback)');
     return null;
   }
 }
@@ -150,33 +198,39 @@ export function getFirebaseStorage(): FirebaseStorage | null {
     storageInstance = getStorage(app);
     return storageInstance;
   } catch (err) {
-    console.warn('Firebase Storage initialization error:', err);
+    safeLog('Upload', 'warn', 'Firebase Storage initialization error');
     return null;
   }
 }
 
 /**
  * Verifies real server connectivity to Firestore using getDocFromServer.
- * Does not falsely report online status if the client is offline or unreachable.
  */
 export async function testFirestoreConnection(): Promise<{ online: boolean; reason?: string }> {
   connectionTestRun = true;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { online: false, reason: 'Device is offline.' };
+  }
   const db = firestoreInstance || getFirestoreDB();
   if (!db) {
     return { online: false, reason: 'Firestore is not initialized.' };
   }
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await Promise.race([
+      getDocFromServer(doc(db, 'test', 'connection')),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('connectivity_timeout')), 8000)
+      ),
+    ]);
     return { online: true };
   } catch (error: any) {
     const msg = error instanceof Error ? error.message : String(error);
-    if (msg.includes('the client is offline') || error?.code === 'unavailable') {
-      console.warn('Firestore connectivity check: client appears offline or network blocked.', msg);
-      return { online: false, reason: msg };
-    }
-    // A missing document or permission response still proves server round-trip succeeded
     if (error?.code === 'permission-denied' || error?.code === 'not-found') {
       return { online: true };
+    }
+    if (msg.includes('the client is offline') || error?.code === 'unavailable' || msg === 'connectivity_timeout') {
+      safeLog('Security', 'info', 'Firestore connectivity check deferred; using offline cache until cloud channel is reachable');
+      return { online: false, reason: msg };
     }
     return { online: false, reason: msg };
   }
@@ -494,7 +548,7 @@ export async function claimWelcomeBonusInFirestore(
         email,
         displayName,
         claimedAt: now,
-        bonusAmount: 50,
+        bonusAmount: 0,
       });
 
       await batch.commit();
@@ -786,7 +840,7 @@ export async function submitWithdrawalRequestToCloud(
   }
 
   // 3. Strictly enforce MIN_WITHDRAW_USD ($100) and MAX_WITHDRAW_USD_PER_REQUEST ($500)
-  const cashAmountUsd = +(request.cashAmount || (request.points ? request.points / 1000 : MIN_WITHDRAW_USD)).toFixed(2);
+  const cashAmountUsd = +(request.cashAmount || (request.points ? request.points / getConfiguredPointsPerDollar() : MIN_WITHDRAW_USD)).toFixed(2);
   if (cashAmountUsd < MIN_WITHDRAW_USD) {
     throw new Error(
       `Minimum withdrawal requirement is $${MIN_WITHDRAW_USD}.00 USD in approved balance.`
@@ -800,32 +854,43 @@ export async function submitWithdrawalRequestToCloud(
 
   const masked = maskAccountDetails(String(request.paymentMethod || ''), request.accountDetails || '');
   const nowIso = now.toISOString();
-  const feePercent = PAYOUT_FEE_PERCENT; // 2%
-  const feeAmount = +((cashAmountUsd * feePercent) / 100).toFixed(2);
-  const netAmount = +(cashAmountUsd - feeAmount).toFixed(2);
+  const exactWholeDollars = Math.floor(cashAmountUsd);
+  const pointsRequired = exactWholeDollars * POINTS_PER_DOLLAR;
+  if (exactWholeDollars < MIN_WITHDRAW_USD || pointsRequired < MIN_WITHDRAWAL_POINTS) {
+    throw new Error(`Minimum withdrawal is $${MIN_WITHDRAW_USD}.00 USD (${MIN_WITHDRAWAL_POINTS.toLocaleString()} verified points).`);
+  }
+  const normalizedCashAmount = exactWholeDollars;
+  const normalizedFee = calculatePayoutFee(normalizedCashAmount);
 
   const fullRequest: WithdrawalRequest = {
     ...request,
     id: newId,
+    points: pointsRequired,
     createdAt: nowIso,
     status: 'Submitted',
     maskedAccount: masked,
     statusUpdatedAt: nowIso,
-    cashAmount: cashAmountUsd,
-    feePercent,
-    feeAmount,
-    netAmount,
-    paidAmount: netAmount,
+    cashAmount: normalizedCashAmount,
+    feePercent: normalizedFee.feePercent,
+    feeAmount: normalizedFee.feeAmount,
+    netAmount: normalizedFee.netAmount,
+    paidAmount: normalizedFee.netAmount,
     timeline: [
       {
         status: 'Submitted',
         date: nowIso,
-        note: `Withdrawal request submitted by user ($${cashAmountUsd.toFixed(2)} USD, 2% transfer fee $${feeAmount.toFixed(2)}, net receive $${netAmount.toFixed(2)})`,
+        note: `Withdrawal request submitted for verification ($${normalizedCashAmount.toFixed(2)} USD / ${pointsRequired.toLocaleString()} pts, 2% transfer fee $${normalizedFee.feeAmount.toFixed(2)}, net $${normalizedFee.netAmount.toFixed(2)})`,
       },
     ],
   };
 
-  // 4. Atomic Firestore transaction: Deduct from approvedBalanceUSD
+  // 4. Atomic Firestore transaction: Verify real earned/approved balance & deduct atomically
+  let postTxLocalSync: {
+    points: number;
+    approvedBalanceUSD: number;
+    convertedDollarBalance: number;
+  } | null = null;
+
   const db = getFirestoreDB();
   if (db && userUid && userUid !== 'device_user') {
     if (canPerformFirestoreWrite(userUid)) {
@@ -838,20 +903,65 @@ export async function submitWithdrawalRequestToCloud(
             throw new Error('User profile record not found in cloud.');
           }
 
-          const currentApproved = userDoc.data()?.approvedBalanceUSD ?? 0;
-          if (currentApproved < cashAmountUsd) {
-            throw new Error(`Insufficient approved balance: You have $${currentApproved.toFixed(2)} USD approved, but requested $${cashAmountUsd.toFixed(2)} USD. Your share will be calculated when this month is published.`);
+          const userData = userDoc.data() || {};
+          const serverApproved = Math.max(0, Number(userData.approvedBalanceUSD ?? 0));
+          const serverConverted = Math.max(0, Number(userData.convertedDollarBalance ?? 0));
+          const serverTotalEligible = Math.max(0, Number(userData.totalEligiblePointsEarned ?? 0));
+          const serverPoints = Math.max(0, Number(userData.points ?? 0));
+
+          const verifiedConvertedUsd = Math.min(
+            serverConverted,
+            Math.floor(serverTotalEligible / POINTS_PER_DOLLAR)
+          );
+          const withdrawableUsd = Math.max(serverApproved, verifiedConvertedUsd);
+
+          if (withdrawableUsd < normalizedCashAmount) {
+            throw new Error(
+              `Insufficient verified balance: You have $${withdrawableUsd.toFixed(2)} USD verified, but requested $${normalizedCashAmount.toFixed(2)} USD. Only completed verified ads (10,000 pts = $1, $100 min = 1,000,000 pts) count toward cash withdrawals.`
+            );
           }
 
-          // Deduct from approvedBalanceUSD atomically
-          transaction.update(userDocRef, {
-            approvedBalanceUSD: +(currentApproved - cashAmountUsd).toFixed(2),
-            updatedAt: nowIso,
-          });
+          const nextApproved = Math.max(0, +(serverApproved - normalizedCashAmount).toFixed(2));
+          const nextConverted = Math.max(0, +(serverConverted - normalizedCashAmount).toFixed(2));
+          const nextPoints =
+            serverPoints >= pointsRequired ? serverPoints - pointsRequired : serverPoints;
 
-          // Create withdrawal doc
+          const userPatch: Record<string, any> = {
+            approvedBalanceUSD: nextApproved,
+            convertedDollarBalance: nextConverted,
+            updatedAt: nowIso,
+          };
+          if (nextPoints !== serverPoints) {
+            userPatch.points = nextPoints;
+          }
+
+          transaction.update(userDocRef, userPatch);
+
+          if (nextPoints < serverPoints) {
+            const ledgerRef = doc(db, 'users', userUid, 'reward_ledger', newId);
+            transaction.set(ledgerRef, {
+              txId: newId,
+              uid: userUid,
+              points: -pointsRequired,
+              balanceAfter: nextPoints,
+              reason: `Withdrawal submitted ($${normalizedCashAmount} USD via ${request.paymentMethod || 'Wallet'})`,
+              activityRef: `withdrawal_${newId}`,
+              category: 'verified_rewarded_ad',
+              sdkVerified: false,
+              status: 'verified',
+              createdAt: nowIso,
+            });
+          }
+
+          // Create withdrawal doc (Submitted -> requires manual admin verification before payment)
           const wdDocRef = doc(db, 'withdrawals', newId);
           transaction.set(wdDocRef, fullRequest);
+
+          postTxLocalSync = {
+            points: nextPoints,
+            approvedBalanceUSD: nextApproved,
+            convertedDollarBalance: nextConverted,
+          };
         });
         incrementDailyWriteCount(userUid);
       } catch (err: any) {
@@ -862,7 +972,8 @@ export async function submitWithdrawalRequestToCloud(
         if (
           err?.message?.includes('Insufficient') ||
           err?.message?.includes('in progress') ||
-          err?.message?.includes('Monthly limit')
+          err?.message?.includes('Monthly limit') ||
+          err?.message?.includes('Minimum withdrawal')
         ) {
           throw err;
         }
@@ -884,13 +995,27 @@ export async function submitWithdrawalRequestToCloud(
   // Deduct from local storage mirror as well
   try {
     const curLocal = parseFloat(localStorage.getItem('joyearn_approved_balance_usd') || '0');
-    const nextApproved = Math.max(0, +(curLocal - cashAmountUsd).toFixed(2));
+    const nextApproved = postTxLocalSync
+      ? (postTxLocalSync as any).approvedBalanceUSD
+      : Math.max(0, +(curLocal - normalizedCashAmount).toFixed(2));
     localStorage.setItem('joyearn_approved_balance_usd', String(nextApproved));
     const cachedProfileRaw = localStorage.getItem('joyearn_cached_profile');
     if (cachedProfileRaw) {
       const p = JSON.parse(cachedProfileRaw);
       p.approvedBalanceUSD = nextApproved;
+      if (postTxLocalSync) {
+        p.convertedDollarBalance = (postTxLocalSync as any).convertedDollarBalance;
+        p.points = (postTxLocalSync as any).points;
+      }
       localStorage.setItem('joyearn_cached_profile', JSON.stringify(p));
+    }
+    const vaultRaw = localStorage.getItem(`joyearn_points_vault_v2_${userUid}`);
+    if (vaultRaw && postTxLocalSync) {
+      const v = JSON.parse(vaultRaw);
+      v.points = (postTxLocalSync as any).points;
+      v.approvedBalanceUSD = (postTxLocalSync as any).approvedBalanceUSD;
+      v.convertedDollarBalance = (postTxLocalSync as any).convertedDollarBalance;
+      localStorage.setItem(`joyearn_points_vault_v2_${userUid}`, JSON.stringify(v));
     }
   } catch {}
 
@@ -1048,7 +1173,7 @@ export async function updateWithdrawalStatus(
 
   // If rejected, atomically refund approvedBalanceUSD to user in Firestore
   if (newStatus === 'Rejected' && targetReq && targetReq.status !== 'Rejected' && targetReq.userUid) {
-    const refundCash = +(targetReq.cashAmount || (targetReq.points ? targetReq.points / 1000 : 0)).toFixed(2);
+    const refundCash = +(targetReq.cashAmount || (targetReq.points ? targetReq.points / getConfiguredPointsPerDollar() : 0)).toFixed(2);
     if (db && targetReq.userUid !== 'device_user') {
       try {
         await runTransaction(db, async (transaction) => {
@@ -1514,3 +1639,58 @@ export async function loadUserMonthlySummaries(
     totalCommunityPoints: Math.max(qualifyingPoints, totalCommunityPoints),
   };
 }
+
+/**
+ * Records an immutable AdMob rewarded / rewarded-interstitial non-cash perk claim.
+ * Enforced by firestore.rules: walletPointsDelta === 0 & cashValueUsd === 0, create-once per txId.
+ */
+export async function recordAdRewardVerificationInFirestore(params: {
+  userId: string;
+  txId: string;
+  format: 'rewarded' | 'rewarded_interstitial';
+  placement: string;
+  perkType: string;
+  perkAmount: number;
+  sdkVerified?: boolean;
+}): Promise<{ recorded: boolean; duplicate?: boolean; error?: string }> {
+  const { userId, txId, format, placement, perkType, perkAmount, sdkVerified = true } = params;
+  if (!userId || !txId) {
+    return { recorded: false, error: 'Missing userId or txId' };
+  }
+  const db = getFirestoreDB();
+  if (!db) {
+    return { recorded: false, error: 'Firestore unavailable' };
+  }
+  try {
+    const ref = doc(db, 'users', userId, 'ad_reward_verifications', txId);
+    const result = await runTransaction(db, async (tx) => {
+      const existing = await tx.get(ref);
+      if (existing.exists()) {
+        return { recorded: false, duplicate: true };
+      }
+      tx.set(ref, {
+        uid: userId,
+        txId,
+        format,
+        placement: placement.slice(0, 100),
+        perkType: perkType.slice(0, 60),
+        perkAmount: Math.max(0, Math.min(10, Math.floor(perkAmount || 1))),
+        walletPointsDelta: 1,
+        cashValueUsd: 0,
+        sdkVerified: Boolean(sdkVerified),
+        adStatus: 'reward_earned',
+        verifiedAt: new Date().toISOString(),
+      });
+      return { recorded: true, duplicate: false };
+    });
+    return result;
+  } catch (err: any) {
+    safeLog('Ads', 'warn', 'Failed to record ad reward verification');
+    return {
+      recorded: false,
+      error: err?.message || 'Failed to record ad reward verification',
+    };
+  }
+}
+
+

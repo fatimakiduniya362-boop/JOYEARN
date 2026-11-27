@@ -91,7 +91,8 @@ export default defineConfig(() => {
           enabled: false,
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
+          globIgnores: ['**/mediapipe/**', '**/*.aab', '**/*.zip'],
         },
       }),
     ],
@@ -109,6 +110,21 @@ export default defineConfig(() => {
             if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/')) {
               return 'vendor-react';
             }
+            if (id.includes('node_modules/firebase/') || id.includes('node_modules/@firebase/')) {
+              return 'vendor-firebase';
+            }
+            if (id.includes('node_modules/@mediapipe/')) {
+              return 'vendor-vision';
+            }
+            if (id.includes('node_modules/@google/genai/')) {
+              return 'vendor-genai';
+            }
+            if (id.includes('node_modules/recharts/') || id.includes('node_modules/d3-')) {
+              return 'vendor-charts';
+            }
+            if (id.includes('node_modules/matter-js/')) {
+              return 'vendor-physics';
+            }
             if (id.includes('node_modules/lucide-react/') || id.includes('node_modules/motion/')) {
               return 'vendor-ui';
             }
@@ -123,9 +139,22 @@ export default defineConfig(() => {
       },
     },
     resolve: {
+      dedupe: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'],
       alias: {
         '@': path.resolve(import.meta.dirname || '.', '.'),
       },
+    },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'motion/react',
+        'lucide-react',
+        'recharts',
+      ],
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

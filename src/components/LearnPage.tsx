@@ -58,6 +58,7 @@ import {
 interface LearnPageProps {
   quizzes: QuizItem[];
   onEarnPoints: (points: number, reason: string) => void;
+  onVerifiedRewardedAd?: (verified: import('./AdMobRewardedModal').VerifiedRewardedAdCallbackPayload) => void;
   seniorMode: boolean;
   completedQuizIds?: string[];
   onCompleteQuiz?: (quizId: string) => void;
@@ -80,6 +81,7 @@ interface LearnPageProps {
 export const LearnPage: React.FC<LearnPageProps> = ({
   quizzes,
   onEarnPoints,
+  onVerifiedRewardedAd,
   seniorMode,
   completedQuizIds = [],
   onCompleteQuiz,
@@ -592,7 +594,7 @@ export const LearnPage: React.FC<LearnPageProps> = ({
                 </div>
               </div>
 
-              {/* Rewarded Video Double Points Button (AdMob) */}
+              {/* Rewarded Interstitial Non-Cash Study Perk Button (AdMob Policy Compliant) */}
               {adMobManager.getConfig().adsEnabled && !hasDoubledDailyPoints && (
                 <button
                   type="button"
@@ -600,7 +602,7 @@ export const LearnPage: React.FC<LearnPageProps> = ({
                   className="w-full py-3 bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-500 hover:to-orange-600 text-slate-950 rounded-2xl font-black text-xs tap-bounce shadow-md flex items-center justify-center gap-2"
                 >
                   <Sparkles className="w-4 h-4 fill-slate-950" />
-                  <span>{seniorMode ? 'ویڈیو دیکھیں اور پوائنٹس ڈبل کریں (2x)' : 'Watch Video to Double Points (2x) 🪙'}</span>
+                  <span>{seniorMode ? 'اشتہار دیکھیں اور +1 اضافی کوئز ہنٹ حاصل کریں' : 'Watch Ad for +1 Bonus Quiz Hint 💡'}</span>
                 </button>
               )}
 
@@ -1264,24 +1266,37 @@ export const LearnPage: React.FC<LearnPageProps> = ({
         </div>
       )}
 
-      {/* Rewarded Video Modal for Double Quiz Points */}
+      {/* Rewarded Interstitial Modal for Non-Cash Study Hint Perk + 1 Verified Eligible Point */}
       <AdMobRewardedModal
         isOpen={showRewardedDouble}
         onClose={() => setShowRewardedDouble(false)}
-        onRewardEarned={(bonus) => {
+        onRewardEarned={(_pts, verified) => {
+          if (verified?.sdkVerified && verified.adStatus === 'reward_earned') {
+            onVerifiedRewardedAd?.(verified);
+          }
           setHasDoubledDailyPoints(true);
-          onEarnPoints(bonus || 50, 'Watched Sponsored Video: Doubled Quiz Points 🪙');
+          const nextCount = hintCountToday + 1;
+          setHintCountToday(nextCount);
+          try {
+            localStorage.setItem('joyearn_quiz_hints_today', JSON.stringify({ date: todayDateStr, count: nextCount }));
+          } catch {}
           setShowRewardedDouble(false);
         }}
-        baseRewardPoints={50}
+        baseRewardPoints={1}
+        format="rewarded_interstitial"
+        placement="learn_page_bonus_hint"
+        userUid={userUid}
         seniorMode={seniorMode}
       />
 
-      {/* Rewarded Video Modal for Question Hint */}
+      {/* Rewarded Video Modal for Question Hint + 1 Verified Eligible Point */}
       <AdMobRewardedModal
         isOpen={showHintRewarded}
         onClose={() => setShowHintRewarded(false)}
-        onRewardEarned={() => {
+        onRewardEarned={(_pts, verified) => {
+          if (verified?.sdkVerified && verified.adStatus === 'reward_earned') {
+            onVerifiedRewardedAd?.(verified);
+          }
           const nextCount = hintCountToday + 1;
           setHintCountToday(nextCount);
           try {
@@ -1299,7 +1314,10 @@ export const LearnPage: React.FC<LearnPageProps> = ({
           }
           setShowHintRewarded(false);
         }}
-        baseRewardPoints={0}
+        baseRewardPoints={1}
+        format="rewarded"
+        placement="learn_page_question_hint"
+        userUid={userUid}
         seniorMode={seniorMode}
       />
     </div>

@@ -1,5 +1,5 @@
 // ============================================================================
-// 💰 JOYEARN PAYMENT & REWARDS CONFIGURATION (CENTRALIZED & EDITABLE)
+// 💰 JOYEARN PAYMENT & REWARDS CONFIGURATION (STRICT PRODUCTION INTEGRITY)
 // ============================================================================
 
 export const MIN_WITHDRAW_USD = 100;
@@ -9,16 +9,18 @@ export const MIN_ACCOUNT_AGE_DAYS = 7;
 export const MIN_ACTIVE_DAYS_TO_WITHDRAW = 15;
 export const PAYOUT_REVIEW_TEXT = 'up to 7 days';
 
-// Configurable Points-to-USD Conversion Threshold (strictly 8,000 to 10,000 Pts = $1.00 USD)
-// Default: 8,000 Points = $1.00 USD (old 1,000 Pts = $1.00 conversion permanently retired)
-export const MIN_POINTS_PER_DOLLAR = 8000;
+// Fixed Production Conversion Rate:
+// 1 successfully completed & verified Rewarded Ad = 1 eligible point
+// 10,000 eligible points = $1.00 USD (20k = $2, 50k = $5, 100k = $10)
+export const ELIGIBLE_POINTS_PER_REWARDED_AD = 1;
+export const MIN_POINTS_PER_DOLLAR = 10000;
 export const MAX_POINTS_PER_DOLLAR = 10000;
-export const DEFAULT_POINTS_PER_DOLLAR = 8000;
+export const DEFAULT_POINTS_PER_DOLLAR = 10000;
 export const POINTS_PER_DOLLAR = DEFAULT_POINTS_PER_DOLLAR;
-export const MIN_WITHDRAWAL_POINTS = MIN_WITHDRAW_USD * DEFAULT_POINTS_PER_DOLLAR; // 800,000 pts at default 8,000/$1
+export const MIN_WITHDRAWAL_POINTS = MIN_WITHDRAW_USD * DEFAULT_POINTS_PER_DOLLAR; // 1,000,000 pts = $100.00
 export const MAX_WITHDRAWAL_POINTS = MAX_WITHDRAW_USD_PER_REQUEST * DEFAULT_POINTS_PER_DOLLAR;
 
-const POINTS_PER_DOLLAR_STORAGE_KEY = 'joyearn_points_per_dollar_config_v1';
+const POINTS_PER_DOLLAR_STORAGE_KEY = 'joyearn_points_per_dollar_config_v2';
 
 export function clampPointsPerDollar(rate: number): number {
   if (typeof rate !== 'number' || !Number.isFinite(rate)) {
@@ -55,6 +57,14 @@ export function setConfiguredPointsPerDollar(rate: number): number {
   return clamped;
 }
 
+export function eligiblePointsToUsd(eligiblePoints: number, rate?: number): number {
+  const activeRate = clampPointsPerDollar(rate ?? getConfiguredPointsPerDollar());
+  if (typeof eligiblePoints !== 'number' || !Number.isFinite(eligiblePoints) || eligiblePoints <= 0) {
+    return 0;
+  }
+  return Math.floor(eligiblePoints / activeRate);
+}
+
 export function pointsToUsd(points: number, rate?: number): number {
   const activeRate = clampPointsPerDollar(rate ?? getConfiguredPointsPerDollar());
   if (typeof points !== 'number' || !Number.isFinite(points) || points <= 0) return 0;
@@ -67,29 +77,29 @@ export function usdToPoints(usd: number, rate?: number): number {
   return Math.round(usd * activeRate);
 }
 
-// Revenue & Pool Distribution (Dynamic & Owner Managed)
+// Revenue & Pool Distribution
 export const OWNER_PERCENT = 0;
 export const USERS_PERCENT = 0;
 export const RESERVE_PERCENT = 0;
-export const MAX_POINT_VALUE_USD = 1 / MIN_POINTS_PER_DOLLAR; // $0.000125 max per point
+export const MAX_POINT_VALUE_USD = 1 / DEFAULT_POINTS_PER_DOLLAR; // $0.0001 per eligible point
 export const PAYOUT_FEE_PERCENT = 2; // Default 2% payout transfer fee
 export const POOL_CARRY_OVER = true;
 
-// Daily Anti-cheat ceiling
-export const WELCOME_BONUS_POINTS = 0; // New user starts at zero.
+// Strict zero-automatic-bonus rules
+export const WELCOME_BONUS_POINTS = 0; // No automatic welcome bonus points or cash
 export const DAILY_MAX_POINTS = 2500; // Anti-cheat ceiling per day
 
-// Notices & Terms Disclaimers (AdMob kept strictly separate from cash-convertible rewards)
+// Accurate production reward notices
 export const MANDATORY_REWARDS_NOTICE =
-  'Withdrawals require admin verification of EasyPaisa, JazzCash, or Bank details before payment. AdMob ads are strictly separate from cash-convertible rewards.';
+  '1 completed & verified Rewarded Ad = 1 eligible point. 10,000 eligible points = $1.00 USD. Withdrawals require admin verification of EasyPaisa, JazzCash, Bank, or PayPal details.';
 
 export const POOL_REVENUE_NOTICE =
-  'Withdrawals require admin verification before payment and are reviewed manually. AdMob advertising is kept separate from cash-convertible rewards.';
+  'Only verified completed Rewarded Ads grant eligible points (10,000 eligible points = $1.00 USD). Non-ad games, quizzes, check-ins, and videos award Activity XP only.';
 
 export const UNPUBLISHED_MONTH_NOTICE =
-  'Your approved withdrawable balance is updated after admin verification.';
+  'Dollar balance only increases when 10,000 verified eligible points are converted ($1.00 USD per 10,000 eligible points).';
 
 export const PAYOUT_REVIEW_NOTICE =
   `Withdrawals are reviewed manually by admin and paid within ${PAYOUT_REVIEW_TEXT}.`;
 
-export const CURRENT_DATA_VERSION = '2.4.0';
+export const CURRENT_DATA_VERSION = '2.5.0';

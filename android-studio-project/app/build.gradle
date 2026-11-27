@@ -10,8 +10,31 @@ if (localPropsFile.exists()) {
     localPropsFile.withInputStream { localProps.load(it) }
 }
 
+def rootEnvProps = new Properties()
+def rootEnvFile = new File(rootProject.projectDir.parentFile, '.env')
+if (rootEnvFile.exists()) {
+    rootEnvFile.eachLine('UTF-8') { String rawLine ->
+        def trimmed = rawLine.trim()
+        if (trimmed && !trimmed.startsWith('#') && trimmed.contains('=')) {
+            def idx = trimmed.indexOf('=')
+            def k = trimmed.substring(0, idx).trim()
+            def v = trimmed.substring(idx + 1).trim().replaceAll('^["\']|["\']$', '')
+            if (v) rootEnvProps.setProperty(k, v)
+        }
+    }
+}
+
 def readProp = { String key ->
-    def val = project.findProperty(key) ?: localProps.getProperty(key) ?: System.getenv(key) ?: ""
+    def viteKey = "VITE_${key}"
+    def val = project.findProperty(key)
+        ?: localProps.getProperty(key)
+        ?: System.getenv(key)
+        ?: project.findProperty(viteKey)
+        ?: localProps.getProperty(viteKey)
+        ?: System.getenv(viteKey)
+        ?: rootEnvProps.getProperty(key)
+        ?: rootEnvProps.getProperty(viteKey)
+        ?: ""
     return val.toString().trim()
 }
 
@@ -20,6 +43,8 @@ def prodBannerUnitId = readProp('ADMOB_BANNER_UNIT_ID')
 def prodInterstitialUnitId = readProp('ADMOB_INTERSTITIAL_UNIT_ID')
 def prodRewardedUnitId = readProp('ADMOB_REWARDED_UNIT_ID')
 def prodNativeUnitId = readProp('ADMOB_NATIVE_UNIT_ID')
+def prodAppOpenUnitId = readProp('ADMOB_APP_OPEN_UNIT_ID')
+def prodRewardedInterstitialUnitId = readProp('ADMOB_REWARDED_INTERSTITIAL_UNIT_ID')
 
 // Official Google Test IDs — used ONLY in debug builds
 def testAdmobAppId = "ca-app-pub-3940256099942544~3347511713"
@@ -27,6 +52,8 @@ def testBannerUnitId = "ca-app-pub-3940256099942544/6300978111"
 def testInterstitialUnitId = "ca-app-pub-3940256099942544/1033173712"
 def testRewardedUnitId = "ca-app-pub-3940256099942544/5224354917"
 def testNativeUnitId = "ca-app-pub-3940256099942544/2247696110"
+def testAppOpenUnitId = "ca-app-pub-3940256099942544/9257395921"
+def testRewardedInterstitialUnitId = "ca-app-pub-3940256099942544/5354046379"
 
 android {
     namespace 'com.joyearn.rewards.learning'
@@ -64,6 +91,8 @@ android {
             buildConfigField "String", "ADMOB_INTERSTITIAL_UNIT_ID", "\"${prodInterstitialUnitId}\""
             buildConfigField "String", "ADMOB_REWARDED_UNIT_ID", "\"${prodRewardedUnitId}\""
             buildConfigField "String", "ADMOB_NATIVE_UNIT_ID", "\"${prodNativeUnitId}\""
+            buildConfigField "String", "ADMOB_APP_OPEN_UNIT_ID", "\"${prodAppOpenUnitId}\""
+            buildConfigField "String", "ADMOB_REWARDED_INTERSTITIAL_UNIT_ID", "\"${prodRewardedInterstitialUnitId}\""
         }
         debug {
             applicationIdSuffix ".debug"
@@ -78,6 +107,8 @@ android {
             buildConfigField "String", "ADMOB_INTERSTITIAL_UNIT_ID", "\"${testInterstitialUnitId}\""
             buildConfigField "String", "ADMOB_REWARDED_UNIT_ID", "\"${testRewardedUnitId}\""
             buildConfigField "String", "ADMOB_NATIVE_UNIT_ID", "\"${testNativeUnitId}\""
+            buildConfigField "String", "ADMOB_APP_OPEN_UNIT_ID", "\"${testAppOpenUnitId}\""
+            buildConfigField "String", "ADMOB_REWARDED_INTERSTITIAL_UNIT_ID", "\"${testRewardedInterstitialUnitId}\""
         }
     }
 
@@ -100,6 +131,8 @@ gradle.taskGraph.whenReady { taskGraph ->
         if (!prodInterstitialUnitId || prodInterstitialUnitId.contains("3940256099942544")) missing << "ADMOB_INTERSTITIAL_UNIT_ID"
         if (!prodRewardedUnitId || prodRewardedUnitId.contains("3940256099942544")) missing << "ADMOB_REWARDED_UNIT_ID"
         if (!prodNativeUnitId || prodNativeUnitId.contains("3940256099942544")) missing << "ADMOB_NATIVE_UNIT_ID"
+        if (!prodAppOpenUnitId || prodAppOpenUnitId.contains("3940256099942544")) missing << "ADMOB_APP_OPEN_UNIT_ID"
+        if (!prodRewardedInterstitialUnitId || prodRewardedInterstitialUnitId.contains("3940256099942544")) missing << "ADMOB_REWARDED_INTERSTITIAL_UNIT_ID"
         if (!missing.isEmpty()) {
             throw new GradleException(
                 "Missing real production AdMob IDs in local.properties or Gradle properties: ${missing.join(', ')}. " +
@@ -111,9 +144,22 @@ gradle.taskGraph.whenReady { taskGraph ->
 
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'androidx.activity:activity:1.9.0'
     implementation 'com.google.android.material:material:1.11.0'
     implementation 'androidx.browser:browser:1.8.0'
     implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
+
+    // CameraX & On-Device ML Kit Face Landmark Detection (100% local processing)
+    def camerax_version = "1.3.4"
+    implementation "androidx.camera:camera-core:${camerax_version}"
+    implementation "androidx.camera:camera-camera2:${camerax_version}"
+    implementation "androidx.camera:camera-lifecycle:${camerax_version}"
+    implementation "androidx.camera:camera-video:${camerax_version}"
+    implementation "androidx.camera:camera-view:${camerax_version}"
+    implementation 'com.google.mlkit:face-detection:16.1.7'
+
+    // Lifecycle Process for reliable App Open Ads & foreground ad recovery
+    implementation 'androidx.lifecycle:lifecycle-process:2.8.4'
 
     // Google Mobile Ads SDK (AdMob) & User Messaging Platform (UMP Consent SDK)
     implementation 'com.google.android.gms:play-services-ads:23.3.0'

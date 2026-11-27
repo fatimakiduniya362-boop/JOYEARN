@@ -24,6 +24,10 @@ import {
   Video as VideoIcon,
   Camera,
   Images,
+  MessageCircle,
+  Send,
+  UserPlus,
+  UserCheck,
 } from 'lucide-react';
 import { AppUser, VideoContent } from '../types';
 import {
@@ -35,10 +39,17 @@ import {
   getApprovedVlogs,
   getPlayableVlogUrl,
   reportVlog,
+  toggleVlogLike,
+  getReelComments,
+  addReelComment,
+  getFollowedCreators,
+  toggleFollowCreator,
+  ReelComment,
   VLOG_REPORT_REASONS,
   VlogItem,
   VlogReportReason,
 } from '../services/vlogService';
+import { GalleryUploadModal } from './GalleryUploadModal';
 import {
   getDataSaverPreferences,
   getNetworkProfile,
@@ -266,7 +277,8 @@ interface WatchPageProps {
   unreadNotificationCount?: number;
   onOpenCommunityUpload?: () => void;
   onOpenLiveCamera?: () => void;
-  onQuickVideoSelected?: (file: File, source: 'camera' | 'gallery') => void;
+  onOpenAuth?: () => void;
+  refreshTrigger?: number;
 }
 
 export const WatchPage: React.FC<WatchPageProps> = ({
@@ -279,9 +291,9 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   onOpenNotifications,
   onOpenProfile,
   unreadNotificationCount = 0,
-  onOpenCommunityUpload,
   onOpenLiveCamera,
-  onQuickVideoSelected,
+  onOpenAuth,
+  refreshTrigger = 0,
 }) => {
   const { light, success } = useHaptics();
 
@@ -290,51 +302,46 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [mediaNotice, setMediaNotice] = useState<string | null>(null);
-  const cameraCaptureInputRef = useRef<HTMLInputElement | null>(null);
+  const [localRefreshBump, setLocalRefreshBump] = useState(0);
+  const [galleryModalOpen, setGalleryModalOpen] = useState(false);
+  const [createChoiceOpen, setCreateChoiceOpen] = useState(false);
+  const [pendingGalleryFile, setPendingGalleryFile] = useState<File | null>(null);
   const galleryPickerInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Launch the device's real system camera app directly via native video capture input
-  // (delegates to Android MediaStore.ACTION_VIDEO_CAPTURE without requesting unnecessary app-level CAMERA permission).
+  // STRICT SEPARATION: Camera button ALWAYS opens the real Live Camera Studio (never Gallery)
   const handleTopCameraClick = useCallback(() => {
     soundService.playClick();
     light();
     setMediaNotice(null);
-
-    if (!cameraCaptureInputRef.current) {
-      setMediaNotice('Video capture is not supported in this browser. Use Gallery to select an existing video.');
+    if (onOpenLiveCamera) {
+      onOpenLiveCamera();
       return;
     }
+    setMediaNotice('Live Camera Studio is currently unavailable.');
+  }, [light, onOpenLiveCamera]);
 
-    cameraCaptureInputRef.current.value = '';
-    cameraCaptureInputRef.current.click();
-  }, [light]);
-
-  // Launch real Android System Photo / Video Picker (no broad storage permission required)
+  // STRICT SEPARATION: Gallery button ALWAYS opens real system video picker -> 1-tap GalleryUploadModal
   const handleTopGalleryClick = useCallback(() => {
     soundService.playClick();
     light();
     setMediaNotice(null);
     if (!galleryPickerInputRef.current) {
-      setMediaNotice('Video picker is unavailable on this browser.');
+      setPendingGalleryFile(null);
+      setGalleryModalOpen(true);
       return;
     }
     galleryPickerInputRef.current.value = '';
     galleryPickerInputRef.current.click();
   }, [light]);
 
-  const handleNativeFileChange = useCallback(
-    (source: 'camera' | 'gallery') => (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      if (!file) return; // User pressed Back / cancelled system camera or picker
-      setMediaNotice(null);
-      if (onQuickVideoSelected) {
-        onQuickVideoSelected(file, source);
-      } else {
-        onOpenCommunityUpload?.();
-      }
-    },
-    [onQuickVideoSelected, onOpenCommunityUpload]
-  );
+  const handleGalleryFileChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setMediaNotice(null);
+    setPendingGalleryFile(file);
+    setGalleryModalOpen(true);
+  }, []);
 
   const [catalogVideos, setCatalogVideos] = useState<VideoContent[]>(WATCH_PAGE_VIDEOS);
   const [communityVlogs, setCommunityVlogs] = useState<VlogItem[]>([]);
@@ -386,6 +393,32 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   const [submittingReport, setSubmittingReport] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  const [followedCreators, setFollowedCreators] = useState<string[]>(() =>
+    getFollowedCreators(currentUser?.uid)
+  );
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [videoComments, setVideoComments] = useState<ReelComment[]>([]);
+  const [commentInput, setCommentInput] = useState('');
+  const [commentError, setCommentError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFollowedCreators(getFollowedCreators(currentUser?.uid));
+  }, [currentUser?.uid]);
+
+  useEffect(() => {
+    if (!activeVideo) {
+      setCommentsOpen(false);
+      setVideoComments([]);
+      setCommentInput('');
+      setCommentError(null);
+      return;
+    }
+    const targetId = activeVideo.vlogRef?.id || activeVideo.id;
+    setVideoComments(getReelComments(targetId));
+    setCommentInput('');
+    setCommentError(null);
+  }, [activeVideo]);
+
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
   }, []);
@@ -408,49 +441,57 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   useEffect(() => {
     let active = true;
     setLoadingFeed(true);
+    const shouldForceRefresh = refreshTrigger > 0 || localRefreshBump > 0;
 
-    Promise.allSettled([getMergedVideos(), getApprovedVlogs()]).then(([mergedRes, vlogsRes]) => {
-      if (!active) return;
+    Promise.allSettled([getMergedVideos(), getApprovedVlogs(shouldForceRefresh)]).then(
+      ([mergedRes, vlogsRes]) => {
+        if (!active) return;
 
-      if (mergedRes.status === 'fulfilled' && Array.isArray(mergedRes.value) && mergedRes.value.length > 0) {
-        const merged = [...WATCH_PAGE_VIDEOS];
-        const existingIds = new Set(merged.map((v) => v.id));
-        mergedRes.value.forEach((v) => {
-          if (!existingIds.has(v.id)) {
-            merged.push(v);
-            existingIds.add(v.id);
-          }
-        });
-        setCatalogVideos(merged);
-      } else if (propVideos && propVideos.length > 0) {
-        const merged = [...WATCH_PAGE_VIDEOS];
-        const existingIds = new Set(merged.map((v) => v.id));
-        propVideos.forEach((v) => {
-          if (!existingIds.has(v.id)) {
-            merged.push(v);
-            existingIds.add(v.id);
-          }
-        });
-        setCatalogVideos(merged);
+        if (
+          mergedRes.status === 'fulfilled' &&
+          Array.isArray(mergedRes.value) &&
+          mergedRes.value.length > 0
+        ) {
+          const merged = [...WATCH_PAGE_VIDEOS];
+          const existingIds = new Set(merged.map((v) => v.id));
+          mergedRes.value.forEach((v) => {
+            if (!existingIds.has(v.id)) {
+              merged.push(v);
+              existingIds.add(v.id);
+            }
+          });
+          setCatalogVideos(merged);
+        } else if (propVideos && propVideos.length > 0) {
+          const merged = [...WATCH_PAGE_VIDEOS];
+          const existingIds = new Set(merged.map((v) => v.id));
+          propVideos.forEach((v) => {
+            if (!existingIds.has(v.id)) {
+              merged.push(v);
+              existingIds.add(v.id);
+            }
+          });
+          setCatalogVideos(merged);
+        }
+
+        if (vlogsRes.status === 'fulfilled' && Array.isArray(vlogsRes.value)) {
+          setCommunityVlogs(vlogsRes.value);
+        }
+        setLoadingFeed(false);
       }
-
-      if (vlogsRes.status === 'fulfilled' && Array.isArray(vlogsRes.value)) {
-        setCommunityVlogs(vlogsRes.value);
-      }
-      setLoadingFeed(false);
-    });
+    );
 
     return () => {
       active = false;
     };
-  }, [propVideos]);
+  }, [propVideos, refreshTrigger, localRefreshBump]);
 
   // Build unified playable feed across All / Vlogs / Travel / Lifestyle / Entertainment
+  // Newly uploaded community vlogs appear FIRST at the top before featured & catalog videos
   const unifiedFeed: WatchFeedVideo[] = useMemo(() => {
-    const items: WatchFeedVideo[] = [...FEATURED_VLOG_FEED_VIDEOS];
-    const seenIds = new Set(items.map((item) => item.id));
+    const items: WatchFeedVideo[] = [];
+    const seenIds = new Set<string>();
 
-    // Add approved community vlogs
+    // 1. Add approved community vlogs (newest first) so newly uploaded vlogs surface at top
     communityVlogs.forEach((vlog, idx) => {
       const id = `vlog_${vlog.id}`;
       if (seenIds.has(id)) return;
@@ -477,7 +518,14 @@ export const WatchPage: React.FC<WatchPageProps> = ({
       seenIds.add(id);
     });
 
-    // Add merged catalog videos
+    // 2. Add curated featured vlogs below fresh community uploads
+    FEATURED_VLOG_FEED_VIDEOS.forEach((featured) => {
+      if (seenIds.has(featured.id)) return;
+      items.push(featured);
+      seenIds.add(featured.id);
+    });
+
+    // 3. Add merged catalog videos
     catalogVideos.forEach((vid, idx) => {
       if (seenIds.has(vid.id)) return;
       const ytId =
@@ -559,7 +607,11 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   const handleBackToFeed = useCallback(() => {
     soundService.playClick();
     if (videoRef.current) {
-      videoRef.current.pause();
+      try {
+        videoRef.current.pause();
+        videoRef.current.removeAttribute('src');
+        videoRef.current.load();
+      } catch {}
     }
     setActiveVideo(null);
     setResolvedNativeUrl(null);
@@ -570,7 +622,19 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     });
   }, []);
 
-  // Verified watch reward timer (preserves existing JoyEarn points reward)
+  useEffect(() => {
+    return () => {
+      if (videoRef.current) {
+        try {
+          videoRef.current.pause();
+          videoRef.current.removeAttribute('src');
+          videoRef.current.load();
+        } catch {}
+      }
+    };
+  }, []);
+
+  // Verified watch activity tracker (grants non-cash Activity XP only)
   useEffect(() => {
     if (!activeVideo) return;
     const alreadyWatched =
@@ -589,7 +653,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
           onEarnPoints(activeVideo.points, `Watched: ${activeVideo.title}`);
           onCompleteVideo?.(activeVideo.id);
           success();
-          showToast(`+${activeVideo.points} Pts earned for watching!`);
+          showToast(`+${activeVideo.points} Activity XP earned!`);
         }
         return next;
       });
@@ -674,7 +738,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     setOpenMenuVideoId(null);
   };
 
-  const toggleLikeVideo = (video: WatchFeedVideo) => {
+  const toggleLikeVideo = async (video: WatchFeedVideo) => {
     soundService.playClick();
     light();
     setLikedIds((prev) => {
@@ -685,6 +749,45 @@ export const WatchPage: React.FC<WatchPageProps> = ({
       } catch {}
       return next;
     });
+    if (video.vlogRef && currentUser?.uid && currentUser.uid !== 'guest') {
+      await toggleVlogLike(video.vlogRef.id, currentUser.uid).catch(() => {});
+    }
+  };
+
+  const handleToggleFollow = (video: WatchFeedVideo) => {
+    soundService.playClick();
+    light();
+    const creatorKey = video.vlogRef?.uid && video.vlogRef.uid !== 'system_curated'
+      ? video.vlogRef.uid
+      : video.creator;
+    const res = toggleFollowCreator(creatorKey, currentUser?.uid);
+    setFollowedCreators(res.creators);
+    showToast(res.following ? `Following ${video.creator}` : `Unfollowed ${video.creator}`);
+  };
+
+  const handleSubmitComment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeVideo) return;
+    if (!currentUser?.uid || currentUser.uid === 'guest') {
+      setCommentError('Please sign in with Google to comment.');
+      onOpenAuth?.();
+      return;
+    }
+    const targetId = activeVideo.vlogRef?.id || activeVideo.id;
+    const res = addReelComment(
+      targetId,
+      currentUser.uid,
+      currentUser.displayName || 'JoyEarn Learner',
+      commentInput
+    );
+    if (!res.success || !res.comment) {
+      setCommentError(res.error || 'Could not post comment.');
+      return;
+    }
+    soundService.playClick();
+    setCommentError(null);
+    setCommentInput('');
+    setVideoComments((prev) => [res.comment!, ...prev]);
   };
 
   const handleShareVideo = async (video: WatchFeedVideo) => {
@@ -961,6 +1064,32 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                 </p>
               </div>
             </div>
+
+            {(() => {
+              const creatorKey =
+                activeVideo.vlogRef?.uid && activeVideo.vlogRef.uid !== 'system_curated'
+                  ? activeVideo.vlogRef.uid
+                  : activeVideo.creator;
+              const isFollowing = followedCreators.includes(creatorKey);
+              return (
+                <button
+                  type="button"
+                  onClick={() => handleToggleFollow(activeVideo)}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-extrabold flex items-center gap-1.5 shrink-0 transition-colors tap-bounce ${
+                    isFollowing
+                      ? 'bg-pink-50 text-[#ec0078] border border-pink-200'
+                      : 'bg-[#ec0078] text-white shadow-xs'
+                  }`}
+                >
+                  {isFollowing ? (
+                    <UserCheck className="w-3.5 h-3.5" />
+                  ) : (
+                    <UserPlus className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isFollowing ? 'Following' : 'Follow'}</span>
+                </button>
+              );
+            })()}
           </div>
 
           {/* Action Chips */}
@@ -976,6 +1105,22 @@ export const WatchPage: React.FC<WatchPageProps> = ({
             >
               <Heart className={`w-3.5 h-3.5 ${isLiked ? 'fill-white' : ''}`} />
               <span>{isLiked ? 'Liked' : 'Like'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                soundService.playClick();
+                setCommentsOpen((prev) => !prev);
+              }}
+              className={`px-3.5 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 shrink-0 transition-colors ${
+                commentsOpen
+                  ? 'bg-[#ec0078] text-white'
+                  : 'bg-[#fce7f3] text-[#831843] hover:bg-[#fbcfe8]'
+              }`}
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span>Comments ({videoComments.length})</span>
             </button>
 
             <button
@@ -1016,6 +1161,44 @@ export const WatchPage: React.FC<WatchPageProps> = ({
               <span>Report</span>
             </button>
           </div>
+
+          {/* Expandable Safe Comments Panel */}
+          {commentsOpen && (
+            <div className="rounded-2xl bg-pink-50/60 border border-pink-100 p-3.5 space-y-3">
+              <form onSubmit={handleSubmitComment} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={220}
+                  value={commentInput}
+                  onChange={(e) => setCommentInput(e.target.value)}
+                  placeholder="Write a kind comment..."
+                  className="flex-1 rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-[#ec0078]"
+                />
+                <button
+                  type="submit"
+                  className="px-3 py-2 rounded-xl bg-[#ec0078] text-white text-xs font-bold flex items-center gap-1 shrink-0"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Post</span>
+                </button>
+              </form>
+              {commentError && (
+                <p className="text-[11px] font-semibold text-rose-600">{commentError}</p>
+              )}
+              <div className="space-y-2 max-h-44 overflow-y-auto">
+                {videoComments.length === 0 ? (
+                  <p className="text-xs text-slate-500">Be the first to leave a comment!</p>
+                ) : (
+                  videoComments.map((c) => (
+                    <div key={c.id} className="bg-white rounded-xl px-3 py-2 border border-pink-100/80">
+                      <p className="text-[11px] font-extrabold text-[#831843]">{c.authorName}</p>
+                      <p className="text-xs text-slate-700 mt-0.5">{c.text}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Preserved Watch Reward Progress Pill */}
           <div className="rounded-2xl bg-pink-50/80 border border-pink-100 px-3.5 py-2.5">
@@ -1160,22 +1343,12 @@ export const WatchPage: React.FC<WatchPageProps> = ({
 
           {/* Right: Animated Camera & Gallery Shortcuts + Search, Bell, Profile */}
           <div className="flex items-center gap-1.5 sm:gap-2">
-            {/* Hidden real Android Camera capture & System Video Picker inputs */}
-            <input
-              ref={cameraCaptureInputRef}
-              type="file"
-              accept="video/*"
-              capture="environment"
-              onChange={handleNativeFileChange('camera')}
-              className="hidden"
-              aria-hidden="true"
-              tabIndex={-1}
-            />
+            {/* Dedicated Real System Video Gallery Picker (NEVER opens Camera) */}
             <input
               ref={galleryPickerInputRef}
               type="file"
-              accept="video/*"
-              onChange={handleNativeFileChange('gallery')}
+              accept="video/mp4,video/quicktime,video/webm,video/3gpp,video/x-matroska,video/*"
+              onChange={handleGalleryFileChange}
               className="hidden"
               aria-hidden="true"
               tabIndex={-1}
@@ -1309,8 +1482,20 @@ export const WatchPage: React.FC<WatchPageProps> = ({
           </div>
         )}
 
-        {/* Horizontally Scrollable Category Pills */}
+        {/* Horizontally Scrollable Category Pills + Quick Create Vlog CTA */}
         <div className="px-4 pb-3 pt-0.5 flex items-center gap-2 overflow-x-auto no-scrollbar">
+          <button
+            type="button"
+            onClick={() => {
+              soundService.playClick();
+              light();
+              setCreateChoiceOpen(true);
+            }}
+            className="px-4 py-2 rounded-full text-[13.5px] whitespace-nowrap shrink-0 tap-bounce bg-gradient-to-r from-[#ec0078] to-pink-500 text-white font-extrabold shadow-xs inline-flex items-center gap-1.5"
+          >
+            <VideoIcon className="w-3.5 h-3.5" />
+            <span>{seniorMode ? 'وی لاگ بنائیں' : 'Create Vlog'}</span>
+          </button>
           {VLOG_FEED_CATEGORIES.map((category) => {
             const isActive = selectedCategory === category;
             return (
@@ -1498,23 +1683,21 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                             className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:bg-pink-50 flex items-center gap-2.5"
                           >
                             <VideoIcon className="w-4 h-4 text-[#ec0078]" />
-                            <span>Record a Vlog</span>
+                            <span>Record Video (Camera)</span>
                           </button>
                         )}
 
-                        {onOpenCommunityUpload && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOpenMenuVideoId(null);
-                              onOpenCommunityUpload();
-                            }}
-                            className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:bg-pink-50 flex items-center gap-2.5"
-                          >
-                            <Film className="w-4 h-4 text-[#ec0078]" />
-                            <span>Upload Community Vlog</span>
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenMenuVideoId(null);
+                            handleTopGalleryClick();
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:bg-pink-50 flex items-center gap-2.5"
+                        >
+                          <Film className="w-4 h-4 text-[#ec0078]" />
+                          <span>Upload from Gallery</span>
+                        </button>
 
                         <button
                           type="button"
@@ -1586,6 +1769,99 @@ export const WatchPage: React.FC<WatchPageProps> = ({
           {toastMessage}
         </div>
       )}
+
+      {/* Clean 2-Option Create Vlog Sheet (Strict Camera vs Gallery Separation) */}
+      {createChoiceOpen && (
+        <div
+          className="fixed inset-0 z-[95] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-4"
+          onClick={() => setCreateChoiceOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white rounded-3xl p-5 shadow-2xl border border-pink-100 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-black text-slate-900">
+                  {seniorMode ? 'نیا وی لاگ بنائیں' : 'Create Vlog'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {seniorMode ? 'کیمرہ یا گیلری منتخب کریں' : 'Choose how to add your video'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateChoiceOpen(false)}
+                aria-label="Close Create Vlog"
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setCreateChoiceOpen(false);
+                  handleTopCameraClick();
+                }}
+                className="w-full p-4 rounded-2xl bg-gradient-to-r from-[#ff1b8d] to-[#ec0078] text-white font-black text-sm flex items-center gap-3.5 shadow-md tap-bounce text-left"
+              >
+                <div className="w-11 h-11 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
+                  <Camera className="w-6 h-6 text-white" />
+                </div>
+                <div>
+                  <div className="font-black text-sm">
+                    {seniorMode ? 'ویڈیو ریکارڈ کریں' : 'Record Video'}
+                  </div>
+                  <div className="text-[11px] font-medium text-pink-100">
+                    Open live device camera &amp; record now
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setCreateChoiceOpen(false);
+                  handleTopGalleryClick();
+                }}
+                className="w-full p-4 rounded-2xl bg-pink-50 hover:bg-pink-100 border-2 border-pink-200 text-slate-900 font-black text-sm flex items-center gap-3.5 tap-bounce text-left"
+              >
+                <div className="w-11 h-11 rounded-xl bg-[#ec0078]/10 text-[#ec0078] flex items-center justify-center shrink-0">
+                  <Images className="w-6 h-6" />
+                </div>
+                <div>
+                  <div className="font-black text-sm text-slate-900">
+                    {seniorMode ? 'گیلری سے منتخب کریں' : 'Choose from Gallery'}
+                  </div>
+                  <div className="text-[11px] font-medium text-slate-500">
+                    Pick an existing video from your device
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 1-Tap TikTok/YouTube-Style Gallery Upload Flow */}
+      <GalleryUploadModal
+        isOpen={galleryModalOpen}
+        onClose={() => {
+          setGalleryModalOpen(false);
+          setPendingGalleryFile(null);
+        }}
+        currentUser={currentUser}
+        initialFile={pendingGalleryFile}
+        onRequireAuth={onOpenAuth}
+        onPublished={(vlog) => {
+          setCommunityVlogs((prev) => [vlog, ...prev.filter((v) => v.id !== vlog.id)]);
+          setLocalRefreshBump((n) => n + 1);
+          showToast('Your vlog has been uploaded successfully.');
+        }}
+      />
     </div>
   );
 };

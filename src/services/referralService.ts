@@ -19,7 +19,7 @@ const PENDING_REF_CODE_KEY = 'joyearn_pending_referral_code_v1';
 const DEVICE_CLAIMED_REF_KEY = 'joyearn_device_referral_claimed_v1';
 const LOCAL_REFERRAL_STORE_KEY = 'joyearn_referrals_ledger_v1';
 
-function withCloudTimeout<T>(promise: Promise<T>, ms = 2500): Promise<T> {
+function withCloudTimeout<T>(promise: Promise<T>, ms = 8000): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('cloud_timeout')), ms);
     promise.then(
@@ -33,6 +33,10 @@ function withCloudTimeout<T>(promise: Promise<T>, ms = 2500): Promise<T> {
       }
     );
   });
+}
+
+function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
 export interface VerifiedReferralRecord {
@@ -202,25 +206,27 @@ export async function ensureUserReferralCodeRegistered(user: AppUser): Promise<s
   };
   writeLocalReferralStore(localStore);
 
-  // Persist to Firestore `/referral_codes/{code}`
-  try {
-    const db = getFirestoreDB();
-    if (db) {
-      await withCloudTimeout(
-        setDoc(
-          doc(db, 'referral_codes', code),
-          {
-            code,
-            referrerUid: user.uid,
-            referrerName: user.displayName || 'JoyEarn Member',
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        )
-      );
+  // Persist to Firestore `/referral_codes/{code}` when online
+  if (!isBrowserOffline()) {
+    try {
+      const db = getFirestoreDB();
+      if (db) {
+        await withCloudTimeout(
+          setDoc(
+            doc(db, 'referral_codes', code),
+            {
+              code,
+              referrerUid: user.uid,
+              referrerName: user.displayName || 'JoyEarn Member',
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
+        );
+      }
+    } catch {
+      // Local referral registry remains immediately authoritative; cloud sync retries on next session
     }
-  } catch (err) {
-    console.warn('Referral code cloud registration deferred:', err);
   }
 
   return code;
@@ -235,21 +241,23 @@ async function resolveReferralCodeOwner(
   const normalized = code.trim().toUpperCase();
   if (!isValidReferralCode(normalized)) return null;
 
-  try {
-    const db = getFirestoreDB();
-    if (db) {
-      const snap = await withCloudTimeout(getDoc(doc(db, 'referral_codes', normalized)));
-      if (snap.exists()) {
-        const data = snap.data();
-        if (typeof data.referrerUid === 'string' && data.referrerUid.length > 0) {
-          return {
-            referrerUid: data.referrerUid,
-            referrerName: typeof data.referrerName === 'string' ? data.referrerName : 'JoyEarn Member',
-          };
+  if (!isBrowserOffline()) {
+    try {
+      const db = getFirestoreDB();
+      if (db) {
+        const snap = await withCloudTimeout(getDoc(doc(db, 'referral_codes', normalized)));
+        if (snap.exists()) {
+          const data = snap.data();
+          if (typeof data.referrerUid === 'string' && data.referrerUid.length > 0) {
+            return {
+              referrerUid: data.referrerUid,
+              referrerName: typeof data.referrerName === 'string' ? data.referrerName : 'JoyEarn Member',
+            };
+          }
         }
       }
-    }
-  } catch {}
+    } catch {}
+  }
 
   const localStore = readLocalReferralStore();
   return localStore.codes[normalized] || null;
@@ -397,32 +405,34 @@ export async function loadUserReferrals(referrerUid: string): Promise<VerifiedRe
     }
   }
 
-  try {
-    const db = getFirestoreDB();
-    if (db) {
-      const q = query(collection(db, 'referrals'), where('referrerUid', '==', referrerUid));
-      const snap = await withCloudTimeout(getDocs(q));
-      snap.forEach((docSnap) => {
-        const d = docSnap.data();
-        if (d.referredUid && d.referredUid !== referrerUid && d.status === 'verified') {
-          const existing = byId.get(d.referredUid);
-          byId.set(d.referredUid, {
-            id: docSnap.id,
-            referrerUid: d.referrerUid,
-            referralCode: d.referralCode || getReferralCodeForUser(referrerUid),
-            referredUid: d.referredUid,
-            referredName: d.referredName || 'Verified Friend',
-            status: 'verified',
-            rewardPoints: REFERRAL_REWARD_POINTS,
-            creditedToReferrer: Boolean(d.creditedToReferrer || existing?.creditedToReferrer),
-            txId: d.txId || `ref_bonus_${referrerUid}_${d.referredUid}`,
-            createdAt: typeof d.createdAt === 'string' ? d.createdAt : new Date().toISOString(),
-          });
-        }
-      });
+  if (!isBrowserOffline()) {
+    try {
+      const db = getFirestoreDB();
+      if (db) {
+        const q = query(collection(db, 'referrals'), where('referrerUid', '==', referrerUid));
+        const snap = await withCloudTimeout(getDocs(q));
+        snap.forEach((docSnap) => {
+          const d = docSnap.data();
+          if (d.referredUid && d.referredUid !== referrerUid && d.status === 'verified') {
+            const existing = byId.get(d.referredUid);
+            byId.set(d.referredUid, {
+              id: docSnap.id,
+              referrerUid: d.referrerUid,
+              referralCode: d.referralCode || getReferralCodeForUser(referrerUid),
+              referredUid: d.referredUid,
+              referredName: d.referredName || 'Verified Friend',
+              status: 'verified',
+              rewardPoints: REFERRAL_REWARD_POINTS,
+              creditedToReferrer: Boolean(d.creditedToReferrer || existing?.creditedToReferrer),
+              txId: d.txId || `ref_bonus_${referrerUid}_${d.referredUid}`,
+              createdAt: typeof d.createdAt === 'string' ? d.createdAt : new Date().toISOString(),
+            });
+          }
+        });
+      }
+    } catch {
+      // Offline / restricted environment: safely fall back to cached local referrals
     }
-  } catch (err) {
-    console.warn('Could not load cloud referrals, using local cache:', err);
   }
 
   return Array.from(byId.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));

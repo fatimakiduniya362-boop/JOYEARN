@@ -29,7 +29,9 @@ import {
   Film,
   RotateCcw,
   Check,
-  BarChart3
+  BarChart3,
+  ArrowUpCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { AppUser } from '../types';
 import { soundService } from '../services/soundService';
@@ -41,6 +43,9 @@ import { appSettingsService } from '../services/appSettingsService';
 import { NotificationControlPanel } from './NotificationControlPanel';
 import { DataSaverControlPanel } from './DataSaverControlPanel';
 import { AccountSecurityPanel } from './AccountSecurityPanel';
+import { useMotionPreferences, MotionPreferenceMode } from '../utils/motionPreferences';
+import { APP_VERSION, APP_VERSION_CODE } from '../config/appVersion';
+import { AppUpdateEvaluation, openPlayStoreUpdate } from '../services/appUpdateService';
 
 interface SettingsModalProps {
   onClose: () => void;
@@ -68,6 +73,9 @@ interface SettingsModalProps {
   totalJoyPointsEarned?: number;
   totalActivitiesCompleted?: number;
   totalOfflineVideosSaved?: number;
+  appUpdateEval?: AppUpdateEvaluation | null;
+  onCheckAppUpdates?: () => Promise<void> | void;
+  onOpenAppUpdateModal?: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -96,8 +104,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   totalJoyPointsEarned,
   totalActivitiesCompleted,
   totalOfflineVideosSaved,
+  appUpdateEval,
+  onCheckAppUpdates,
+  onOpenAppUpdateModal,
 }) => {
   const isUrdu = language === 'ur' || seniorMode;
+  const { preference: motionPreference, setPreference: setMotionPreference } = useMotionPreferences();
   const displayTotalJoyPoints = totalJoyPointsEarned ?? currentPoints;
   const displayTotalActivities = totalActivitiesCompleted ?? 12;
   const displayTotalOfflineVideos = totalOfflineVideosSaved ?? 2;
@@ -357,7 +369,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <AccountSecurityPanel userUid={currentUser.uid} isUrdu={isUrdu} />
                   </div>
 
-                  {/* Owner Panel Button - ONLY visible for romeelajutt23@gmail.com or active owner */}
+                  {/* Owner Panel Button - ONLY visible for joyearnlearner@gmail.com or active owner */}
                   {(() => {
                     const activeOwnerEmail = (appSettingsService.getSettings().general?.ownerEmail || ADMIN_EMAIL).trim().toLowerCase();
                     const isOwner = Boolean(
@@ -389,8 +401,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="space-y-2 text-center">
                   <p className="text-slate-600 text-xs">
                     {isUrdu
-                      ? 'پوائنٹس محفوظ رکھنے اور +50 بونس حاصل کرنے کے لیے گوگل سے منسلک ہوں'
-                      : 'Connect your Google account to backup points & get +50 Welcome Bonus!'}
+                      ? 'اپنے پوائنٹس کو کلاؤڈ میں محفوظ رکھنے کے لیے گوگل سے منسلک ہوں'
+                      : 'Connect your Google account to backup & sync your verified balance.'}
                   </p>
                   <button
                     onClick={() => {
@@ -400,7 +412,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="w-full py-2.5 bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-700 hover:to-pink-700 text-white font-extrabold rounded-xl tap-bounce shadow-md flex items-center justify-center gap-2"
                   >
                     <LogIn className="w-4 h-4 shrink-0" />
-                    <span>{isUrdu ? 'گوگل سے سائن ان کریں (+50 بونس)' : 'Sign In with Google (+50 Pts)'}</span>
+                    <span>{isUrdu ? 'گوگل سے سائن ان کریں' : 'Sign In with Google'}</span>
                   </button>
                 </div>
               )}
@@ -611,6 +623,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <span>{isUrdu ? 'وائبریشن چیک کریں (Test Pulse)' : 'Test Vibration Pulse (Tap to feel)'}</span>
                   </button>
                 )}
+              </div>
+
+              {/* Reduce Motion / Animation Controls */}
+              <div className="p-3 bg-white border border-slate-200 rounded-2xl space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="space-y-0.5 pr-2">
+                    <span className="text-xs font-black text-slate-800 flex items-center gap-1.5">
+                      <Sparkles className="w-4 h-4 text-purple-600" />
+                      <span>{isUrdu ? 'اینیمیشن اور حرکت کنٹرول (Reduce Motion)' : 'Animations & Reduce Motion'}</span>
+                    </span>
+                    <p className="text-[10px] text-slate-500 leading-tight">
+                      {isUrdu
+                        ? 'اپنی سہولت یا بیٹری بچانے کے لیے اینیمیشنز کم یا مکمل رکھیں۔'
+                        : 'Respect OS reduced motion setting, minimize motion effects, or play full animations.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {([
+                    { id: 'system', label: isUrdu ? 'سسٹم' : 'System' },
+                    { id: 'reduce', label: isUrdu ? 'کم حرکت' : 'Reduced' },
+                    { id: 'full', label: isUrdu ? 'مکمل' : 'Full' },
+                  ] as const).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        soundService.playClick();
+                        setMotionPreference(opt.id as MotionPreferenceMode);
+                      }}
+                      className={`py-1.5 rounded-xl text-[11px] font-black transition-all tap-bounce border ${
+                        motionPreference === opt.id
+                          ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               {/* Smart Notification Control Center */}
@@ -1123,7 +1175,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <Mail className="w-3.5 h-3.5 text-indigo-500" />
                   <span>{isUrdu ? 'ہم سے رابطہ کریں (Contact Us)' : 'Contact Us'}</span>
                 </span>
-                <span className="text-[10px] text-slate-400 font-mono">romeelajutt23@gmail.com</span>
+                <span className="text-[10px] text-slate-400 font-mono">joyearnlearner@gmail.com</span>
               </button>
 
               {onOpenRateApp && (
@@ -1187,6 +1239,68 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
+          {/* App Updates & Google Play Store Check */}
+          <div className="space-y-1.5">
+            <h4 className="font-bold text-[10px] uppercase tracking-wider text-slate-400 px-1">
+              {isUrdu ? 'ایپ اپڈیٹس' : 'App Updates'}
+            </h4>
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
+                  <ArrowUpCircle
+                    className={`w-4 h-4 shrink-0 ${
+                      appUpdateEval?.hasUpdate ? 'text-emerald-600' : 'text-slate-500'
+                    }`}
+                  />
+                  <span>
+                    {appUpdateEval?.hasUpdate
+                      ? isUrdu
+                        ? `نئی اپڈیٹ دستیاب: v${appUpdateEval.latestVersion}`
+                        : `Update Available: v${appUpdateEval.latestVersion}`
+                      : isUrdu
+                      ? `موجودہ ورژن: v${APP_VERSION} (اپ ٹو ڈیٹ)`
+                      : `Current Version: v${APP_VERSION} (Up to date)`}
+                  </span>
+                </div>
+                <p className="text-[10px] text-slate-500 mt-0.5">
+                  Build {APP_VERSION_CODE} • com.joyearn.rewards.learning
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  soundService.playClick();
+                  if (appUpdateEval?.hasUpdate) {
+                    if (onOpenAppUpdateModal) {
+                      onClose();
+                      onOpenAppUpdateModal();
+                    } else {
+                      openPlayStoreUpdate(appUpdateEval.playStoreUrl);
+                    }
+                  } else {
+                    void onCheckAppUpdates?.();
+                  }
+                }}
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-black shrink-0 tap-bounce flex items-center gap-1 ${
+                  appUpdateEval?.hasUpdate
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    : 'bg-slate-800 hover:bg-slate-900 text-white'
+                }`}
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>
+                  {appUpdateEval?.hasUpdate
+                    ? isUrdu
+                      ? 'اپڈیٹ کریں'
+                      : 'Update'
+                    : isUrdu
+                    ? 'چیک کریں'
+                    : 'Check for App Updates'}
+                </span>
+              </button>
+            </div>
+          </div>
+
 
 
           {/* Delete Account Modal (Google Play Policy Requirement) */}
@@ -1242,18 +1356,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </p>
                 <div className="p-3 bg-slate-100 dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-1">
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Official Support Email</span>
-                  <p className="font-mono font-bold text-xs text-indigo-600 dark:text-indigo-400 select-all">romeelajutt23@gmail.com</p>
+                  <p className="font-mono font-bold text-xs text-indigo-600 dark:text-indigo-400 select-all">joyearnlearner@gmail.com</p>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <a
-                    href="mailto:romeelajutt23@gmail.com"
+                    href="mailto:joyearnlearner@gmail.com"
                     className="py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold tap-bounce text-center"
                   >
                     Open Mail App
                   </a>
                   <button
                     onClick={() => {
-                      navigator.clipboard?.writeText('romeelajutt23@gmail.com');
+                      navigator.clipboard?.writeText('joyearnlearner@gmail.com');
                       setCopyEmailSuccess(true);
                       setTimeout(() => setCopyEmailSuccess(false), 2500);
                     }}
@@ -1284,7 +1398,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <p><strong>1. Educational & Family Purpose:</strong> JoyEarn is designed for educational enrichment, daily family quizzes, and wholesome knowledge discovery.</p>
                   <p><strong>2. Ad-Funded Rewards & Cash Withdrawals:</strong> Rewards depend on ad revenue, are reviewed manually and are not guaranteed. Amounts may be very small. Fake, duplicate or invalid activity will be rejected.</p>
                   <p><strong>3. Fair Use & Anti-Cheat:</strong> Points must be earned honestly through gameplay, quizzes, streaks, and viewing optional rewarded ads. Automated bots, clicking tricks, duplicate accounts, and fraudulent activity are prohibited and will result in rejected payouts.</p>
-                  <p><strong>4. Contact & Support:</strong> For payment inquiries or account support, contact us at <code>romeelajutt23@gmail.com</code>.</p>
+                  <p><strong>4. Contact & Support:</strong> For payment inquiries or account support, contact us at <code>joyearnlearner@gmail.com</code>.</p>
                 </div>
                 <button
                   onClick={() => setShowTermsModal(false)}
@@ -1368,7 +1482,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* Store Version Badge */}
           <div className="text-[10px] text-slate-400 text-center pt-2">
-            JoyEarn v1.2.0 • Google Play 64-bit Ready (Target SDK 34) • Certified Safe
+            JoyEarn v{APP_VERSION} (Build {APP_VERSION_CODE}) • Google Play 64-bit Ready (Target SDK 34) • Certified Safe
           </div>
         </div>
       </div>

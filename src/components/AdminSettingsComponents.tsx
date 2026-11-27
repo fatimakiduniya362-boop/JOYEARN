@@ -234,7 +234,7 @@ export const AdminPointsSettingsPanel: React.FC = () => {
         ludoWinPoints: Number(ludoWinPoints),
         vlogPublishPoints: Number(vlogPublishPoints),
         dailyMaxPointsCeiling: Number(dailyMaxCeiling),
-        pointsPerDollar: Number(pointsPerDollar),
+        pointsPerDollar: 10000,
       });
       soundService.playFanfare();
       success();
@@ -253,7 +253,7 @@ export const AdminPointsSettingsPanel: React.FC = () => {
       <div className="flex items-center justify-between pb-2 border-b border-slate-700">
         <div>
           <h4 className="font-black text-sm text-white">Points & Rewards Configuration</h4>
-          <p className="text-[11px] text-slate-400">Configure rewards for each task, game, and points-to-cash rate</p>
+          <p className="text-[11px] text-slate-400">1 verified Rewarded Ad = 1 eligible point • 10,000 eligible points = $1.00 USD</p>
         </div>
         <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-950 text-amber-300 border border-amber-800">
           Point System
@@ -271,7 +271,7 @@ export const AdminPointsSettingsPanel: React.FC = () => {
             onChange={(e) => setCheckinPoints(Number(e.target.value))}
             className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-amber-400 font-mono font-bold"
           />
-          <span className="text-[9px] text-slate-500">Points per day</span>
+          <span className="text-[9px] text-slate-500">Persistent Task JoyPoints (0 eligible ad USD)</span>
         </div>
 
         <div className="p-3 bg-slate-950 rounded-2xl border border-slate-800 space-y-1">
@@ -284,7 +284,7 @@ export const AdminPointsSettingsPanel: React.FC = () => {
             onChange={(e) => setQuizPoints(Number(e.target.value))}
             className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-amber-400 font-mono font-bold"
           />
-          <span className="text-[9px] text-slate-500">Points per quiz</span>
+          <span className="text-[9px] text-slate-500">Persistent Task JoyPoints (0 eligible ad USD)</span>
         </div>
 
         <div className="p-3 bg-slate-950 rounded-2xl border border-slate-800 space-y-1">
@@ -297,7 +297,7 @@ export const AdminPointsSettingsPanel: React.FC = () => {
             onChange={(e) => setVideoPoints(Number(e.target.value))}
             className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-amber-400 font-mono font-bold"
           />
-          <span className="text-[9px] text-slate-500">Points per watch</span>
+          <span className="text-[9px] text-slate-500">Persistent Task JoyPoints (0 eligible ad USD)</span>
         </div>
 
         <div className="p-3 bg-slate-950 rounded-2xl border border-slate-800 space-y-1">
@@ -313,14 +313,14 @@ export const AdminPointsSettingsPanel: React.FC = () => {
             />
             <input
               type="number"
-              min={1}
+              min={0}
               value={wheelMaxPoints}
               onChange={(e) => setWheelMaxPoints(Number(e.target.value))}
               placeholder="Max"
               className="w-1/2 px-2 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-amber-400 font-mono text-[11px]"
             />
           </div>
-          <span className="text-[9px] text-slate-500">Min - Max Spin</span>
+          <span className="text-[9px] text-slate-500">Persistent Task JoyPoints (0 eligible ad USD)</span>
         </div>
 
         <div className="p-3 bg-slate-950 rounded-2xl border border-slate-800 space-y-1">
@@ -333,7 +333,7 @@ export const AdminPointsSettingsPanel: React.FC = () => {
             onChange={(e) => setLudoWinPoints(Number(e.target.value))}
             className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-amber-400 font-mono font-bold"
           />
-          <span className="text-[9px] text-slate-500">Points on match win</span>
+          <span className="text-[9px] text-slate-500">Persistent Task JoyPoints (0 eligible ad USD)</span>
         </div>
 
         <div className="p-3 bg-slate-950 rounded-2xl border border-slate-800 space-y-1">
@@ -346,7 +346,7 @@ export const AdminPointsSettingsPanel: React.FC = () => {
             onChange={(e) => setVlogPublishPoints(Number(e.target.value))}
             className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-amber-400 font-mono font-bold"
           />
-          <span className="text-[9px] text-slate-500">Points per approved vlog</span>
+          <span className="text-[9px] text-slate-500">0 eligible cash points</span>
         </div>
       </div>
 
@@ -366,16 +366,15 @@ export const AdminPointsSettingsPanel: React.FC = () => {
         </div>
 
         <div className="p-3 bg-slate-950 rounded-2xl border border-slate-800 space-y-1">
-          <label className="font-bold text-slate-300 block">Point to Cash Rate (Points per $1.00 USD)</label>
+          <label className="font-bold text-slate-300 block">Point to Cash Rate (Locked)</label>
           <input
             type="number"
-            min={100}
-            max={100000}
-            value={pointsPerDollar}
-            onChange={(e) => setPointsPerDollar(Number(e.target.value))}
-            className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono font-bold"
+            readOnly
+            value={10000}
+            onChange={() => setPointsPerDollar(10000)}
+            className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-emerald-400 font-mono font-bold cursor-not-allowed"
           />
-          <span className="text-[10px] text-slate-400">e.g. 1000 means 1,000 Points = $1.00 USD equivalent</span>
+          <span className="text-[10px] text-slate-400">Locked: 10,000 Eligible Points = $1.00 USD (1 verified Rewarded Ad = 1 pt)</span>
         </div>
       </div>
 
@@ -978,7 +977,7 @@ export const AdminUsersManagerPanel: React.FC = () => {
 
     // Sensible fallback
     setUsers([
-      { uid: 'demo_user_1', displayName: 'Primary Owner', email: 'romeelajutt23@gmail.com', points: 0, role: 'admin' },
+      { uid: 'demo_user_1', displayName: 'Primary Owner', email: 'joyearnlearner@gmail.com', points: 0, role: 'admin' },
       { uid: 'demo_user_2', displayName: 'Ahmad Tariq', email: 'ahmad@example.com', points: 0, role: 'member' },
       { uid: 'demo_user_3', displayName: 'Zainab Bibi', email: 'zainab@example.com', points: 0, role: 'member' },
     ]);

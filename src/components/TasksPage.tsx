@@ -17,11 +17,14 @@ import {
   X,
   Star,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { AppUser, SponsoredTask } from '../types';
 import { MandatoryTaskId } from '../utils/dailyTasksConfig';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';
 import { getScheduledDailyTask, getScheduleDayNumber } from '../services/contentScheduleService';
+import { appSettingsService } from '../services/appSettingsService';
+import type { TaskDefinition } from '../services/smartTasksAndStatsService';
 
 interface TasksPageProps {
   tasks: SponsoredTask[];
@@ -38,6 +41,10 @@ interface TasksPageProps {
   onOpenProfile?: () => void;
   unreadNotificationCount?: number;
   onOpenInvite?: () => void;
+  onTaskMonetization?: (taskId: string) => void;
+  activityTasks?: TaskDefinition[];
+  reducedMotion?: boolean;
+  onLaunchActivityTask?: (task: TaskDefinition) => void;
 }
 
 export const TasksPage: React.FC<TasksPageProps> = ({
@@ -54,8 +61,17 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   onOpenProfile,
   unreadNotificationCount = 0,
   onOpenInvite,
+  onTaskMonetization,
+  activityTasks = [],
+  reducedMotion = false,
+  onLaunchActivityTask,
 }) => {
   const { success, selection } = useHaptics();
+  const pointsConfig = appSettingsService.getSettings().points;
+  const checkinPts = Math.max(10, pointsConfig.dailyCheckinPoints || 50);
+  const videoPts = Math.max(10, pointsConfig.dailyVideoPoints || 25);
+  const quizPts = Math.max(10, pointsConfig.dailyQuizPoints || 25);
+  const wheelMaxPts = Math.max(20, pointsConfig.luckyWheelMaxPoints || 100);
 
   // 150-Day Unified Content Schedule - Today's Quest
   const scheduledQuest = getScheduledDailyTask();
@@ -100,7 +116,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
     setClaimingCheckin(true);
     soundService.playClick();
     onDailyTaskAction('checkin');
-    setTaskSuccessNotice('✓ Daily Check-In claimed! (+50 JoyPoints)');
+    setTaskSuccessNotice(`✓ Daily Check-In submitted (+${checkinPts} JoyPoints)`);
     setTimeout(() => {
       setClaimingCheckin(false);
     }, 1000);
@@ -138,7 +154,6 @@ export const TasksPage: React.FC<TasksPageProps> = ({
 
     setTimeout(() => {
       onCompleteTask(activeTaskModal.id);
-      soundService.playFanfare();
       success();
       setTaskInProgress(false);
       setTaskSuccessNotice(`✓ Completed: ${activeTaskModal.title} (+${activeTaskModal.points} Pts)`);
@@ -153,7 +168,6 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   // Handle completing 150-day scheduled quest with duplicate prevention
   const handleCompleteScheduledQuest = () => {
     if (scheduledQuestCompleted) return;
-    soundService.playFanfare();
     success();
     setScheduledQuestCompleted(true);
     try {
@@ -162,8 +176,9 @@ export const TasksPage: React.FC<TasksPageProps> = ({
     if (onEarnPoints) {
       onEarnPoints(scheduledQuest.points, `Day ${dayNumber} Quest: ${scheduledQuest.title}`);
     }
+    onTaskMonetization?.(`daily_quest_${scheduledQuest.id}`);
     setTaskSuccessNotice(
-      `🎉 Completed Day ${dayNumber} Quest: ${scheduledQuest.title} (+${scheduledQuest.points} JoyPoints)`
+      `✓ Submitted Day ${dayNumber} Quest: ${scheduledQuest.title} (+${scheduledQuest.points} JoyPoints)`
     );
     setTimeout(() => {
       setTaskSuccessNotice(null);
@@ -192,7 +207,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
         description: seniorMode
           ? 'مختصر محفوظ ویڈیوز دیکھیں اور پوائنٹس کمائیں'
           : 'Watch short videos and earn points',
-        pointsLabel: '+25',
+        pointsLabel: `+${videoPts}`,
         done: isWatchDone,
         ctaLabel: seniorMode ? 'شروع' : 'Start',
         ctaIcon: 'play' as const,
@@ -209,7 +224,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
         description: seniorMode
           ? 'سوالات کے جوابات دیں اور پوائنٹس کمائیں'
           : 'Answer quiz questions and earn points',
-        pointsLabel: '+25',
+        pointsLabel: `+${quizPts}`,
         done: isQuizDone,
         ctaLabel: seniorMode ? 'شروع' : 'Start',
         ctaIcon: 'play' as const,
@@ -226,7 +241,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
         description: seniorMode
           ? 'روزانہ آئیں اور اپنا انعام حاصل کریں'
           : 'Come daily and collect your rewards',
-        pointsLabel: '+50',
+        pointsLabel: `+${checkinPts}`,
         done: isCheckinDone,
         ctaLabel: seniorMode ? 'حاصل کریں' : 'Claim',
         ctaIcon: 'gift' as const,
@@ -254,7 +269,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
       (item) =>
         item.title.toLowerCase().includes(q) || item.description.toLowerCase().includes(q)
     );
-  }, [seniorMode, isWatchDone, isQuizDone, isCheckinDone, searchQuery, onDailyTaskAction]);
+  }, [seniorMode, isWatchDone, isQuizDone, isCheckinDone, searchQuery, onDailyTaskAction, videoPts, quizPts, checkinPts]);
 
   return (
     <div className="w-full flex flex-col bg-white min-h-screen pb-28 max-w-lg mx-auto">
@@ -432,9 +447,13 @@ export const TasksPage: React.FC<TasksPageProps> = ({
           </div>
 
           <div className="space-y-2.5">
-            {primaryAvailableTasks.map((item) => (
-              <div
+            {primaryAvailableTasks.map((item, idx) => (
+              <motion.div
                 key={item.id}
+                initial={reducedMotion ? false : { opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: reducedMotion ? 0.05 : 0.22, delay: reducedMotion ? 0 : idx * 0.04 }}
+                whileTap={reducedMotion ? undefined : { scale: 0.985 }}
                 className="bg-[#fdf2f8] border border-pink-100 rounded-[22px] px-3.5 py-3 shadow-2xs flex items-center justify-between gap-2.5"
               >
                 {/* Left Icon */}
@@ -483,9 +502,115 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                     </button>
                   )}
                 </div>
-              </div>
+              </motion.div>
             ))}
           </div>
+
+          {activityTasks.length > 0 && (
+            <div className="pt-2 space-y-2.5" aria-label="JOY EARN ACTIVITY TASKS">
+              <div className="flex items-center justify-between px-0.5">
+                <div className="flex items-center gap-2">
+                  <span className="w-1.5 h-4 rounded-full bg-purple-600" />
+                  <h2 className="font-black text-slate-900 text-xs uppercase tracking-wider">
+                    JOY EARN ACTIVITY TASKS
+                  </h2>
+                </div>
+                <span className="text-[10px] font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-full border border-purple-100">
+                  {activityTasks.filter((t) => t.claimStatus === 'claimed').length}/{activityTasks.length} Verified
+                </span>
+              </div>
+
+              <div className="space-y-2">
+                {activityTasks.map((task) => {
+                  const pct = Math.min(100, Math.round((task.currentProgress / Math.max(1, task.targetProgress)) * 100));
+                  return (
+                    <motion.div
+                      key={task.id}
+                      initial={reducedMotion ? false : { opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: reducedMotion ? 0.05 : 0.2 }}
+                      className="p-3.5 rounded-2xl border border-purple-100 bg-gradient-to-br from-white via-purple-50/40 to-pink-50/40 shadow-2xs space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[9.5px] font-black uppercase px-2 py-0.5 rounded-full bg-purple-100 text-purple-800">
+                              {task.verificationMethod.replace('_', ' ')}
+                            </span>
+                            <span className="text-[10px] font-bold text-slate-500">
+                              Limit: {task.dailyLimit}/day • {task.weeklyLimit}/wk
+                            </span>
+                            {task.claimStatus === 'pending_verification' && (
+                              <span className="text-[9.5px] font-black px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                                Reward Pending Verification
+                              </span>
+                            )}
+                          </div>
+                          <h3 className="font-extrabold text-xs text-slate-900 mt-1">
+                            {seniorMode ? task.titleUr : task.title}
+                          </h3>
+                          <p className="text-[11px] text-slate-600 leading-snug mt-0.5">
+                            {seniorMode ? task.descriptionUr : task.description}
+                          </p>
+                          <p className="text-[10px] text-slate-500 mt-0.5">{task.conditions}</p>
+                        </div>
+
+                        <div className="shrink-0 text-right space-y-1">
+                          <div className="text-xs font-black text-[#ec0078]">+{task.points} Pts</div>
+                          {task.claimStatus === 'claimed' ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-extrabold text-[10px]">
+                              <CheckCircle2 className="w-3 h-3" />
+                              Claimed
+                            </span>
+                          ) : task.claimStatus === 'pending_verification' ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 font-extrabold text-[10px]">
+                              Pending
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                soundService.playClick();
+                                if (onLaunchActivityTask) {
+                                  onLaunchActivityTask(task);
+                                } else if (task.actionTab === 'learn') {
+                                  onDailyTaskAction('learn');
+                                } else if (task.actionTab === 'watch') {
+                                  onDailyTaskAction('watch');
+                                } else if (task.actionTab === 'home') {
+                                  handleClaimCheckin();
+                                }
+                              }}
+                              className="px-3 py-1 rounded-full bg-purple-600 hover:bg-purple-700 text-white font-black text-[11px] tap-bounce shadow-xs"
+                            >
+                              {seniorMode ? 'شروع' : 'Go'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <div className="flex-1 h-1.5 bg-purple-100 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-gradient-to-r from-purple-600 to-pink-500 rounded-full transition-all duration-300"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="text-[10px] font-bold text-slate-500 tabular-nums">
+                          {task.currentProgress}/{task.targetProgress}
+                        </span>
+                      </div>
+                      {task.rewardTxId && (
+                        <div className="text-[9px] font-mono text-slate-400 truncate">
+                          Tx: {task.rewardTxId}
+                        </div>
+                      )}
+                    </motion.div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
 
         {/* 4. BOTTOM PROMO BANNER ("Complete More Tasks / Get More Rewards!" + Explore) */}
@@ -543,7 +668,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <span className="text-xs font-black text-[#ec0078]">⭐ +30</span>
+                <span className="text-xs font-black text-[#ec0078]">⭐ +{wheelMaxPts} Max</span>
                 {isWheelDone ? (
                   <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-100 text-emerald-800 font-extrabold text-xs">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />

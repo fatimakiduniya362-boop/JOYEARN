@@ -1,0 +1,133 @@
+import React, { useEffect, useRef } from 'react';
+import { ShieldCheck } from 'lucide-react';
+import { ADMOB_CONFIG, adMobManager } from '../services/adMobService';
+
+export interface AdBannerSlotProps {
+  placement: 'home' | 'tasks' | 'learn' | 'vlogs';
+  variant?: 'adaptive_banner' | 'native_card';
+  userEmail?: string | null;
+  hasAdFree?: boolean;
+  seniorMode?: boolean;
+}
+
+/**
+ * Policy-Compliant Adaptive Banner / Native Slot:
+ * - Suppressed completely for owner account, Ad-Free mode, disabled config, or offline state.
+ * - Uses real Google AdSense (<ins class="adsbygoogle">) when web publisher ID + adsbygoogle exist.
+ * - Uses real Android AdMob adaptive unit metadata inside Android WebView / Capacitor.
+ * - Never fabricates impressions or clicks in browser preview.
+ */
+export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
+  placement,
+  variant = 'adaptive_banner',
+  userEmail = null,
+  hasAdFree = false,
+  seniorMode = false,
+}) => {
+  const adsenseRef = useRef<HTMLModElement | null>(null);
+  const pushedRef = useRef(false);
+
+  const config = adMobManager.getConfig();
+  const isExempt = adMobManager.isOwnerAdExempt(userEmail) || hasAdFree;
+  const sdkStatus = adMobManager.getSdkStatus();
+  const format = variant === 'native_card' ? 'native' : 'banner';
+  const unitId =
+    variant === 'native_card'
+      ? ADMOB_CONFIG.NATIVE_UNIT_ID
+      : ADMOB_CONFIG.BANNER_HOME_UNIT_ID;
+
+  useEffect(() => {
+    if (!config.adsEnabled || isExempt || sdkStatus === 'offline') {
+      pushedRef.current = false;
+      return;
+    }
+
+    adMobManager.transitionSlotState(format, 'loading');
+    adMobManager.recordAdRequest(format);
+
+    if (sdkStatus === 'web_adsense_ready' && !pushedRef.current && adsenseRef.current) {
+      try {
+        pushedRef.current = true;
+        const w = window as any;
+        (w.adsbygoogle = w.adsbygoogle || []).push({});
+        adMobManager.recordAdMatched(format);
+        adMobManager.recordAdLoaded(format);
+        adMobManager.markSlotLoaded(format);
+        adMobManager.recordImpression(format);
+      } catch (err: any) {
+        pushedRef.current = false;
+        adMobManager.scheduleSlotRetry(
+          format,
+          'LOAD_ERROR',
+          err?.message || 'Web AdSense slot push error',
+          Date.now(),
+          { errorCode: 'ADSENSE_PUSH_ERROR', errorDomain: 'joyearn.adsense' }
+        );
+      }
+    }
+
+    return () => {
+      pushedRef.current = false;
+      if (adMobManager.getSlotHealth()[format]?.state === 'ready') {
+        adMobManager.transitionSlotState(format, 'dismissed');
+      }
+    };
+  }, [config.adsEnabled, isExempt, sdkStatus, format, placement]);
+
+  if (!config.adsEnabled || isExempt || sdkStatus === 'offline') {
+    return null;
+  }
+
+  const isWebAdSense = sdkStatus === 'web_adsense_ready' && Boolean(ADMOB_CONFIG.PUBLISHER_ID);
+
+  return (
+    <aside
+      aria-label={seniorMode ? 'اشتہار' : 'Advertisement'}
+      data-ad-placement={placement}
+      data-ad-format={format}
+      className="relative z-10 w-full max-w-lg mx-auto px-4 py-1.5 overflow-hidden"
+    >
+      <div className="w-full min-h-[56px] bg-slate-100/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 shadow-xs">
+        <div className="flex items-center justify-between gap-2 mb-1">
+          <span className="px-1.5 py-0.5 bg-amber-400 text-slate-950 font-black text-[9px] rounded uppercase tracking-wider">
+            Ad
+          </span>
+          <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
+            <ShieldCheck className="w-3 h-3 text-emerald-500" />
+            <span>
+              {variant === 'native_card'
+                ? seniorMode
+                  ? 'فیملی اسپانسر کارڈ'
+                  : 'Sponsored • Native Unit'
+                : seniorMode
+                ? 'گوگل ایڈموب بینر'
+                : 'Adaptive Banner • Google AdMob'}
+            </span>
+          </span>
+        </div>
+
+        {isWebAdSense ? (
+          <ins
+            ref={adsenseRef as any}
+            className="adsbygoogle block w-full min-h-[50px]"
+            data-ad-client={ADMOB_CONFIG.PUBLISHER_ID}
+            data-ad-slot={unitId.split('/').pop() || ''}
+            data-ad-format="auto"
+            data-full-width-responsive="true"
+          />
+        ) : (
+          <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl bg-white/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300">
+            <span className="truncate font-semibold">
+              {sdkStatus === 'native_bridge_ready'
+                ? 'Android AdMob Native Slot Active'
+                : 'AdMob Adaptive Slot (Live inside Android App)'}
+            </span>
+            <span className="font-mono text-[9.5px] text-slate-400 shrink-0">
+              {unitId.slice(-10)}
+            </span>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};

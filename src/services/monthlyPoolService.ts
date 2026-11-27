@@ -1,14 +1,13 @@
 import {
-  OWNER_PERCENT,
   USERS_PERCENT,
   RESERVE_PERCENT,
   MAX_POINT_VALUE_USD,
   PAYOUT_FEE_PERCENT,
   POOL_CARRY_OVER,
 } from '../config/paymentConfig';
-import { WithdrawalRequest, MonthlyPoolRecord, AppUser } from '../types';
+import { WithdrawalRequest, MonthlyPoolRecord } from '../types';
 import { getFirestoreDB, isQuotaOrResourceExhausted, notifyServerBusy } from './firestoreService';
-import { doc, getDoc, setDoc, collection, getDocs, runTransaction, writeBatch } from 'firebase/firestore';
+import { doc, setDoc, collection, getDocs } from 'firebase/firestore';
 
 const MONTHLY_POOL_STORAGE_PREFIX = 'joyearn_monthly_pool_';
 

@@ -28,7 +28,6 @@ import {
   getPlayableVlogUrl,
   getLikedReelIds,
   getEffectiveReelLikeCount,
-  toggleReelLike,
   toggleVlogLike,
   getUserLikedVlogIds,
   getSavedReelIds,
@@ -37,6 +36,8 @@ import {
   addReelComment,
   getReelsRewardedToday,
   recordReelWatchReward,
+  getFollowedCreators,
+  toggleFollowCreator,
   MAX_DAILY_REEL_WATCH_REWARDS,
   REEL_WATCH_BONUS_POINTS,
 } from '../services/vlogService';
@@ -91,6 +92,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   const [likeCounts, setLikeCounts] = useState<Record<string, number>>({});
   const [savedIds, setSavedIds] = useState<string[]>(() => getSavedReelIds(uid));
   const [rewardedTodayIds, setRewardedTodayIds] = useState<string[]>(() => getReelsRewardedToday(uid));
+  const [followedCreators, setFollowedCreators] = useState<string[]>(() => getFollowedCreators(uid));
 
   // Comments bottom sheet state
   const [commentReel, setCommentReel] = useState<VlogItem | null>(null);
@@ -114,6 +116,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
     setLikedIds(getLikedReelIds(uid));
     setSavedIds(getSavedReelIds(uid));
     setRewardedTodayIds(getReelsRewardedToday(uid));
+    setFollowedCreators(getFollowedCreators(uid));
   }, [uid]);
 
   // Seed initial like counts map
@@ -225,7 +228,22 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
     });
   }, [activeIndex, pausedMap, isMuted, visibleReels, commentReel]);
 
-  // Watch-to-Earn 5s progress tracker per active reel
+  useEffect(() => {
+    const videosMap = videoRefs.current;
+    return () => {
+      Object.values(videosMap).forEach((vid) => {
+        if (vid) {
+          try {
+            vid.pause();
+            vid.removeAttribute('src');
+            vid.load();
+          } catch {}
+        }
+      });
+    };
+  }, []);
+
+  // Watch activity 5s progress tracker per active reel (non-cash Activity XP)
   useEffect(() => {
     setWatchSecondsOnActive(0);
     if (!activeReel || pausedMap[activeReel.id] || commentReel) return;
@@ -243,8 +261,8 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
             onEarnPoints?.(REEL_WATCH_BONUS_POINTS, `Watched Reel: ${activeReel.title}`);
             showToast(
               seniorMode
-                ? `+${REEL_WATCH_BONUS_POINTS} جوائز پوائنٹس ملے!`
-                : `+${REEL_WATCH_BONUS_POINTS} JP earned for watching Reel!`
+                ? `+${REEL_WATCH_BONUS_POINTS} ایکٹیویٹی XP ملے!`
+                : `+${REEL_WATCH_BONUS_POINTS} Activity XP earned!`
             );
           }
         }
@@ -720,7 +738,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                       <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-rose-500 to-pink-600 flex items-center justify-center text-xs font-black text-white shrink-0 border border-white/25">
                         {reel.creatorName.charAt(0).toUpperCase()}
                       </div>
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="text-xs font-black text-white truncate">
                           {reel.creatorName}
                         </div>
@@ -738,6 +756,33 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                           </span>
                         </div>
                       </div>
+                      {(() => {
+                        const creatorKey =
+                          reel.uid && reel.uid !== 'system_curated' ? reel.uid : reel.creatorName;
+                        const isFollowing = followedCreators.includes(creatorKey);
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              soundService.playClick();
+                              const res = toggleFollowCreator(creatorKey, uid);
+                              setFollowedCreators(res.creators);
+                              showToast(
+                                res.following
+                                  ? `Following ${reel.creatorName}`
+                                  : `Unfollowed ${reel.creatorName}`
+                              );
+                            }}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold shrink-0 transition-colors ${
+                              isFollowing
+                                ? 'bg-white/20 text-white border border-white/30'
+                                : 'bg-[#ec0078] text-white'
+                            }`}
+                          >
+                            {isFollowing ? 'Following' : 'Follow'}
+                          </button>
+                        );
+                      })()}
                     </div>
 
                     {/* Title & Expandable Description */}

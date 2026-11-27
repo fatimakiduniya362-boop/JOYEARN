@@ -11,7 +11,7 @@ import { getFirestoreDB } from './firestoreService';
 import { readLocalPointsVault, writeLocalPointsVault } from './pointsLedgerService';
 
 export const POINTS_RESET_MIGRATION_ID = 'points_reset_2026_11_v1';
-const OWNER_EMAIL = 'romeelajutt23@gmail.com';
+const OWNER_EMAIL = 'joyearnlearner@gmail.com';
 
 export interface PointsResetBackupRecord {
   uid: string;
@@ -184,7 +184,7 @@ export async function getCloudPointsResetMigrationStatus(): Promise<PointsResetM
 }
 
 /**
- * Controlled ONE-TIME Firestore database migration (Owner-only: romeelajutt23@gmail.com).
+ * Controlled ONE-TIME Firestore database migration (Owner-only: joyearnlearner@gmail.com).
  * 1. Verifies migration has not already completed.
  * 2. Backs up every user's pre-reset balances into /migration_backups/{migrationId}/users/{uid}.
  * 3. Sets current available points balance to 0 while preserving reward_ledger, referrals,
@@ -199,7 +199,7 @@ export async function executeOwnerPointsResetMigration(ownerEmail: string | null
   error?: string;
 }> {
   if (!ownerEmail || ownerEmail.trim().toLowerCase() !== OWNER_EMAIL) {
-    return { ok: false, usersBackedUp: 0, usersReset: 0, error: 'Only verified owner romeelajutt23@gmail.com may run this migration.' };
+    return { ok: false, usersBackedUp: 0, usersReset: 0, error: 'Only verified owner joyearnlearner@gmail.com may run this migration.' };
   }
 
   const db = getFirestoreDB();
@@ -308,7 +308,7 @@ export async function executeOwnerPointsResetMigration(ownerEmail: string | null
 }
 
 /**
- * Rollback plan implementation (Owner-only: romeelajutt23@gmail.com).
+ * Rollback plan implementation (Owner-only: joyearnlearner@gmail.com).
  * Restores all backed-up user balances from /migration_backups/{migrationId}/users/*.
  */
 export async function rollbackOwnerPointsResetMigration(ownerEmail: string | null | undefined): Promise<{
@@ -317,7 +317,7 @@ export async function rollbackOwnerPointsResetMigration(ownerEmail: string | nul
   error?: string;
 }> {
   if (!ownerEmail || ownerEmail.trim().toLowerCase() !== OWNER_EMAIL) {
-    return { ok: false, usersRestored: 0, error: 'Only verified owner romeelajutt23@gmail.com may roll back this migration.' };
+    return { ok: false, usersRestored: 0, error: 'Only verified owner joyearnlearner@gmail.com may roll back this migration.' };
   }
 
   const db = getFirestoreDB();

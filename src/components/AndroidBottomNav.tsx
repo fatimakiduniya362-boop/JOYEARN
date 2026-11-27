@@ -1,5 +1,6 @@
 import React from 'react';
 import { Home, BookOpen, CheckSquare, Wallet, Video } from 'lucide-react';
+import { motion } from 'motion/react';
 import { hapticService } from '../services/haptics';
 
 interface AndroidBottomNavProps {
@@ -7,6 +8,7 @@ interface AndroidBottomNavProps {
   onSelectTab: (tab: 'home' | 'watch' | 'vlogs' | 'learn' | 'tasks' | 'wallet' | 'badges') => void;
   seniorMode: boolean;
   uncompletedTasksCount: number;
+  reducedMotion?: boolean;
 }
 
 export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
@@ -14,6 +16,7 @@ export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
   onSelectTab,
   seniorMode,
   uncompletedTasksCount,
+  reducedMotion = false,
 }) => {
   const tabs = [
     {
@@ -61,25 +64,38 @@ export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
         const IconComponent = tab.icon;
 
         return (
-          <button
+          <motion.button
             key={tab.id}
             type="button"
+            whileTap={reducedMotion ? undefined : { scale: 0.94 }}
             onClick={() => handleTabClick(tab.id)}
             aria-label={tab.label}
-            className="flex-1 flex flex-col items-center justify-center relative py-1 transition-all select-none tap-bounce group"
+            aria-current={isActive ? 'page' : undefined}
+            className="flex-1 flex flex-col items-center justify-center relative py-1 select-none group"
           >
             <div
-              className={`w-12 h-7 rounded-full flex items-center justify-center transition-all ${
+              className={`relative w-12 h-7 rounded-full flex items-center justify-center transition-colors ${
                 isActive
-                  ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 scale-105 shadow-xs'
+                  ? 'text-rose-600 dark:text-rose-400'
                   : 'text-gray-500 dark:text-gray-400 group-hover:text-rose-600 hover:bg-pink-50/70'
               }`}
             >
-              <IconComponent className="w-[18px] h-[18px]" strokeWidth={isActive ? 2.4 : 2} />
+              {isActive && (
+                <motion.span
+                  layoutId={reducedMotion ? undefined : 'bottomNavPill'}
+                  transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                  className="absolute inset-0 rounded-full bg-rose-100 dark:bg-rose-950/70 shadow-xs"
+                />
+              )}
+              <IconComponent className="w-[18px] h-[18px] relative z-10" strokeWidth={isActive ? 2.4 : 2} />
               {tab.badge && (
-                <span className="absolute top-0 right-2.5 w-4 h-4 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center border-2 border-white shadow-xs">
+                <motion.span
+                  initial={reducedMotion ? false : { scale: 0.75 }}
+                  animate={{ scale: 1 }}
+                  className="absolute -top-0.5 right-0.5 z-20 w-4 h-4 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center border-2 border-white dark:border-slate-900 shadow-xs"
+                >
                   {tab.badge}
-                </span>
+                </motion.span>
               )}
             </div>
 
@@ -90,7 +106,7 @@ export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
             >
               {seniorMode ? tab.urduLabel : tab.label}
             </span>
-          </button>
+          </motion.button>
         );
       })}
     </nav>

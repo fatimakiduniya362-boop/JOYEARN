@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { motion } from 'motion/react';
 import {
   X,
   Play,
@@ -50,6 +51,8 @@ import {
   resolveVideoPlaybackPolicy,
   buildYouTubeEmbedUrl,
 } from '../services/dataSaverService';
+import { validateSelectedMediaFile } from '../services/cameraPermissionService';
+import { adMobManager } from '../services/adMobService';
 
 interface VlogsSectionProps {
   isOpen: boolean;
@@ -93,12 +96,12 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
   const { success, warning } = useHaptics();
 
   // Top Level Navigation: "videos" (redesigned pink-and-white Watch/Vlogs feed) vs "vlogs" (Community upload studio)
-  const [mainSection, setMainSection] = useState<'videos' | 'vlogs'>('videos');
+  const [mainSection, setMainSection] = useState<'videos' | 'vlogs'>(
+    initialTab === 'vlogs' ? 'vlogs' : 'videos'
+  );
 
   useEffect(() => {
-    if (initialTab === 'videos' || initialTab === 'vlogs') {
-      setMainSection('videos');
-    }
+    setMainSection(initialTab === 'vlogs' ? 'vlogs' : 'videos');
   }, [initialTab]);
 
   const [activeTab, setActiveTab] = useState<'feed' | 'reels' | 'share' | 'myVlogs'>('feed');
@@ -122,13 +125,16 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
   const [customThumbnailUrl, setCustomThumbnailUrl] = useState<string | null>(null);
   const [processingVideo, setProcessingVideo] = useState<boolean>(false);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const activeInlineVideoRef = React.useRef<HTMLVideoElement | null>(null);
 
   const [vlogTitle, setVlogTitle] = useState('');
   const [vlogDesc, setVlogDesc] = useState('');
-  const [vlogCat, setVlogCat] = useState<VlogCategory>('cooking');
-  const [hasPermission, setHasPermission] = useState(false);
+  const [vlogCat, setVlogCat] = useState<VlogCategory>('other');
+  const [hasPermission, setHasPermission] = useState(true);
+  const [showMoreOptions, setShowMoreOptions] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [submitSuccess, setSubmitSuccess] = useState<VlogItem | null>(null);
   const [showTutorialTip, setShowTutorialTip] = useState(false);
 
@@ -220,7 +226,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
     }
   }, [isOpen, currentUser?.uid, refreshTrigger]);
 
-  // Resolve active playable URL for activePlayingVlog
+  // Resolve active playable URL for activePlayingVlog & stop stale inline decoders on switch/close
   useEffect(() => {
     let active = true;
     if (activePlayingVlog) {
@@ -237,12 +243,41 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
         setActivePlayingNativeUrl(null);
       }
     } else {
+      if (activeInlineVideoRef.current) {
+        try {
+          activeInlineVideoRef.current.pause();
+          activeInlineVideoRef.current.removeAttribute('src');
+          activeInlineVideoRef.current.load();
+        } catch {}
+      }
       setActivePlayingNativeUrl(null);
     }
     return () => {
       active = false;
     };
   }, [activePlayingVlog]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setActivePlayingVlog(null);
+      if (activeInlineVideoRef.current) {
+        try {
+          activeInlineVideoRef.current.pause();
+          activeInlineVideoRef.current.removeAttribute('src');
+          activeInlineVideoRef.current.load();
+        } catch {}
+      }
+    }
+    return () => {
+      if (activeInlineVideoRef.current) {
+        try {
+          activeInlineVideoRef.current.pause();
+          activeInlineVideoRef.current.removeAttribute('src');
+          activeInlineVideoRef.current.load();
+        } catch {}
+      }
+    };
+  }, [isOpen]);
 
   // Derived YouTube Preview ID from Form Input (Optional)
   const previewVideoId = useMemo(() => {
@@ -257,19 +292,18 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
     soundService.playClick();
     setFormError(null);
 
-    // Format validation
-    if (!file.type.startsWith('video/') && !/\.(mp4|webm|mov|m4v|ogg|ogv)$/i.test(file.name)) {
-      setFormError('Please select a valid video file format (MP4, WebM, MOV, or OGG).');
+    // Format & size validation via centralized validator
+    const validation = validateSelectedMediaFile(file, 'video', 150);
+    if (!validation.valid) {
+      setFormError(validation.error || 'Please select a valid video file format (MP4, WebM, MOV, or OGG).');
       warning();
       return;
     }
 
-    // Size validation: generous 150MB limit for short & long videos
-    const sizeMb = file.size / (1024 * 1024);
-    if (sizeMb > 150) {
-      setFormError(`Video file size (${sizeMb.toFixed(1)} MB) exceeds the maximum limit of 150 MB. Please choose a smaller video.`);
-      warning();
-      return;
+    if (nativeVideoPreviewUrl && nativeVideoPreviewUrl.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(nativeVideoPreviewUrl);
+      } catch {}
     }
 
     setProcessingVideo(true);
@@ -304,57 +338,6 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
     }
   };
 
-  // Handle direct video capture/selection from top-right Camera & Gallery shortcuts in WatchPage
-  const handleQuickVideoSelected = async (file: File, source: 'camera' | 'gallery') => {
-    setMainSection('vlogs');
-    setActiveTab('share');
-    soundService.playClick();
-    setFormError(null);
-
-    if (!file.type.startsWith('video/') && !/\.(mp4|webm|mov|m4v|ogg|ogv|3gp|mkv)$/i.test(file.name)) {
-      setFormError('Please select or record a valid video file (MP4, WebM, MOV, or 3GP).');
-      warning();
-      return;
-    }
-
-    const sizeMb = file.size / (1024 * 1024);
-    if (sizeMb > 150) {
-      setFormError(`Video file size (${sizeMb.toFixed(1)} MB) exceeds the 150 MB limit. Please choose a shorter video.`);
-      warning();
-      return;
-    }
-
-    setProcessingVideo(true);
-    try {
-      const metadata = await getVideoMetadata(file);
-      const thumbnail = await generateVideoThumbnail(file);
-      const previewUrl = URL.createObjectURL(file);
-
-      setNativeVideoFile(file);
-      setNativeVideoBlob(file);
-      setNativeVideoPreviewUrl(previewUrl);
-      setVideoDuration(metadata.formattedDuration);
-      setIsShortVideo(metadata.isShort);
-      setVideoSizeMb(metadata.sizeMb);
-      if (thumbnail) {
-        setCustomThumbnailUrl(thumbnail);
-      }
-      if (!vlogTitle.trim()) {
-        const defaultName =
-          source === 'camera'
-            ? `My Vlog ${new Date().toLocaleDateString()}`
-            : file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ').slice(0, 80);
-        setVlogTitle(defaultName);
-      }
-      success();
-    } catch (err: any) {
-      console.warn('Error processing selected video:', err);
-      setFormError('Could not process the selected video. Please try another video.');
-      warning();
-    } finally {
-      setProcessingVideo(false);
-    }
-  };
 
   const handleClearNativeVideo = () => {
     soundService.playClick();
@@ -465,6 +448,8 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
     }
 
     setSubmitting(true);
+    setUploadProgress(hasNative ? 5 : 0);
+    adMobManager.setWorkflowBusy('upload', true);
     try {
       const res = await submitVlog({
         uid: currentUser.uid,
@@ -479,9 +464,11 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
         duration: videoDuration || undefined,
         isShort: isShortVideo,
         fileSizeMb: videoSizeMb || undefined,
+        onUploadProgress: (pct) => setUploadProgress(Math.min(100, Math.max(0, Math.round(pct)))),
       });
 
       if (res.success && res.vlog) {
+        setUploadProgress(100);
         soundService.playFanfare();
         success();
         setSubmitSuccess(res.vlog);
@@ -489,7 +476,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
         setVlogTitle('');
         setVlogDesc('');
         handleClearNativeVideo();
-        setHasPermission(false);
+        setHasPermission(true);
         await loadMySubmittedVlogs();
         setTimeout(() => {
           setSubmitSuccess(null);
@@ -504,7 +491,9 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
       soundService.playWrong();
       setFormError(err?.message || 'Error saving vlog. Please try again.');
     } finally {
+      adMobManager.setWorkflowBusy('upload', false);
       setSubmitting(false);
+      setUploadProgress(0);
     }
   };
 
@@ -562,7 +551,8 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
           onOpenProfile={onOpenProfile}
           unreadNotificationCount={unreadNotificationCount}
           onOpenLiveCamera={onOpenLiveCamera}
-          onQuickVideoSelected={handleQuickVideoSelected}
+          onOpenAuth={onOpenAuth}
+          refreshTrigger={refreshTrigger}
           onOpenCommunityUpload={() => {
             setMainSection('vlogs');
             setActiveTab('share');
@@ -843,6 +833,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                       );
                       return (
                         <video
+                          ref={activeInlineVideoRef}
                           src={activePlayingNativeUrl || activePlayingVlog.videoUrl}
                           controls
                           preload={vlogPolicy.preloadMode}
@@ -904,11 +895,16 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                 </div>
               ) : (
                 <div className="space-y-4">
-                  {displayedVlogs.map((vlog) => {
+                  {displayedVlogs.map((vlog, idx) => {
                     return (
                       <React.Fragment key={vlog.id}>
                         {/* Vlog Card */}
-                        <div className="bg-slate-950 rounded-3xl border border-slate-800/90 overflow-hidden shadow-md hover:border-slate-700 transition-all">
+                        <motion.div
+                          initial={{ opacity: 0, y: 10 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ duration: 0.22, delay: Math.min(idx * 0.03, 0.25) }}
+                          className="bg-slate-950 rounded-3xl border border-slate-800/90 overflow-hidden shadow-md hover:border-slate-700 transition-all"
+                        >
                           {/* Thumbnail / Play Click Area */}
                           <div
                             onClick={() => {
@@ -990,9 +986,12 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
 
                               {/* Actions: Real Synchronized Like + Reel + Report + Block */}
                               <div className="flex items-center gap-2 shrink-0">
-                                <button
+                                <motion.button
                                   type="button"
                                   disabled={likingId === vlog.id}
+                                  whileTap={{ scale: 0.92 }}
+                                  animate={likedIds.has(vlog.id) ? { scale: [1, 1.12, 1] } : undefined}
+                                  transition={{ duration: 0.25 }}
                                   onClick={() => handleToggleLike(vlog)}
                                   className={`px-2 py-1 rounded-full flex items-center gap-1 text-[11px] font-black transition-all tap-bounce ${
                                     likedIds.has(vlog.id)
@@ -1005,7 +1004,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                                     className={`w-3.5 h-3.5 ${likedIds.has(vlog.id) ? 'fill-rose-500 text-rose-500' : ''}`}
                                   />
                                   <span className="tabular-nums">{vlog.likeCount || 0}</span>
-                                </button>
+                                </motion.button>
 
                                 {vlog.isShort && (
                                   <button
@@ -1044,7 +1043,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                               </div>
                             </div>
                           </div>
-                        </div>
+                        </motion.div>
 
                       </React.Fragment>
                     );
@@ -1070,11 +1069,11 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
           )}
 
           {/* =====================================================================
-              VIEW 2: SHARE A VLOG FORM (Native Upload / Camera / Optional YouTube)
+              VIEW 2: CREATE VLOG (Record Video | Choose from Gallery -> Preview -> Title & Description -> Upload Video)
              ===================================================================== */}
           {activeTab === 'share' && (
             <div className="space-y-4">
-              {/* Hidden Native File Input */}
+              {/* Dedicated Gallery Picker Input (NEVER opens Camera) */}
               <input
                 ref={fileInputRef}
                 type="file"
@@ -1083,49 +1082,34 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                 onChange={handleNativeVideoSelect}
               />
 
-              {/* Strict Community Safety Banner */}
-              <div className="p-3 bg-gradient-to-r from-rose-950/70 via-slate-900 to-amber-950/70 rounded-2xl border border-rose-800/60 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
-                  <div className="min-w-0">
-                    <h5 className="font-bold text-xs text-white">All-Ages Family Community</h5>
-                    <p className="text-[10px] text-slate-300 truncate">
-                      Zero tolerance for vulgarity, nudity, or inappropriate content.
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundService.playClick();
-                    setShowGuidelinesModal(true);
-                  }}
-                  className="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-[11px] shrink-0 tap-bounce"
-                >
-                  View Rules
-                </button>
-              </div>
-
-              {/* Native Video Upload & Recording Launchpad */}
+              {/* Video Source Selection / Preview Card */}
               <div className="p-4 bg-slate-950 rounded-3xl border border-slate-800 space-y-3">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-black text-white flex items-center gap-1.5">
                     <Film className="w-4 h-4 text-pink-500" />
-                    Attach Video File or Record Live
+                    {seniorMode ? 'نیا وی لاگ بنائیں' : 'Create Vlog'}
                   </span>
-                  <span className="text-[10px] font-bold text-pink-400 uppercase">
-                    Shorts & Long Videos
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundService.playClick();
+                      setShowGuidelinesModal(true);
+                    }}
+                    className="text-[11px] text-slate-400 hover:text-white font-bold flex items-center gap-1"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Guidelines</span>
+                  </button>
                 </div>
 
                 {nativeVideoPreviewUrl ? (
-                  /* Attached Native Video Preview Card */
+                  /* Clean Video Preview Card */
                   <div className="p-3 bg-slate-900/90 rounded-2xl border border-pink-500/40 space-y-2.5 animate-fadeIn">
                     <div className="flex items-center justify-between text-xs">
                       <div className="flex items-center gap-2">
                         <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                        <span className="font-bold text-white text-xs truncate max-w-[200px]">
-                          {nativeVideoFile?.name || 'Live Camera Video'}
+                        <span className="font-bold text-white text-xs">
+                          {videoDuration ? `Video Ready • ${videoDuration}` : 'Video Ready'}
                         </span>
                       </div>
                       <button
@@ -1133,7 +1117,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                         onClick={handleClearNativeVideo}
                         className="text-xs text-rose-400 hover:text-rose-300 font-bold flex items-center gap-1 tap-bounce"
                       >
-                        <Trash2 className="w-3.5 h-3.5" /> Remove
+                        <Trash2 className="w-3.5 h-3.5" /> Change Video
                       </button>
                     </div>
 
@@ -1145,27 +1129,27 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                         className="w-full h-full object-contain bg-black"
                       />
                     </div>
-
-                    <div className="flex items-center gap-2 pt-1 flex-wrap text-[11px]">
-                      {videoDuration && (
-                        <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-200 font-mono font-bold">
-                          ⏱️ {videoDuration}
-                        </span>
-                      )}
-                      <span className={`px-2 py-0.5 rounded-md font-bold ${isShortVideo ? 'bg-rose-950 text-rose-300 border border-rose-800' : 'bg-blue-950 text-blue-300 border border-blue-800'}`}>
-                        {isShortVideo ? '⚡ Short Video (≤60s)' : '📹 Standard Video'}
-                      </span>
-                      {videoSizeMb > 0 && (
-                        <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 font-mono text-[10px]">
-                          {videoSizeMb.toFixed(1)} MB
-                        </span>
-                      )}
-                    </div>
                   </div>
                 ) : (
-                  /* Video Input Button (Device File Upload) */
-                  <div className="grid grid-cols-1 gap-2.5">
-                    {/* Device Gallery Upload Button */}
+                  /* Clean 2-Option Selector: Record Video (Camera) vs Choose from Gallery */
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {onOpenLiveCamera && (
+                      <button
+                        type="button"
+                        disabled={processingVideo}
+                        onClick={handleLaunchCamera}
+                        className="p-3.5 bg-gradient-to-r from-[#ff1b8d] to-[#ec0078] hover:brightness-105 rounded-2xl flex items-center gap-3 text-left tap-bounce transition-all disabled:opacity-50 shadow-md"
+                      >
+                        <div className="w-10 h-10 rounded-xl bg-white/20 text-white flex items-center justify-center shrink-0">
+                          <Video className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <h6 className="font-black text-xs text-white">Record Video</h6>
+                          <p className="text-[10px] text-pink-100">Open live camera</p>
+                        </div>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       disabled={processingVideo}
@@ -1179,8 +1163,8 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                         <Upload className="w-5 h-5" />
                       </div>
                       <div className="min-w-0">
-                        <h6 className="font-black text-xs text-white">Upload from Device</h6>
-                        <p className="text-[10px] text-slate-400">Select MP4, MOV, or WebM from your files</p>
+                        <h6 className="font-black text-xs text-white">Choose from Gallery</h6>
+                        <p className="text-[10px] text-slate-400">Pick video from device</p>
                       </div>
                     </button>
                   </div>
@@ -1189,201 +1173,152 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                 {processingVideo && (
                   <div className="p-3 bg-slate-900 rounded-xl text-center text-xs text-pink-300 flex items-center justify-center gap-2">
                     <RefreshCw className="w-4 h-4 animate-spin text-pink-500" />
-                    <span>Processing video format and generating thumbnail...</span>
+                    <span>Preparing video preview...</span>
                   </div>
                 )}
               </div>
 
-              {/* YouTube Tutorial Tip Box */}
-              {showTutorialTip && (
-                <div className="bg-indigo-950/70 border border-indigo-800/80 rounded-3xl p-4 space-y-2 relative">
-                  <button
-                    onClick={() => setShowTutorialTip(false)}
-                    className="absolute top-3 right-3 text-indigo-400 hover:text-white text-xs font-bold"
-                  >
-                    ✕
-                  </button>
-                  <div className="flex items-center gap-2 text-indigo-300 font-extrabold text-xs">
-                    <Info className="w-4 h-4 text-indigo-400" />
-                    <span>Tutorial: How to use YouTube link (Optional)</span>
-                  </div>
-                  <ol className="text-xs text-indigo-200/90 list-decimal list-inside space-y-1 font-medium leading-relaxed pl-1">
-                    <li>Upload your video to YouTube.</li>
-                    <li>Set visibility to <strong>Public</strong> or <strong>Unlisted</strong>.</li>
-                    <li>Turn ON <strong>&ldquo;Allow embedding&rdquo;</strong> in advanced settings.</li>
-                    <li>Paste the link below. YouTube link is optional if you uploaded a video directly.</li>
-                  </ol>
-                </div>
-              )}
-
-              {/* Daily Submission Counter Badge */}
-              <div className="flex items-center justify-between p-3 bg-slate-950 rounded-2xl border border-slate-800 text-xs">
-                <span className="text-slate-400">Submissions Today:</span>
-                <span className="font-black text-amber-400">
-                  {getSubmissionsCountToday()}/2 Daily Limit
-                </span>
-              </div>
-
-              {/* The Form */}
+              {/* Simplified Form: Title & Description First */}
               <form onSubmit={handleSubmitVlog} className="space-y-4">
-                {/* 0. Format Toggle: Standard Vlog vs Short Reel */}
-                <div className="space-y-1.5">
-                  <label className="text-xs font-black text-slate-200 block">
-                    {seniorMode ? 'ویڈیو فارمیٹ' : 'Post Format'}
-                  </label>
-                  <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-950 rounded-2xl border border-slate-800">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundService.playClick();
-                        setIsShortVideo(false);
-                      }}
-                      className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
-                        !isShortVideo
-                          ? 'bg-slate-800 text-white shadow-xs'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      <Video className="w-3.5 h-3.5" />
-                      <span>Standard Vlog</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundService.playClick();
-                        setIsShortVideo(true);
-                      }}
-                      className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
-                        isShortVideo
-                          ? 'bg-gradient-to-r from-pink-600 to-rose-600 text-white shadow-xs'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      <Clapperboard className="w-3.5 h-3.5" />
-                      <span>Short Reel (≤60s)</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* 1. YouTube Link (COMPLETELY OPTIONAL) */}
+                {/* 1. Title */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs">
-                    <label className="font-black text-slate-200 flex items-center gap-1.5">
-                      <span>YouTube Video Link (Optional)</span>
-                      <span className="text-[10px] font-normal px-2 py-0.5 rounded-full bg-slate-800 text-slate-400">
-                        Optional
-                      </span>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setShowTutorialTip(!showTutorialTip)}
-                      className="text-[10px] text-pink-400 hover:text-pink-300 font-bold"
-                    >
-                      {showTutorialTip ? 'Hide Tutorial' : 'Show Tutorial'}
-                    </button>
-                  </div>
-                  <input
-                    type="url"
-                    value={youtubeUrl}
-                    onChange={(e) => setYoutubeUrl(e.target.value)}
-                    placeholder="https://www.youtube.com/watch?v=... (Optional if video attached)"
-                    className="w-full bg-slate-950 border border-slate-800 focus:border-pink-500 rounded-2xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 outline-none transition-colors"
-                  />
-
-                  {/* Thumbnail Live Preview if YouTube URL is provided */}
-                  {previewVideoId ? (
-                    <div className="mt-2 p-2.5 bg-slate-950 rounded-2xl border border-emerald-500/40 space-y-2 animate-fadeIn">
-                      <div className="flex items-center gap-2 text-xs font-bold text-emerald-400">
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Valid YouTube Video ID: {previewVideoId}</span>
-                      </div>
-                      <div className="aspect-video w-full rounded-xl overflow-hidden bg-black relative border border-slate-800">
-                        <img
-                          src={`https://i.ytimg.com/vi/${previewVideoId}/hqdefault.jpg`}
-                          alt="Thumbnail preview"
-                          className="w-full h-full object-cover"
-                        />
-                        <div className="absolute inset-0 bg-black/20 flex items-center justify-center">
-                          <span className="text-xs font-black px-2.5 py-1 bg-black/70 rounded-full text-white">
-                            Automatic Thumbnail Preview
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  ) : youtubeUrl.trim().length > 5 ? (
-                    <p className="text-[11px] text-rose-400">
-                      Could not extract YouTube ID. Please verify the URL or clear this field.
-                    </p>
-                  ) : null}
-                </div>
-
-                {/* 2. Vlog Title */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <label className="font-black text-slate-200">Vlog Title *</label>
+                    <label className="font-black text-slate-200">Title *</label>
                     <span className={`text-[10px] font-mono ${vlogTitle.length > 70 ? 'text-amber-400' : 'text-slate-400'}`}>
-                      {vlogTitle.length}/80 max
+                      {vlogTitle.length}/80
                     </span>
                   </div>
                   <input
                     type="text"
                     value={vlogTitle}
                     onChange={(e) => setVlogTitle(e.target.value.slice(0, 80))}
-                    placeholder="e.g., Quick Cooking Tips for Healthy Vegetables"
+                    placeholder="Enter a clear title for your vlog..."
                     maxLength={80}
                     className="w-full bg-slate-950 border border-slate-800 focus:border-pink-500 rounded-2xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 outline-none transition-colors"
                     required
                   />
                 </div>
 
-                {/* 3. Short Description */}
+                {/* 2. Description */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs">
-                    <label className="font-black text-slate-200">Short Description</label>
+                    <label className="font-black text-slate-200">Description</label>
                     <span className={`text-[10px] font-mono ${vlogDesc.length > 270 ? 'text-amber-400' : 'text-slate-400'}`}>
-                      {vlogDesc.length}/300 max
+                      {vlogDesc.length}/300
                     </span>
                   </div>
                   <textarea
                     value={vlogDesc}
                     onChange={(e) => setVlogDesc(e.target.value.slice(0, 300))}
-                    placeholder="Explain what learners will discover in your vlog..."
+                    placeholder="Write a short description or caption..."
                     maxLength={300}
                     rows={3}
                     className="w-full bg-slate-950 border border-slate-800 focus:border-pink-500 rounded-2xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 outline-none resize-none transition-colors"
                   />
                 </div>
 
-                {/* 4. Category Dropdown */}
-                <div className="space-y-1.5">
-                  <label className="text-xs font-black text-slate-200">Vlog Category *</label>
-                  <select
-                    value={vlogCat}
-                    onChange={(e) => setVlogCat(e.target.value as VlogCategory)}
-                    className="w-full bg-slate-950 border border-slate-800 focus:border-pink-500 rounded-2xl px-3.5 py-2.5 text-xs text-white outline-none cursor-pointer"
+                {/* Optional Advanced Options (YouTube Link, Category, Format) */}
+                <div className="rounded-2xl border border-slate-800 bg-slate-950/70 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowMoreOptions((prev) => !prev)}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-bold text-slate-300 hover:text-white"
                   >
-                    {VLOG_CATEGORIES.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.icon} {c.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* 5. Mandatory Safety Checkbox */}
-                <div className="p-3.5 bg-slate-950 rounded-2xl border border-rose-800/40 space-y-2">
-                  <label className="flex items-start gap-2.5 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={hasPermission}
-                      onChange={(e) => setHasPermission(e.target.checked)}
-                      className="mt-0.5 rounded text-pink-600 focus:ring-0 w-4 h-4 cursor-pointer accent-pink-600 shrink-0"
-                      required
-                    />
-                    <span className="text-xs text-slate-300 leading-snug">
-                      I confirm this video is 100% family-friendly, adheres to all Community Safety Guidelines, contains no vulgarity, nudity, profanity, or inappropriate content, and is suitable for all ages.
+                    <span>Optional: Category &amp; YouTube Link</span>
+                    <span className="text-[10px] text-pink-400">
+                      {showMoreOptions ? 'Hide' : `Show (${getSubmissionsCountToday()}/5 today)`}
                     </span>
-                  </label>
+                  </button>
+
+                  {showMoreOptions && (
+                    <div className="px-3.5 pb-3.5 pt-1 space-y-3 border-t border-slate-800/80">
+                      {showTutorialTip && (
+                        <div className="bg-indigo-950/70 border border-indigo-800/80 rounded-2xl p-3 space-y-1.5 relative">
+                          <button
+                            type="button"
+                            onClick={() => setShowTutorialTip(false)}
+                            className="absolute top-2.5 right-2.5 text-indigo-400 hover:text-white text-xs font-bold"
+                          >
+                            ✕
+                          </button>
+                          <div className="flex items-center gap-2 text-indigo-300 font-extrabold text-xs">
+                            <Info className="w-4 h-4 text-indigo-400" />
+                            <span>How to use an optional YouTube link</span>
+                          </div>
+                          <ol className="text-[11px] text-indigo-200/90 list-decimal list-inside space-y-0.5">
+                            <li>Set visibility to Public or Unlisted with embedding enabled.</li>
+                            <li>Paste the YouTube URL below if not uploading a video file.</li>
+                          </ol>
+                        </div>
+                      )}
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <label className="font-bold text-slate-300">YouTube Link (Optional)</label>
+                          <button
+                            type="button"
+                            onClick={() => setShowTutorialTip(!showTutorialTip)}
+                            className="text-[10px] text-pink-400 hover:text-pink-300 font-bold"
+                          >
+                            {showTutorialTip ? 'Hide Tip' : 'Tip'}
+                          </button>
+                        </div>
+                        <input
+                          type="url"
+                          value={youtubeUrl}
+                          onChange={(e) => setYoutubeUrl(e.target.value)}
+                          placeholder="https://www.youtube.com/watch?v=..."
+                          className="w-full bg-slate-900 border border-slate-800 focus:border-pink-500 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                        />
+                        {previewVideoId && (
+                          <div className="flex items-center gap-2 text-[11px] font-bold text-emerald-400">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>YouTube video ready</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold text-slate-300">Category</label>
+                          <select
+                            value={vlogCat}
+                            onChange={(e) => setVlogCat(e.target.value as VlogCategory)}
+                            className="w-full bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-white outline-none"
+                          >
+                            {VLOG_CATEGORIES.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.icon} {c.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold text-slate-300">Format</label>
+                          <button
+                            type="button"
+                            onClick={() => setIsShortVideo((prev) => !prev)}
+                            className="w-full bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-white font-bold flex items-center justify-center gap-1"
+                          >
+                            {isShortVideo ? <Clapperboard className="w-3.5 h-3.5 text-pink-400" /> : <Video className="w-3.5 h-3.5 text-slate-400" />}
+                            <span>{isShortVideo ? 'Short Reel' : 'Standard Vlog'}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <label className="flex items-start gap-2 cursor-pointer select-none pt-1">
+                        <input
+                          type="checkbox"
+                          checked={hasPermission}
+                          onChange={(e) => setHasPermission(e.target.checked)}
+                          className="mt-0.5 rounded text-pink-600 focus:ring-0 w-4 h-4 cursor-pointer accent-pink-600 shrink-0"
+                        />
+                        <span className="text-[11px] text-slate-400 leading-snug">
+                          Family-friendly content compliant with Community Safety Guidelines.
+                        </span>
+                      </label>
+                    </div>
+                  )}
                 </div>
 
                 {formError && (
@@ -1393,10 +1328,25 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                   </div>
                 )}
 
+                {submitting && (
+                  <div className="p-3 bg-slate-900/90 border border-pink-500/30 rounded-2xl space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] font-bold text-pink-200">
+                      <span>Uploading video to Cloud Storage...</span>
+                      <span className="font-mono">{uploadProgress}%</span>
+                    </div>
+                    <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-pink-500 to-rose-500 transition-all duration-200 rounded-full"
+                        style={{ width: `${Math.max(5, uploadProgress)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
                 {submitSuccess ? (
                   <div className="p-3.5 bg-emerald-950/80 border border-emerald-700 text-emerald-300 rounded-2xl text-xs flex items-center justify-center gap-2 font-bold animate-fadeIn">
                     <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                    <span>Vlog submitted! Sent to admin review queue.</span>
+                    <span>Your vlog has been uploaded successfully.</span>
                   </div>
                 ) : (
                   <button
@@ -1405,10 +1355,10 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                     className="w-full py-3.5 bg-gradient-to-r from-rose-600 to-pink-600 hover:brightness-110 text-white font-black text-xs rounded-2xl shadow-lg tap-bounce transition-all disabled:opacity-50"
                   >
                     {submitting
-                      ? 'Submitting & Verifying...'
-                      : isShortVideo
-                      ? 'Submit Reel for Approval'
-                      : 'Submit Vlog for Approval'}
+                      ? `Uploading Video... ${uploadProgress}%`
+                      : formError
+                      ? 'Retry Upload'
+                      : 'Upload Video'}
                   </button>
                 )}
               </form>

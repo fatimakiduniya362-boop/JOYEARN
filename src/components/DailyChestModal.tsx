@@ -82,8 +82,11 @@ export const DailyChestModal: React.FC<DailyChestModalProps> = ({
               Today's Gift Unlocked!
             </span>
             <div className="text-lg font-black text-gray-900">
-              +{rewardWon ? rewardWon.points : 35} JoyPoints ⭐
+              +{rewardWon ? rewardWon.points : 35} Activity XP ⭐
             </div>
+            <p className="text-[11px] font-bold text-amber-700">
+              Engagement XP for your streak &amp; garden (0 USD)
+            </p>
             <p className="text-xs text-emerald-700">
               + 1x Fresh {rewardWon ? rewardWon.seed : 'Flower'} Seed for your Virtual Garden 🌸
             </p>

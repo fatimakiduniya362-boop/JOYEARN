@@ -35,6 +35,7 @@ import { DailyMilestoneSection } from './DailyMilestoneSection';
 import { StreakLeaderboardModal } from './StreakLeaderboardModal';
 import { Share2 } from 'lucide-react';
 import { getUserAchievements } from '../services/dailyMissionsService';
+import type { TransactionRecord } from '../types';
 
 interface HistoryItem {
   id: string;
@@ -43,6 +44,7 @@ interface HistoryItem {
   timeAgo: string;
   category: 'quiz' | 'video' | 'wheel' | 'streak' | 'scratch';
   icon: string;
+  status?: string;
 }
 
 interface PersonalDashboardModalProps {
@@ -65,6 +67,7 @@ interface PersonalDashboardModalProps {
   onClaimMilestone?: (milestoneId: string, points: number, title: string) => void;
   claimedMilestoneIds?: string[];
   onUpdateUserName?: (newName: string) => void;
+  transactions?: TransactionRecord[];
 }
 
 export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
@@ -86,7 +89,8 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
   onTriggerConfetti,
   onClaimMilestone,
   claimedMilestoneIds = [],
-  onUpdateUserName
+  onUpdateUserName,
+  transactions = [],
 }) => {
   const { light, success } = useHaptics();
   const [activeTab, setActiveTab] = useState<'overview' | 'milestones' | 'breakdown' | 'history'>('overview');
@@ -130,17 +134,24 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
   const dailyGoalTarget = 5;
   const progressPercent = Math.min(100, Math.round((completedActivitiesCount / dailyGoalTarget) * 100));
 
-  // Recent earning records - only populated when user has real points/activity
-  const recentHistory: HistoryItem[] = currentPoints > 0 ? [
-    {
-      id: 'h1',
-      title: `Daily Learning Streak Activity (Day ${streakDays})`,
-      points: Math.min(currentPoints, 50),
-      timeAgo: 'Recent activity',
-      category: 'streak',
-      icon: '🔥'
-    }
-  ] : [];
+  // Recent earning records - built from real verified/pending ledger records
+  const recentHistory: HistoryItem[] = transactions.length > 0
+    ? transactions.slice(0, 20).map((tx) => ({
+        id: tx.id,
+        title: tx.title,
+        points: tx.points,
+        timeAgo: tx.date || 'Verified',
+        category: /quiz/i.test(tx.title)
+          ? 'quiz'
+          : /video|vlog/i.test(tx.title)
+          ? 'video'
+          : /wheel|spin/i.test(tx.title)
+          ? 'wheel'
+          : 'streak',
+        icon: tx.points < 0 ? '🎁' : tx.status === 'Pending' ? '⏳' : '⭐',
+        status: tx.status,
+      }))
+    : [];
 
   const handleCelebrate = () => {
     soundService.playFanfare();
@@ -989,11 +1000,20 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
                         </span>
                         <div className="min-w-0">
                           <div className="font-black text-xs text-slate-900 truncate">{item.title}</div>
-                          <div className="text-[10px] text-slate-500 font-medium">{item.timeAgo}</div>
+                          <div className="text-[10px] text-slate-500 font-medium">
+                            {item.timeAgo}
+                            {item.status === 'Pending' ? ' • Reward Pending Verification' : ''}
+                          </div>
                         </div>
                       </div>
-                      <span className="text-xs font-black text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-lg border border-emerald-200 shrink-0">
-                        +{item.points} Pts
+                      <span
+                        className={`text-xs font-black px-2 py-0.5 rounded-lg border shrink-0 ${
+                          item.points >= 0
+                            ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                            : 'text-rose-700 bg-rose-50 border-rose-200'
+                        }`}
+                      >
+                        {item.points >= 0 ? `+${item.points}` : item.points} Pts
                       </span>
                     </div>
                   ))}

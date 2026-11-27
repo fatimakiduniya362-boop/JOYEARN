@@ -81,21 +81,39 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": "1872c500de691dce40960bb85481de07"
   }, {
     "url": "index.html",
-    "revision": "043e49ff7fe06062546f2cfea69cf888"
+    "revision": "60a0163cdd16f72c3be7de69c0f2ae48"
   }, {
-    "url": "assets/vendor-ui-DJxqPFih.js",
+    "url": "assets/vendor-vision-Dotnvi3f.js",
     "revision": null
   }, {
-    "url": "assets/vendor-react-Ct0ktq7j.js",
+    "url": "assets/vendor-ui-HpKogV_I.js",
     "revision": null
   }, {
-    "url": "assets/rolldown-runtime-CXHxssQy.js",
+    "url": "assets/vendor-react-Hx2ggUuE.js",
     "revision": null
   }, {
-    "url": "assets/index-BRrrJOyZ.js",
+    "url": "assets/vendor-physics-DnxHIvJs.js",
     "revision": null
   }, {
-    "url": "assets/index-BLA4mLv_.css",
+    "url": "assets/vendor-firebase-D11dWlUW.js",
+    "revision": null
+  }, {
+    "url": "assets/vendor-charts-CxemlDie.js",
+    "revision": null
+  }, {
+    "url": "assets/rolldown-runtime-CRqgUL4m.js",
+    "revision": null
+  }, {
+    "url": "assets/index-CmnVOTez.css",
+    "revision": null
+  }, {
+    "url": "assets/index-CDI4t_NU.js",
+    "revision": null
+  }, {
+    "url": "assets/data-videos-BZi_lDdW.js",
+    "revision": null
+  }, {
+    "url": "assets/data-quizzes-CPkuWswS.js",
     "revision": null
   }, {
     "url": "apple-touch-icon.png",
@@ -117,7 +135,7 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": "98aa9b43ebe4fa5954c33d7583459cca"
   }, {
     "url": "manifest.webmanifest",
-    "revision": "7a4361502431410db7825d4e63ca059a"
+    "revision": "f647a1a38f55430734283fa629c03c5e"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html")));

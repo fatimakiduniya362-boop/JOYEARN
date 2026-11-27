@@ -35,7 +35,6 @@ provider.setCustomParameters({
 
 // Cache the access token strictly in memory
 let cachedAccessToken: string | null = null;
-let isSigningIn = false;
 
 export interface LastSavedUserProfile {
   uid: string;
@@ -158,7 +157,6 @@ export const initAuth = (
  */
 export const googleSignIn = async (): Promise<{ user: User; accessToken: string | null } | null> => {
   try {
-    isSigningIn = true;
     await setPersistence(auth, browserLocalPersistence);
     crashlytics.log('Initiating Google Sign-In popup flow');
 
@@ -193,8 +191,6 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
       metadata: { errorCode: error?.code || 'unknown' },
     });
     throw error;
-  } finally {
-    isSigningIn = false;
   }
 };
 
