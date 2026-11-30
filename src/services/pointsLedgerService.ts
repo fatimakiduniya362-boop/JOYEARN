@@ -96,8 +96,10 @@ export interface LocalPointsVault {
   updatedAt?: string;
 }
 
+export type PointsCommitStatus = 'committed' | 'duplicate' | 'queued_offline' | 'rejected';
+
 export interface AtomicTxResult {
-  status: 'committed' | 'duplicate' | 'queued_offline' | 'rejected';
+  status: PointsCommitStatus;
   txId: string;
   balance: number;
   totalEarned: number;
@@ -779,7 +781,31 @@ export async function commitAtomicPointsTransaction(params: {
           serverData.lastActiveDate === todayKey && typeof serverData.todayPoints === 'number'
             ? Math.max(0, serverData.todayPoints)
             : 0;
-        const serverStreak = typeof serverData.streakDays === 'number' ? Math.max(0, serverData.streakDays) : 0;
+        const hasServerStreak = typeof serverData.streakDays === 'number';
+        const serverStreak = hasServerStreak ? Math.max(0, serverData.streakDays) : 0;
+
+        const serverEligible =
+          typeof serverData.eligiblePoints === 'number' ? Math.max(0, serverData.eligiblePoints) : 0;
+        const serverTotalEligible =
+          typeof serverData.totalEligiblePointsEarned === 'number'
+            ? Math.max(serverEligible, serverData.totalEligiblePointsEarned)
+            : serverEligible;
+        const serverConvertedUsd =
+          typeof serverData.convertedDollarBalance === 'number'
+            ? Math.max(0, serverData.convertedDollarBalance)
+            : 0;
+        const serverConversionCount =
+          typeof serverData.conversionCount === 'number'
+            ? Math.max(0, serverData.conversionCount)
+            : Math.floor(serverConvertedUsd);
+        const serverTaskPoints =
+          typeof serverData.taskPoints === 'number' ? Math.max(0, serverData.taskPoints) : 0;
+        const serverActivityXp =
+          typeof serverData.activityXp === 'number' ? Math.max(0, serverData.activityXp) : 0;
+        const serverDailyRewardPoints =
+          typeof serverData.dailyRewardPoints === 'number' ? Math.max(0, serverData.dailyRewardPoints) : 0;
+        const serverReferralPoints =
+          typeof serverData.referralPoints === 'number' ? Math.max(0, serverData.referralPoints) : 0;
 
         if (existingLedgerSnap.exists()) {
           return {
@@ -788,6 +814,22 @@ export async function commitAtomicPointsTransaction(params: {
             totalEarned: serverTotal,
             todayPoints: serverToday,
             streakDays: serverStreak,
+            serverCat: {
+              eligiblePoints: serverEligible,
+              totalEligiblePointsEarned: serverTotalEligible,
+              convertedDollarBalance: serverConvertedUsd,
+              conversionCount: serverConversionCount,
+              conversionTxs: vault.conversionTxs,
+              taskPoints: serverTaskPoints,
+              taskRewardTxs: vault.taskRewardTxs,
+              activityXp: serverActivityXp,
+              activityXpTxs: vault.activityXpTxs,
+              dailyRewardPoints: serverDailyRewardPoints,
+              dailyRewardTxs: vault.dailyRewardTxs,
+              referralPoints: serverReferralPoints,
+              referralTxs: vault.referralTxs,
+              conversionRecord: undefined,
+            },
           };
         }
 
@@ -799,7 +841,43 @@ export async function commitAtomicPointsTransaction(params: {
         const nextServerTotal = walletDelta > 0 ? serverTotal + walletDelta : serverTotal;
         const nextServerToday = walletDelta > 0 ? serverToday + walletDelta : serverToday;
         const nextServerStreak =
-          typeof streakDays === 'number' ? Math.max(serverStreak, streakDays) : serverStreak;
+          typeof streakDays === 'number'
+            ? hasServerStreak
+              ? Math.min(serverStreak + 1, Math.max(serverStreak, streakDays))
+              : Math.max(0, streakDays)
+            : serverStreak;
+
+        const serverBaselineVault: LocalPointsVault = {
+          ...vault,
+          uid,
+          points: serverPoints,
+          todayPoints: serverToday,
+          totalEarned: serverTotal,
+          streakDays: serverStreak,
+          eligiblePoints: serverEligible,
+          totalEligiblePointsEarned: serverTotalEligible,
+          convertedDollarBalance: serverConvertedUsd,
+          conversionCount: serverConversionCount,
+          taskPoints: serverTaskPoints,
+          activityXp: serverActivityXp,
+          dailyRewardPoints: serverDailyRewardPoints,
+          referralPoints: serverReferralPoints,
+        };
+
+        const serverEntry: PointsLedgerEntry = {
+          ...localEntry,
+          balanceAfter: nextServerBalance,
+          status: 'verified',
+        };
+
+        const serverCatUpdate = applyCategoryBalances(
+          serverBaselineVault,
+          category,
+          cleanDelta,
+          serverEntry,
+          nowIso,
+          conversionThresholdOverride
+        );
 
         tx.set(ledgerRef, {
           txId: cleanTxId,
@@ -837,13 +915,13 @@ export async function commitAtomicPointsTransaction(params: {
           totalEarned: nextServerTotal,
           todayPoints: nextServerToday,
           streakDays: nextServerStreak,
-          eligiblePoints: catUpdate.eligiblePoints,
-          totalEligiblePointsEarned: catUpdate.totalEligiblePointsEarned,
-          convertedDollarBalance: catUpdate.convertedDollarBalance,
-          taskPoints: catUpdate.taskPoints,
-          activityXp: catUpdate.activityXp,
-          dailyRewardPoints: catUpdate.dailyRewardPoints,
-          referralPoints: catUpdate.referralPoints,
+          eligiblePoints: serverCatUpdate.eligiblePoints,
+          totalEligiblePointsEarned: serverCatUpdate.totalEligiblePointsEarned,
+          convertedDollarBalance: serverCatUpdate.convertedDollarBalance,
+          taskPoints: serverCatUpdate.taskPoints,
+          activityXp: serverCatUpdate.activityXp,
+          dailyRewardPoints: serverCatUpdate.dailyRewardPoints,
+          referralPoints: serverCatUpdate.referralPoints,
           lastActiveDate: todayKey,
           updatedAt: nowIso,
           serverUpdatedAt: serverTimestamp(),
@@ -863,6 +941,7 @@ export async function commitAtomicPointsTransaction(params: {
           totalEarned: nextServerTotal,
           todayPoints: nextServerToday,
           streakDays: nextServerStreak,
+          serverCat: serverCatUpdate,
         };
       });
 
@@ -872,6 +951,14 @@ export async function commitAtomicPointsTransaction(params: {
           txId: cleanTxId,
           balance: txOutcome.balance,
           totalEarned: txOutcome.totalEarned,
+          category,
+          eligiblePoints: txOutcome.serverCat.eligiblePoints,
+          totalEligiblePointsEarned: txOutcome.serverCat.totalEligiblePointsEarned,
+          convertedDollarBalance: txOutcome.serverCat.convertedDollarBalance,
+          taskPoints: txOutcome.serverCat.taskPoints,
+          activityXp: txOutcome.serverCat.activityXp,
+          dailyRewardPoints: txOutcome.serverCat.dailyRewardPoints,
+          referralPoints: txOutcome.serverCat.referralPoints,
         };
       }
 
@@ -880,6 +967,7 @@ export async function commitAtomicPointsTransaction(params: {
         balanceAfter: txOutcome.balance,
         status: 'verified',
       };
+      const committedCat = txOutcome.serverCat;
 
       const nextVault: LocalPointsVault = {
         ...vault,
@@ -888,20 +976,20 @@ export async function commitAtomicPointsTransaction(params: {
         todayDateKey: todayKey,
         totalEarned: txOutcome.totalEarned,
         streakDays: txOutcome.streakDays,
-        approvedBalanceUSD: Math.max(vault.approvedBalanceUSD || 0, catUpdate.convertedDollarBalance),
-        eligiblePoints: catUpdate.eligiblePoints,
-        totalEligiblePointsEarned: catUpdate.totalEligiblePointsEarned,
-        convertedDollarBalance: catUpdate.convertedDollarBalance,
-        conversionCount: catUpdate.conversionCount,
-        conversionTxs: catUpdate.conversionTxs,
-        taskPoints: catUpdate.taskPoints,
-        taskRewardTxs: catUpdate.taskRewardTxs,
-        activityXp: catUpdate.activityXp,
-        activityXpTxs: catUpdate.activityXpTxs,
-        dailyRewardPoints: catUpdate.dailyRewardPoints,
-        dailyRewardTxs: catUpdate.dailyRewardTxs,
-        referralPoints: catUpdate.referralPoints,
-        referralTxs: catUpdate.referralTxs,
+        approvedBalanceUSD: Math.max(vault.approvedBalanceUSD || 0, committedCat.convertedDollarBalance),
+        eligiblePoints: committedCat.eligiblePoints,
+        totalEligiblePointsEarned: committedCat.totalEligiblePointsEarned,
+        convertedDollarBalance: committedCat.convertedDollarBalance,
+        conversionCount: committedCat.conversionCount,
+        conversionTxs: committedCat.conversionTxs,
+        taskPoints: committedCat.taskPoints,
+        taskRewardTxs: committedCat.taskRewardTxs,
+        activityXp: committedCat.activityXp,
+        activityXpTxs: committedCat.activityXpTxs,
+        dailyRewardPoints: committedCat.dailyRewardPoints,
+        dailyRewardTxs: committedCat.dailyRewardTxs,
+        referralPoints: committedCat.referralPoints,
+        referralTxs: committedCat.referralTxs,
         lastVerifiedAt: nowIso,
         pendingTxs: vault.pendingTxs.filter((t) => t.txId !== cleanTxId),
         verifiedTxs: [verifiedEntry, ...vault.verifiedTxs.filter((t) => t.txId !== cleanTxId)].slice(0, 200),
@@ -920,16 +1008,16 @@ export async function commitAtomicPointsTransaction(params: {
         balance: txOutcome.balance,
         totalEarned: txOutcome.totalEarned,
         category,
-        eligiblePoints: catUpdate.eligiblePoints,
-        totalEligiblePointsEarned: catUpdate.totalEligiblePointsEarned,
-        convertedDollarBalance: catUpdate.convertedDollarBalance,
-        dollarsConvertedNow: catUpdate.conversionRecord?.dollarsAdded || 0,
-        taskPoints: catUpdate.taskPoints,
-        activityXp: catUpdate.activityXp,
-        dailyRewardPoints: catUpdate.dailyRewardPoints,
-        referralPoints: catUpdate.referralPoints,
+        eligiblePoints: committedCat.eligiblePoints,
+        totalEligiblePointsEarned: committedCat.totalEligiblePointsEarned,
+        convertedDollarBalance: committedCat.convertedDollarBalance,
+        dollarsConvertedNow: committedCat.conversionRecord?.dollarsAdded || 0,
+        taskPoints: committedCat.taskPoints,
+        activityXp: committedCat.activityXp,
+        dailyRewardPoints: committedCat.dailyRewardPoints,
+        referralPoints: committedCat.referralPoints,
         entry: verifiedEntry,
-        conversion: catUpdate.conversionRecord,
+        conversion: committedCat.conversionRecord,
       };
     } catch (err: any) {
       if (err?.message === 'INSUFFICIENT_SERVER_POINTS') {
@@ -944,6 +1032,10 @@ export async function commitAtomicPointsTransaction(params: {
       if (isQuotaOrResourceExhausted(err)) {
         notifyServerBusy();
       }
+      safeLog('Wallet', 'warn', 'Firestore transaction failed; queuing reward locally for verification', {
+        category,
+        code: err?.code || (err instanceof Error ? err.message.slice(0, 80) : 'unknown'),
+      });
     }
   }
 

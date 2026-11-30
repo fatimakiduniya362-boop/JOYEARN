@@ -15,6 +15,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { soundService } from '../services/soundService';
+import { adMobManager } from '../services/adMobService';
+import { AdBannerSlot } from './AdBannerSlot';
 import {
   PlayerColor,
   Token,
@@ -40,11 +42,16 @@ import {
 
 export type { PlayerColor, Token, PlayerInfo };
 
+import type { GameProgressEvent } from '../services/gameTasksService';
+
 export interface LudoGameProps {
   onEarnPoints: (points: number, reason: string) => void;
   onClose: () => void;
   seniorMode: boolean;
   onTriggerConfetti?: () => void;
+  userEmail?: string | null;
+  hasAdFree?: boolean;
+  onGameProgressEvent?: (event: GameProgressEvent) => void;
 }
 
 const COLOR_CONFIG: Record<
@@ -142,6 +149,9 @@ export const LudoGame: React.FC<LudoGameProps> = ({
   onClose,
   seniorMode,
   onTriggerConfetti,
+  userEmail = null,
+  hasAdFree = false,
+  onGameProgressEvent,
 }) => {
   // Setup options
   const [gameMode, setGameMode] = useState<LudoGameMode>('bot');
@@ -165,6 +175,7 @@ export const LudoGame: React.FC<LudoGameProps> = ({
   const botTurnTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const captureAnimTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectNoticeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const winInterstitialTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const commitMatchState = useCallback((next: LudoMatchState | null) => {
     matchRef.current = next;
@@ -195,6 +206,10 @@ export const LudoGame: React.FC<LudoGameProps> = ({
     if (reconnectNoticeTimeoutRef.current) {
       clearTimeout(reconnectNoticeTimeoutRef.current);
       reconnectNoticeTimeoutRef.current = null;
+    }
+    if (winInterstitialTimeoutRef.current) {
+      clearTimeout(winInterstitialTimeoutRef.current);
+      winInterstitialTimeoutRef.current = null;
     }
   }, []);
 
@@ -254,6 +269,7 @@ export const LudoGame: React.FC<LudoGameProps> = ({
         const capturedLabel = outcome.capturedColorNames.join(' & ') || 'Opponent';
         if (!activePlayer.isBot) {
           onEarnPoints(bonusPoints, `Ludo: Captured ${capturedLabel} Token 🎯`);
+          onGameProgressEvent?.({ gameId: 'ludo', type: 'capture' });
         }
         const msg = activePlayer.isBot
           ? seniorMode
@@ -278,6 +294,20 @@ export const LudoGame: React.FC<LudoGameProps> = ({
             matchPrize,
             `JoyLudo Champion Victory (${outcome.state.targetTokensToWin} Tokens Reached Home 👑)`
           );
+          onGameProgressEvent?.({
+            gameId: 'ludo',
+            type: 'win',
+            targetTokens: outcome.state.targetTokensToWin,
+          });
+          if (!hasAdFree) {
+            if (winInterstitialTimeoutRef.current) clearTimeout(winInterstitialTimeoutRef.current);
+            winInterstitialTimeoutRef.current = setTimeout(() => {
+              winInterstitialTimeoutRef.current = null;
+              if (!adMobManager.isWorkflowBusy()) {
+                void adMobManager.showNativeInterstitial(userEmail);
+              }
+            }, 1500);
+          }
         }
         return;
       }
@@ -306,7 +336,7 @@ export const LudoGame: React.FC<LudoGameProps> = ({
         }, 850);
       }
     },
-    [commitMatchState, onEarnPoints, onTriggerConfetti, seniorMode]
+    [commitMatchState, hasAdFree, onEarnPoints, onGameProgressEvent, onTriggerConfetti, seniorMode, userEmail]
   );
 
   // Trigger dice roll strictly through beginDiceRoll -> applyDiceRoll state machine
@@ -894,6 +924,13 @@ export const LudoGame: React.FC<LudoGameProps> = ({
               <span>{seniorMode ? 'کھیل شروع کریں (Start Ludo)' : 'Start New Ludo Match'}</span>
               <ChevronRight className="w-4 h-4" />
             </button>
+
+            <AdBannerSlot
+              placement="games"
+              userEmail={userEmail}
+              hasAdFree={hasAdFree}
+              seniorMode={seniorMode}
+            />
           </div>
         ) : (
           /* ACTIVE MATCH PLAY SCREEN */
@@ -1430,6 +1467,13 @@ export const LudoGame: React.FC<LudoGameProps> = ({
               >
                 Return to Home
               </button>
+
+              <AdBannerSlot
+                placement="games"
+                userEmail={userEmail}
+                hasAdFree={hasAdFree}
+                seniorMode={seniorMode}
+              />
             </div>
           </div>
         )}

@@ -7,6 +7,7 @@ import {
 } from '../config/paymentConfig';
 import { WithdrawalRequest, MonthlyPoolRecord } from '../types';
 import { getFirestoreDB, isQuotaOrResourceExhausted, notifyServerBusy } from './firestoreService';
+import { getLocalMonthKey } from './learningStreakService';
 import { doc, setDoc, collection, getDocs } from 'firebase/firestore';
 
 const MONTHLY_POOL_STORAGE_PREFIX = 'joyearn_monthly_pool_';
@@ -114,7 +115,7 @@ export async function loadAllMonthlyPools(): Promise<Record<string, MonthlyPoolR
   }
 
   // Seed current month if not present
-  const currentMonth = new Date().toISOString().slice(0, 7);
+  const currentMonth = getLocalMonthKey();
   if (!result[currentMonth]) {
     result[currentMonth] = createDefaultMonthlyPoolRecord(currentMonth);
   }
@@ -361,7 +362,7 @@ export function validatePayoutFromPool(
   remainingPool: number;
   errorMessage?: string;
 } {
-  const reqMonth = request.createdAt ? request.createdAt.slice(0, 7) : new Date().toISOString().slice(0, 7);
+  const reqMonth = request.createdAt ? request.createdAt.slice(0, 7) : getLocalMonthKey();
   const metrics = computeMonthlyPoolMetrics(reqMonth, allWithdrawals, allPoolRecords);
   const requestAmount = +(request.cashAmount || 0).toFixed(2);
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Bell,
   Clock,
@@ -115,6 +115,11 @@ export const DailyQuizNotification: React.FC<DailyQuizNotificationProps> = ({
     return 'default';
   });
 
+  const onTriggerNotificationRef = useRef(onTriggerNotification);
+  const onOpenQuizRef = useRef(onOpenQuiz);
+  onTriggerNotificationRef.current = onTriggerNotification;
+  onOpenQuizRef.current = onOpenQuiz;
+
   // Handle user changing reminder time
   const handleTimeChange = (newTime: string) => {
     setReminderTime(newTime);
@@ -180,8 +185,8 @@ export const DailyQuizNotification: React.FC<DailyQuizNotificationProps> = ({
     hapticService.success();
 
     // Trigger in-app toast / history callback (which also handles native notification & dedupe)
-    if (onTriggerNotification) {
-      onTriggerNotification(title, body, 'learn');
+    if (onTriggerNotificationRef.current) {
+      onTriggerNotificationRef.current(title, body, 'learn');
     } else if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
       try {
         const notif = new Notification(title, {
@@ -192,7 +197,7 @@ export const DailyQuizNotification: React.FC<DailyQuizNotificationProps> = ({
         });
         notif.onclick = () => {
           window.focus();
-          onOpenQuiz();
+          onOpenQuizRef.current();
           notif.close();
         };
       } catch (err) {
@@ -205,7 +210,7 @@ export const DailyQuizNotification: React.FC<DailyQuizNotificationProps> = ({
         localStorage.setItem('joyearn_last_quiz_reminder_notified', todayStr);
       } catch {}
     }
-  }, [reminderTime, seniorMode, onTriggerNotification, onOpenQuiz]);
+  }, [reminderTime, seniorMode]);
 
   // Test notification manually
   const handleTestNotification = () => {

@@ -54,6 +54,7 @@ import {
 import { calculatePayoutFee } from '../services/monthlyPoolService';
 import { adMobManager } from '../services/adMobService';
 import { AdMobRewardedModal, VerifiedRewardedAdCallbackPayload } from './AdMobRewardedModal';
+import { AdBannerSlot } from './AdBannerSlot';
 import { ADMIN_EMAIL } from './AdminWithdrawalModal';
 
 export {
@@ -71,7 +72,7 @@ export {
   PAYOUT_REVIEW_NOTICE,
 };
 
-const REWARDED_VIDEO_COOLDOWN_SECONDS = 60;
+const REWARDED_VIDEO_COOLDOWN_SECONDS = 5;
 
 export interface SavedPayoutProfile {
   method: 'Easypaisa' | 'JazzCash' | 'Bank' | 'PayPal';
@@ -1287,6 +1288,12 @@ export const WalletPage: React.FC<WalletPageProps> = ({
             </div>
           </div>
 
+          <AdBannerSlot
+            placement="wallet"
+            variant="adaptive_banner"
+            userEmail={currentUser?.email}
+            seniorMode={seniorMode}
+          />
 
         </div>
       )}

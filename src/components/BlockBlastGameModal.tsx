@@ -60,6 +60,7 @@ import {
 import { adMobManager } from '../services/adMobService';
 import { getLocalDateKey } from '../services/learningStreakService';
 import type { VerifiedRewardedAdCallbackPayload } from './AdMobRewardedModal';
+import type { GameProgressEvent } from '../services/gameTasksService';
 
 interface BlockBlastGameModalProps {
   isOpen: boolean;
@@ -69,6 +70,7 @@ interface BlockBlastGameModalProps {
   userName?: string;
   defaultUrdu?: boolean;
   onVerifiedRewardedAd?: (verified: VerifiedRewardedAdCallbackPayload) => void;
+  onGameProgressEvent?: (event: GameProgressEvent) => void;
 }
 
 const BLOCK_STYLE_MAP: Record<
@@ -234,6 +236,7 @@ export const BlockBlastGameModal: React.FC<BlockBlastGameModalProps> = ({
   userName,
   defaultUrdu = false,
   onVerifiedRewardedAd,
+  onGameProgressEvent,
 }) => {
   const [gameState, setGameState] = useState<BlockBlastSavedState>(() => loadBlockBlastState(userUid));
   const [adSettings, setAdSettings] = useState<BlockBlastAdSettings>(() => getBlockBlastAdSettings());
@@ -451,6 +454,13 @@ export const BlockBlastGameModal: React.FC<BlockBlastGameModalProps> = ({
         dailyChallenges: nextChallenges,
       }));
 
+      onGameProgressEvent?.({
+        gameId: 'block_blast',
+        type: 'move',
+        linesCleared: result.totalLinesCleared,
+        score: nextScore,
+      });
+
       setSelectedTrayIndex(null);
 
       if (noMovesLeft) {
@@ -461,7 +471,7 @@ export const BlockBlastGameModal: React.FC<BlockBlastGameModalProps> = ({
 
       return true;
     },
-    [gameState, triggerHaptic]
+    [gameState, onGameProgressEvent, triggerHaptic]
   );
 
   // Convert pointer screen coordinates into snapped (anchorRow, anchorCol) on the 8x8 grid
@@ -604,6 +614,7 @@ export const BlockBlastGameModal: React.FC<BlockBlastGameModalProps> = ({
     const outcome = await showRealRewardedAd({
       placement: 'extra_space_rescue',
       adNonce,
+      uid: userUid,
       onBeforeShow: () => {
         savePreAdGameBackup(userUid, gameState);
       },
@@ -770,6 +781,7 @@ export const BlockBlastGameModal: React.FC<BlockBlastGameModalProps> = ({
     const outcome = await showRealRewardedAd({
       placement: 'bonus_coins',
       adNonce: `bonus_coins_${Date.now()}`,
+      uid: userUid,
       onBeforeShow: () => savePreAdGameBackup(userUid, gameState),
     });
     setAdLoading(false);

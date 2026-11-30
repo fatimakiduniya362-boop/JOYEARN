@@ -25,7 +25,6 @@ public class JoyEarnApplication extends Application
 
     @Nullable
     private Activity currentActivity;
-    private boolean hasCompletedInitialLaunch = false;
 
     @Override
     public void onCreate() {
@@ -37,11 +36,7 @@ public class JoyEarnApplication extends Application
 
     @Override
     public void onStart(@NonNull LifecycleOwner owner) {
-        if (hasCompletedInitialLaunch) {
-            JoyEarnAdsController.getInstance().onAppForegrounded(currentActivity);
-        } else {
-            hasCompletedInitialLaunch = true;
-        }
+        JoyEarnAdsController.getInstance().onAppForegrounded(currentActivity);
     }
 
     private void registerNetworkRecoveryCallback() {

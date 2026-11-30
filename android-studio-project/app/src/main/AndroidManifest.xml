@@ -63,6 +63,16 @@
                     android:scheme="https"
                     android:host="ais-pre-yu4imjtkrbbrtd3hcg63dd-498458785197.asia-east1.run.app" />
             </intent-filter>
+
+            <!-- Custom Scheme Deep Links (Native Camera, UMP Privacy Options, Ad Inspector) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="joyearn" android:host="camera" />
+                <data android:scheme="joyearn" android:host="privacy-options" />
+                <data android:scheme="joyearn" android:host="ad-inspector" />
+            </intent-filter>
         </activity>
 
         <activity
@@ -72,6 +82,12 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:theme="@style/Theme.JoyEarn.Fullscreen"
             tools:ignore="LockedOrientationActivity" />
+
+        <activity
+            android:name=".JoyEarnWebViewActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:theme="@style/Theme.JoyEarn.Fullscreen" />
 
         <meta-data
             android:name="asset_statements"

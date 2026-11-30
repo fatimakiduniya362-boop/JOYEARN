@@ -20,11 +20,16 @@ import {
   Sparkles,
   Music2,
   ExternalLink,
+  Lock,
+  Globe,
+  Trash2,
+  Loader2,
 } from 'lucide-react';
 import { AppUser } from '../types';
 import {
   VlogItem,
   ReelComment,
+  VlogCommentsFetchResult,
   getPlayableVlogUrl,
   getLikedReelIds,
   getEffectiveReelLikeCount,
@@ -32,8 +37,11 @@ import {
   getUserLikedVlogIds,
   getSavedReelIds,
   toggleReelSave,
-  getReelComments,
-  addReelComment,
+  getVlogComments,
+  addVlogComment,
+  deleteVlogComment,
+  reportVlogComment,
+  updateVlogCommentPrivacy,
   getReelsRewardedToday,
   recordReelWatchReward,
   getFollowedCreators,
@@ -94,9 +102,15 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   const [rewardedTodayIds, setRewardedTodayIds] = useState<string[]>(() => getReelsRewardedToday(uid));
   const [followedCreators, setFollowedCreators] = useState<string[]>(() => getFollowedCreators(uid));
 
-  // Comments bottom sheet state
+  // Comments bottom sheet state (Firestore-backed with user-controlled privacy)
   const [commentReel, setCommentReel] = useState<VlogItem | null>(null);
   const [commentsList, setCommentsList] = useState<ReelComment[]>([]);
+  const [commentsMeta, setCommentsMeta] = useState<VlogCommentsFetchResult | null>(null);
+  const [loadingComments, setLoadingComments] = useState(false);
+  const [submittingComment, setSubmittingComment] = useState(false);
+  const [updatingCommentPrivacy, setUpdatingCommentPrivacy] = useState(false);
+  const [commentCountMap, setCommentCountMap] = useState<Record<string, number>>({});
+  const [commentPrivacyMap, setCommentPrivacyMap] = useState<Record<string, 'public' | 'private'>>({});
   const [commentInput, setCommentInput] = useState('');
   const [commentError, setCommentError] = useState<string | null>(null);
 
@@ -119,13 +133,19 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
     setFollowedCreators(getFollowedCreators(uid));
   }, [uid]);
 
-  // Seed initial like counts map
+  // Seed initial like counts, comment counts, and privacy map
   useEffect(() => {
     const nextCounts: Record<string, number> = {};
+    const nextCommentCounts: Record<string, number> = {};
+    const nextPrivacy: Record<string, 'public' | 'private'> = {};
     reels.forEach((r) => {
       nextCounts[r.id] = getEffectiveReelLikeCount(r);
+      nextCommentCounts[r.id] = typeof r.commentCount === 'number' ? r.commentCount : 0;
+      nextPrivacy[r.id] = r.commentPrivacy === 'private' ? 'private' : 'public';
     });
     setLikeCounts(nextCounts);
+    setCommentCountMap((prev) => ({ ...nextCommentCounts, ...prev }));
+    setCommentPrivacyMap((prev) => ({ ...nextPrivacy, ...prev }));
   }, [reels]);
 
   const visibleReels = useMemo(() => {
@@ -385,40 +405,134 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
     }, 550);
   };
 
-  const openCommentsForReel = (reel: VlogItem) => {
+  const openCommentsForReel = async (reel: VlogItem) => {
     soundService.playClick();
     setCommentError(null);
     setCommentInput('');
-    setCommentsList(getReelComments(reel.id));
+    setCommentsList([]);
+    setCommentsMeta(null);
     setCommentReel(reel);
+    setLoadingComments(true);
+    try {
+      const res = await getVlogComments(reel.id, uid, reel);
+      setCommentsMeta(res);
+      setCommentsList(res.comments);
+      setCommentPrivacyMap((prev) => ({ ...prev, [reel.id]: res.privacy }));
+      setCommentCountMap((prev) => ({ ...prev, [reel.id]: res.totalCount }));
+    } finally {
+      setLoadingComments(false);
+    }
   };
 
-  const handleSubmitComment = (e: React.FormEvent) => {
+  const handleSubmitComment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!commentReel) return;
+    if (!commentReel || submittingComment) return;
 
-    if (!currentUser) {
+    if (!currentUser || !currentUser.uid || currentUser.uid === 'guest') {
+      setCommentError('Please sign in with Google to post a comment.');
       onOpenAuth?.();
       return;
     }
 
-    const res = addReelComment(
-      commentReel.id,
-      currentUser.uid,
-      currentUser.displayName || 'Community Learner',
-      commentInput
-    );
+    setSubmittingComment(true);
+    setCommentError(null);
+    try {
+      const res = await addVlogComment({
+        vlogId: commentReel.id,
+        uid: currentUser.uid,
+        authorName: currentUser.displayName || 'Community Learner',
+        authorPhotoURL: currentUser.photoURL || '',
+        text: commentInput,
+        vlogHint: commentReel,
+      });
 
+      if (!res.success || !res.comment) {
+        warning();
+        setCommentError(res.error || 'Could not post comment.');
+        return;
+      }
+
+      success();
+      setCommentInput('');
+      const nextCount =
+        typeof res.commentCount === 'number' ? res.commentCount : commentsList.length + 1;
+      setCommentsList((prev) => [res.comment!, ...prev]);
+      setCommentsMeta((prev) => (prev ? { ...prev, totalCount: nextCount } : prev));
+      setCommentCountMap((prev) => ({ ...prev, [commentReel.id]: nextCount }));
+    } finally {
+      setSubmittingComment(false);
+    }
+  };
+
+  const handleDeleteReelComment = async (comment: ReelComment) => {
+    if (!commentReel || !uid || uid === 'guest') return;
+    soundService.playClick();
+    const res = await deleteVlogComment({
+      vlogId: commentReel.id,
+      commentId: comment.id,
+      requesterUid: uid,
+    });
     if (!res.success) {
       warning();
-      setCommentError(res.error || 'Could not post comment.');
+      setCommentError(res.error || 'Could not delete comment.');
       return;
     }
+    const nextCount =
+      typeof res.commentCount === 'number' ? res.commentCount : Math.max(0, commentsList.length - 1);
+    setCommentsList((prev) => prev.filter((c) => c.id !== comment.id));
+    setCommentsMeta((prev) => (prev ? { ...prev, totalCount: nextCount } : prev));
+    setCommentCountMap((prev) => ({ ...prev, [commentReel.id]: nextCount }));
+    showToast('Comment deleted.');
+  };
 
-    success();
-    setCommentError(null);
-    setCommentInput('');
-    setCommentsList(getReelComments(commentReel.id));
+  const handleReportReelComment = async (comment: ReelComment) => {
+    if (!commentReel || !uid || uid === 'guest') {
+      onOpenAuth?.();
+      return;
+    }
+    soundService.playClick();
+    const res = await reportVlogComment({
+      vlogId: commentReel.id,
+      commentId: comment.id,
+      reporterUid: uid,
+      reason: 'offensive language',
+    });
+    if (res.autoHidden) {
+      setCommentsList((prev) => prev.filter((c) => c.id !== comment.id));
+      showToast('Comment hidden after multiple reports.');
+    } else {
+      showToast('Comment reported for review.');
+    }
+  };
+
+  const handleToggleReelCommentPrivacy = async (nextPrivacy: 'public' | 'private') => {
+    if (!commentReel || !uid || uid === 'guest' || updatingCommentPrivacy) return;
+    if (commentReel.uid !== uid) return;
+    soundService.playClick();
+    setUpdatingCommentPrivacy(true);
+    try {
+      const res = await updateVlogCommentPrivacy({
+        vlogId: commentReel.id,
+        ownerUid: uid,
+        commentPrivacy: nextPrivacy,
+      });
+      if (!res.success) {
+        warning();
+        setCommentError(res.error || 'Could not update comment privacy.');
+        return;
+      }
+      success();
+      setCommentReel((curr) => (curr ? { ...curr, commentPrivacy: nextPrivacy } : curr));
+      setCommentPrivacyMap((prev) => ({ ...prev, [commentReel.id]: nextPrivacy }));
+      setCommentsMeta((prev) => (prev ? { ...prev, privacy: nextPrivacy } : prev));
+      showToast(
+        nextPrivacy === 'private'
+          ? 'Comments set to Private (Reel stays Public).'
+          : 'Comments set to Public.'
+      );
+    } finally {
+      setUpdatingCommentPrivacy(false);
+    }
   };
 
   const formatSeconds = (secs: number) => {
@@ -577,7 +691,8 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                 ? Math.min(100, (progress.current / progress.duration) * 100)
                 : 0;
             const totalLikes = likeCounts[reel.id] ?? (reel.likeCount || 0);
-            const commentCount = getReelComments(reel.id).length || reel.commentCount || 0;
+            const commentCount = commentCountMap[reel.id] ?? reel.commentCount ?? 0;
+            const isPrivateComments = (commentPrivacyMap[reel.id] ?? reel.commentPrivacy) === 'private';
             const isRewarded = rewardedTodayIds.includes(reel.id);
             const canEarnReward =
               !isRewarded && rewardedTodayIds.length < MAX_DAILY_REEL_WATCH_REWARDS;
@@ -735,9 +850,18 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
 
                     {/* Creator Row & Clean Unboxed Metadata */}
                     <div className="flex items-center gap-2.5">
-                      <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-rose-500 to-pink-600 flex items-center justify-center text-xs font-black text-white shrink-0 border border-white/25">
-                        {reel.creatorName.charAt(0).toUpperCase()}
-                      </div>
+                      {reel.creatorPhotoURL ? (
+                        <img
+                          src={reel.creatorPhotoURL}
+                          alt={reel.creatorName}
+                          className="w-9 h-9 rounded-full object-cover shrink-0 border border-white/30"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-rose-500 to-pink-600 flex items-center justify-center text-xs font-black text-white shrink-0 border border-white/25">
+                          {reel.creatorName.charAt(0).toUpperCase()}
+                        </div>
+                      )}
                       <div className="min-w-0 flex-1">
                         <div className="text-xs font-black text-white truncate">
                           {reel.creatorName}
@@ -907,8 +1031,11 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                     className="min-w-[44px] min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-white transition-transform active:scale-90"
                     aria-label="Open reel comments"
                   >
-                    <div className="w-10 h-10 rounded-full bg-black/55 hover:bg-black/75 border border-white/15 backdrop-blur-sm flex items-center justify-center">
+                    <div className="w-10 h-10 rounded-full bg-black/55 hover:bg-black/75 border border-white/15 backdrop-blur-sm flex items-center justify-center relative">
                       <MessageCircle className="w-5 h-5" />
+                      {isPrivateComments && (
+                        <Lock className="w-3 h-3 text-amber-400 absolute -top-0.5 -right-0.5 bg-slate-950 rounded-full p-0.5" />
+                      )}
                     </div>
                     <span className="text-[11px] font-bold tabular-nums drop-shadow">
                       {commentCount}
@@ -1014,7 +1141,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
             <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between shrink-0">
               <div>
                 <h4 className="text-sm font-black text-white">
-                  {seniorMode ? 'تبصرے' : 'Reel Comments'} ({commentsList.length})
+                  {seniorMode ? 'تبصرے' : 'Reel Comments'} ({commentsMeta?.totalCount ?? commentCountMap[commentReel.id] ?? commentsList.length})
                 </h4>
                 <p className="text-[11px] text-slate-400 truncate max-w-[240px]">
                   {commentReel.title}
@@ -1030,66 +1157,163 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
               </button>
             </div>
 
+            {/* Owner Comment Privacy Bar */}
+            {uid && uid === commentReel.uid && (
+              <div className="px-4 py-2 bg-slate-950/70 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+                <span className="text-[11px] font-bold text-slate-200 flex items-center gap-1.5">
+                  {(commentsMeta?.privacy ?? commentReel.commentPrivacy) === 'private' ? (
+                    <Lock className="w-3.5 h-3.5 text-amber-400" />
+                  ) : (
+                    <Globe className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
+                  <span>
+                    {(commentsMeta?.privacy ?? commentReel.commentPrivacy) === 'private'
+                      ? 'Private (Only You)'
+                      : 'Public Comments'}
+                  </span>
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={updatingCommentPrivacy}
+                    onClick={() => handleToggleReelCommentPrivacy('public')}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border ${
+                      (commentsMeta?.privacy ?? commentReel.commentPrivacy ?? 'public') === 'public'
+                        ? 'bg-rose-600 text-white border-rose-500'
+                        : 'bg-slate-900 text-slate-300 border-slate-700'
+                    }`}
+                  >
+                    Public
+                  </button>
+                  <button
+                    type="button"
+                    disabled={updatingCommentPrivacy}
+                    onClick={() => handleToggleReelCommentPrivacy('private')}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border ${
+                      (commentsMeta?.privacy ?? commentReel.commentPrivacy) === 'private'
+                        ? 'bg-amber-600 text-white border-amber-500'
+                        : 'bg-slate-900 text-slate-300 border-slate-700'
+                    }`}
+                  >
+                    Private
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Comments List */}
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
-              {commentsList.length === 0 ? (
+              {loadingComments ? (
+                <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-400">
+                  <Loader2 className="w-4 h-4 animate-spin text-rose-500" />
+                  <span>Loading comments...</span>
+                </div>
+              ) : commentsMeta && !commentsMeta.canView ? (
+                <div className="py-8 px-4 rounded-2xl bg-slate-950 border border-slate-800 text-center space-y-1.5">
+                  <Lock className="w-6 h-6 text-amber-400 mx-auto" />
+                  <p className="text-xs font-black text-white">Comments are private for this vlog.</p>
+                  <p className="text-[11px] text-slate-400">
+                    Only the vlog owner can read or manage comments here.
+                  </p>
+                </div>
+              ) : commentsList.length === 0 ? (
                 <div className="py-8 text-center text-xs text-slate-400">
                   No comments yet. Share a friendly, encouraging comment!
                 </div>
               ) : (
-                commentsList.map((c) => (
-                  <div key={c.id} className="flex items-start gap-2.5">
-                    <div className="w-7 h-7 rounded-full bg-gradient-to-tr from-indigo-500 to-purple-500 flex items-center justify-center text-[11px] font-black text-white shrink-0">
-                      {c.authorName.charAt(0).toUpperCase()}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-1.5 text-[11px]">
-                        <span className="font-bold text-slate-200">{c.authorName}</span>
-                        <span aria-hidden="true" className="text-slate-600">·</span>
-                        <span className="text-slate-500">
-                          {new Date(c.createdAt).toLocaleDateString()}
-                        </span>
+                commentsList.map((c) => {
+                  const canDelete = Boolean(uid) && (uid === c.uid || uid === commentReel.uid);
+                  return (
+                    <div key={c.id} className="flex items-start gap-2.5">
+                      {c.authorPhotoURL ? (
+                        <img
+                          src={c.authorPhotoURL}
+                          alt={c.authorName}
+                          className="w-7 h-7 rounded-full object-cover border border-pink-500/40 shrink-0"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="w-7 h-7 rounded-full bg-gradient-to-tr from-indigo-500 to-purple-500 flex items-center justify-center text-[11px] font-black text-white shrink-0">
+                          {c.authorName.charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-[11px] min-w-0">
+                            <span className="font-bold text-slate-200 truncate">{c.authorName}</span>
+                            <span aria-hidden="true" className="text-slate-600">·</span>
+                            <span className="text-slate-500 shrink-0">
+                              {new Date(c.createdAt).toLocaleDateString()}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteReelComment(c)}
+                                className="text-slate-400 hover:text-rose-400 p-1"
+                                title="Delete comment"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                            {uid && uid !== c.uid && (
+                              <button
+                                type="button"
+                                onClick={() => handleReportReelComment(c)}
+                                className="text-slate-400 hover:text-amber-400 p-1"
+                                title="Report comment"
+                              >
+                                <Flag className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <p className="text-xs text-slate-300 mt-0.5 leading-relaxed break-words">
+                          {c.text}
+                        </p>
                       </div>
-                      <p className="text-xs text-slate-300 mt-0.5 leading-relaxed break-words">
-                        {c.text}
-                      </p>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
 
             {/* Comment Composer */}
-            <form
-              onSubmit={handleSubmitComment}
-              className="p-3 border-t border-slate-800 bg-slate-950 space-y-2 shrink-0"
-            >
-              {commentError && (
-                <p className="text-[11px] text-rose-400 font-semibold px-1">
-                  {commentError}
-                </p>
-              )}
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={commentInput}
-                  onChange={(e) => setCommentInput(e.target.value.slice(0, 220))}
-                  placeholder={
-                    currentUser
-                      ? 'Add a family-friendly comment...'
-                      : 'Sign in to post a comment'
-                  }
-                  className="flex-1 min-h-[42px] bg-slate-900 border border-slate-700 focus:border-rose-500 rounded-xl px-3 text-xs text-white placeholder-slate-500 outline-none"
-                />
-                <button
-                  type="submit"
-                  className="min-h-[42px] min-w-[44px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center justify-center gap-1 transition-colors"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>Post</span>
-                </button>
-              </div>
-            </form>
+            {(!commentsMeta || commentsMeta.canPost) && (
+              <form
+                onSubmit={handleSubmitComment}
+                className="p-3 border-t border-slate-800 bg-slate-950 space-y-2 shrink-0"
+              >
+                {commentError && (
+                  <p className="text-[11px] text-rose-400 font-semibold px-1">
+                    {commentError}
+                  </p>
+                )}
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    disabled={submittingComment}
+                    value={commentInput}
+                    onChange={(e) => setCommentInput(e.target.value.slice(0, 400))}
+                    placeholder={
+                      currentUser
+                        ? 'Add a family-friendly comment...'
+                        : 'Sign in to post a comment'
+                    }
+                    className="flex-1 min-h-[42px] bg-slate-900 border border-slate-700 focus:border-rose-500 rounded-xl px-3 text-xs text-white placeholder-slate-500 outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={submittingComment}
+                    className="min-h-[42px] min-w-[44px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center justify-center gap-1 transition-colors disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{submittingComment ? '...' : 'Post'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}

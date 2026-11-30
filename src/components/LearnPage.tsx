@@ -46,6 +46,7 @@ import { NumbersLearningModule } from './NumbersLearningModule';
 import { BioscienceExplorer } from './BioscienceExplorer';
 import { adMobManager } from '../services/adMobService';
 import { AdMobRewardedModal } from './AdMobRewardedModal';
+import { AdBannerSlot } from './AdBannerSlot';
 import { LearningStreakCard } from './LearningStreakCard';
 import { OfflineLearningPanel } from './OfflineLearningPanel';
 import {
@@ -76,6 +77,7 @@ interface LearnPageProps {
   onOpenNotifications?: () => void;
   onOpenProfile?: () => void;
   unreadNotificationCount?: number;
+  hasAdFree?: boolean;
 }
 
 export const LearnPage: React.FC<LearnPageProps> = ({
@@ -99,6 +101,7 @@ export const LearnPage: React.FC<LearnPageProps> = ({
   onOpenNotifications,
   onOpenProfile,
   unreadNotificationCount = 0,
+  hasAdFree = false,
 }) => {
   const { success, warning, selection } = useHaptics();
   const [shareStatus, setShareStatus] = useState<string | null>(null);
@@ -300,11 +303,19 @@ export const LearnPage: React.FC<LearnPageProps> = ({
   // Return back to Learn browse view
   const handleBackToLearn = () => {
     soundService.playClick();
+    const shouldShowQuizBreak =
+      !hasAdFree &&
+      isAnswered &&
+      activeView === 'lesson_quiz' &&
+      adMobManager.onQuizCompleted(currentUser?.email);
     setActiveView('browse');
     setCurrentQuiz(null);
     setSelectedOption(null);
     setIsAnswered(false);
     window.scrollTo({ top: 0, behavior: 'instant' });
+    if (shouldShowQuizBreak) {
+      void adMobManager.showNativeInterstitial(currentUser?.email);
+    }
   };
 
   const lessonMultiplier = selectedDifficulty === 'Advanced' ? 2.0 : selectedDifficulty === 'Intermediate' ? 1.5 : 1.0;
@@ -379,6 +390,9 @@ export const LearnPage: React.FC<LearnPageProps> = ({
         onTriggerConfetti?.();
       }
       void recordLearningStreakProgress('Daily Educational Quiz');
+      if (!hasAdFree && adMobManager.onQuizCompleted(currentUser?.email)) {
+        void adMobManager.showNativeInterstitial(currentUser?.email);
+      }
     }
   };
 
@@ -1244,6 +1258,14 @@ export const LearnPage: React.FC<LearnPageProps> = ({
             </div>
 
             {/* 8. PRESERVED LEARNING STREAK & OFFLINE LEARNING MODE */}
+            <AdBannerSlot
+              placement="learn"
+              variant="native_card"
+              userEmail={currentUser?.email}
+              hasAdFree={hasAdFree}
+              seniorMode={seniorMode}
+            />
+
             <div ref={progressSectionRef} className="space-y-4 pt-2">
               <LearningStreakCard
                 streak={learningStreak}
@@ -1261,6 +1283,14 @@ export const LearnPage: React.FC<LearnPageProps> = ({
                 }}
               />
             </div>
+
+            <AdBannerSlot
+              placement="learn"
+              variant="adaptive_banner"
+              userEmail={currentUser?.email}
+              hasAdFree={hasAdFree}
+              seniorMode={seniorMode}
+            />
           </div>
 
         </div>

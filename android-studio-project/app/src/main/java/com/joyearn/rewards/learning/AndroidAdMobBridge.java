@@ -1,10 +1,12 @@
 package com.joyearn.rewards.learning;
 
 import android.app.Activity;
+import android.net.Uri;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import org.json.JSONObject;
 
@@ -32,32 +34,84 @@ public class AndroidAdMobBridge {
         return format != null && JoyEarnAdsController.getInstance().isFormatReady(format);
     }
 
+    private boolean isTrustedWebViewOrigin() {
+        String currentUrl = webView.getUrl();
+        if (currentUrl == null || currentUrl.isEmpty()) {
+            return false;
+        }
+        if (currentUrl.startsWith(JoyEarnWebViewActivity.APP_ORIGIN)) {
+            return true;
+        }
+        if (currentUrl.startsWith("file:///android_asset/www/")) {
+            return true;
+        }
+        try {
+            Uri uri = Uri.parse(currentUrl);
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (host == null) return false;
+            if ("https".equalsIgnoreCase(scheme) && host.endsWith(".run.app")) {
+                return true;
+            }
+            if (("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                && ("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host))) {
+                return true;
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        return false;
+    }
+
+    @NonNull
+    private static String sanitizeIdentifier(@Nullable String raw, @NonNull String fallback) {
+        if (raw == null) return fallback;
+        String clean = raw.trim().replaceAll("[^A-Za-z0-9_.-]", "_");
+        if (clean.isEmpty()) return fallback;
+        return clean.length() > 64 ? clean.substring(0, 64) : clean;
+    }
+
     @JavascriptInterface
     public void preloadAll() {
-        activity.runOnUiThread(() ->
-            JoyEarnAdsController.getInstance().preloadAllFormats(activity.getApplicationContext())
-        );
+        activity.runOnUiThread(() -> {
+            if (!isTrustedWebViewOrigin()) return;
+            JoyEarnAdsController.getInstance().preloadAllFormats(activity.getApplicationContext());
+        });
     }
 
     @JavascriptInterface
     public void pauseBanners() {
-        activity.runOnUiThread(() -> JoyEarnAdsController.getInstance().pauseBanners());
+        activity.runOnUiThread(() -> {
+            if (!isTrustedWebViewOrigin()) return;
+            JoyEarnAdsController.getInstance().pauseBanners();
+        });
     }
 
     @JavascriptInterface
     public void resumeBanners() {
-        activity.runOnUiThread(() -> JoyEarnAdsController.getInstance().resumeBanners());
+        activity.runOnUiThread(() -> {
+            if (!isTrustedWebViewOrigin()) return;
+            JoyEarnAdsController.getInstance().resumeBanners();
+        });
     }
 
     @JavascriptInterface
     public void setWorkflowBusy(final String reason, final boolean busy) {
-        if (reason == null || reason.trim().isEmpty()) return;
-        JoyEarnAdsController.getInstance().setWorkflowBusy(reason.trim(), busy);
+        final String cleanReason = sanitizeIdentifier(reason, "");
+        if (cleanReason.isEmpty()) return;
+        activity.runOnUiThread(() -> {
+            if (!isTrustedWebViewOrigin()) return;
+            JoyEarnAdsController.getInstance().setWorkflowBusy(cleanReason, busy);
+        });
     }
 
     @JavascriptInterface
     public void showInterstitial(final String callbackName) {
         activity.runOnUiThread(() -> {
+            if (!isTrustedWebViewOrigin()) {
+                dispatchJsCallback(callbackName, "{\"shown\":false,\"error\":\"Untrusted origin\"}");
+                return;
+            }
             boolean shown = JoyEarnAdsController.getInstance().showInterstitial(
                 activity,
                 new JoyEarnAdsController.InterstitialShowCallback() {
@@ -86,7 +140,12 @@ public class AndroidAdMobBridge {
     @JavascriptInterface
     public void showRewardedAd(final String adUnitId, final String placement, final String callbackName) {
         activity.runOnUiThread(() -> {
-            String nonce = placement + "_" + System.currentTimeMillis();
+            if (!isTrustedWebViewOrigin()) {
+                dispatchJsCallback(callbackName, "{\"earned\":false,\"error\":\"Untrusted origin\"}");
+                return;
+            }
+            String safePlacement = sanitizeIdentifier(placement, "rewarded");
+            String nonce = safePlacement + "_" + System.currentTimeMillis();
             boolean shown = JoyEarnAdsController.getInstance().showRewardedForInAppPerk(
                 activity,
                 nonce,
@@ -143,7 +202,12 @@ public class AndroidAdMobBridge {
     @JavascriptInterface
     public void showRewardedInterstitialAd(final String placement, final String callbackName) {
         activity.runOnUiThread(() -> {
-            String nonce = placement + "_ri_" + System.currentTimeMillis();
+            if (!isTrustedWebViewOrigin()) {
+                dispatchJsCallback(callbackName, "{\"earned\":false,\"error\":\"Untrusted origin\"}");
+                return;
+            }
+            String safePlacement = sanitizeIdentifier(placement, "rewarded_interstitial");
+            String nonce = safePlacement + "_ri_" + System.currentTimeMillis();
             boolean shown = JoyEarnAdsController.getInstance().showRewardedInterstitialForInAppPerk(
                 activity,
                 nonce,
@@ -198,10 +262,129 @@ public class AndroidAdMobBridge {
     }
 
     @JavascriptInterface
+    public void showAppOpenAd(final String callbackName) {
+        activity.runOnUiThread(() -> {
+            if (!isTrustedWebViewOrigin()) {
+                dispatchJsCallback(callbackName, "{\"shown\":false,\"reason\":\"untrusted_origin\"}");
+                return;
+            }
+            final boolean[] callFinished = new boolean[]{false};
+            final boolean[] shownResult = new boolean[]{false};
+            boolean shown = JoyEarnAdsController.getInstance().showAppOpenIfAvailable(
+                activity,
+                () -> {
+                    if (!callFinished[0]) {
+                        return;
+                    }
+                    dispatchJsCallback(
+                        callbackName,
+                        shownResult[0]
+                            ? "{\"shown\":true,\"dismissed\":true}"
+                            : "{\"shown\":false,\"reason\":\"not_ready_or_cooldown\"}"
+                    );
+                }
+            );
+            shownResult[0] = shown;
+            callFinished[0] = true;
+            if (!shown) {
+                dispatchJsCallback(callbackName, "{\"shown\":false,\"reason\":\"not_ready_or_cooldown\"}");
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void showBanner(final String placement) {
+        activity.runOnUiThread(() -> {
+            if (!isTrustedWebViewOrigin()) return;
+            JoyEarnAdsController.getInstance().setBannerVisible(true);
+        });
+    }
+
+    @JavascriptInterface
+    public void hideBanner() {
+        activity.runOnUiThread(() -> {
+            if (!isTrustedWebViewOrigin()) return;
+            JoyEarnAdsController.getInstance().setBannerVisible(false);
+        });
+    }
+
+    @JavascriptInterface
+    public void requestNativeAd(final String callbackName) {
+        activity.runOnUiThread(() -> {
+            if (!isTrustedWebViewOrigin()) {
+                dispatchJsCallback(callbackName, "{\"loaded\":false,\"error\":\"Untrusted origin\"}");
+                return;
+            }
+            JoyEarnAdsController.getInstance().loadNativeAdData(
+                activity.getApplicationContext(),
+                (loaded, nativeAd, errorMessage) -> {
+                    try {
+                        JSONObject payload = new JSONObject();
+                        payload.put("loaded", loaded && nativeAd != null);
+                        if (loaded && nativeAd != null) {
+                            payload.put("headline", nativeAd.getHeadline() != null ? nativeAd.getHeadline() : "");
+                            payload.put("body", nativeAd.getBody() != null ? nativeAd.getBody() : "");
+                            payload.put("advertiser", nativeAd.getAdvertiser() != null ? nativeAd.getAdvertiser() : "");
+                            payload.put("callToAction", nativeAd.getCallToAction() != null ? nativeAd.getCallToAction() : "");
+                            if (nativeAd.getResponseInfo() != null && nativeAd.getResponseInfo().getResponseId() != null) {
+                                payload.put("responseId", nativeAd.getResponseInfo().getResponseId());
+                            }
+                            if (nativeAd.getResponseInfo() != null && nativeAd.getResponseInfo().getLoadedAdapterResponseInfo() != null) {
+                                payload.put("adSourceName", nativeAd.getResponseInfo().getLoadedAdapterResponseInfo().getAdSourceName());
+                            }
+                        } else if (errorMessage != null) {
+                            payload.put("error", errorMessage);
+                        }
+                        dispatchJsCallback(callbackName, payload.toString());
+                    } catch (Exception e) {
+                        dispatchJsCallback(callbackName, "{\"loaded\":false}");
+                    }
+                }
+            );
+        });
+    }
+
+    @JavascriptInterface
     public void openPrivacyOptions() {
-        activity.runOnUiThread(() ->
-            JoyEarnAdsController.getInstance().showPrivacyOptionsForm(activity)
-        );
+        activity.runOnUiThread(() -> {
+            if (!isTrustedWebViewOrigin()) return;
+            JoyEarnAdsController.getInstance().showPrivacyOptionsForm(activity);
+        });
+    }
+
+    @JavascriptInterface
+    public void retryConsentAndPreload() {
+        activity.runOnUiThread(() -> {
+            if (!isTrustedWebViewOrigin()) return;
+            JoyEarnAdsController controller = JoyEarnAdsController.getInstance();
+            if (controller.canRequestAds()) {
+                controller.preloadAllFormats(activity.getApplicationContext());
+            } else {
+                controller.retryConsentIfNeeded(activity);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void openAdInspector(final String callbackName) {
+        activity.runOnUiThread(() -> {
+            if (!isTrustedWebViewOrigin()) {
+                dispatchJsCallback(callbackName, "{\"opened\":false,\"error\":\"Untrusted origin\"}");
+                return;
+            }
+            JoyEarnAdsController.getInstance().openAdInspector(activity, (opened, errorMessage) -> {
+                try {
+                    JSONObject payload = new JSONObject();
+                    payload.put("opened", opened);
+                    if (errorMessage != null) {
+                        payload.put("error", errorMessage);
+                    }
+                    dispatchJsCallback(callbackName, payload.toString());
+                } catch (Exception e) {
+                    dispatchJsCallback(callbackName, "{\"opened\":false}");
+                }
+            });
+        });
     }
 
     private void dispatchJsCallback(final String callbackName, final String jsonPayload) {

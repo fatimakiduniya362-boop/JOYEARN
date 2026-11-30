@@ -15,6 +15,7 @@ import {
   where,
   orderBy,
   limit,
+  startAfter,
   serverTimestamp,
   increment,
   runTransaction
@@ -22,6 +23,7 @@ import {
 import { ref as storageRef, uploadBytesResumable, getDownloadURL, deleteObject } from 'firebase/storage';
 import { safeLog } from '../utils/safeLogger';
 import { validateSelectedMediaFile } from './cameraPermissionService';
+import { getLocalDateKey } from './learningStreakService';
 
 export type VlogCategory =
   | 'cooking'
@@ -59,6 +61,8 @@ export interface VlogItem {
   videoId?: string; // YouTube ID (Completely Optional)
   thumbnail: string;
   status: 'pending' | 'approved' | 'rejected';
+  visibility?: 'public' | 'private';
+  commentPrivacy?: 'public' | 'private';
   reportCount: number;
   createdAt: string;
   rejectionReason?: string;
@@ -119,7 +123,7 @@ export const VLOG_REPORT_REASONS: VlogReportReason[] = [
 
 const FEED_CACHE_KEY = 'joyearn_vlogs_feed_cache';
 const FEED_CACHE_TIME_KEY = 'joyearn_vlogs_feed_cache_time';
-const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes local cache
+const CACHE_TTL_MS = 15 * 1000; // 15s short cache so new public vlogs appear across users promptly
 const BLOCKED_CREATORS_KEY = 'joyearn_blocked_creators';
 const USER_SUBMISSIONS_TODAY_KEY = 'joyearn_vlog_submissions_today';
 
@@ -556,7 +560,7 @@ export function isCreatorBlocked(creatorUid: string): boolean {
  */
 export function getSubmissionsCountToday(): number {
   if (typeof window === 'undefined') return 0;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getLocalDateKey();
   try {
     const raw = localStorage.getItem(USER_SUBMISSIONS_TODAY_KEY);
     if (raw) {
@@ -569,7 +573,7 @@ export function getSubmissionsCountToday(): number {
 
 export function incrementSubmissionsCountToday(): void {
   if (typeof window === 'undefined') return;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getLocalDateKey();
   const count = getSubmissionsCountToday() + 1;
   try {
     localStorage.setItem(USER_SUBMISSIONS_TODAY_KEY, JSON.stringify({ date: today, count }));
@@ -695,6 +699,8 @@ export async function submitVlog(data: {
   duration?: string;
   isShort?: boolean;
   fileSizeMb?: number;
+  visibility?: 'public' | 'private';
+  commentPrivacy?: 'public' | 'private';
   onUploadProgress?: (percent: number) => void;
 }): Promise<{ success: boolean; vlog?: VlogItem; error?: string }> {
   // 0. Require authenticated account for real cloud publishing
@@ -825,9 +831,12 @@ export async function submitVlog(data: {
   }
 
   const videoType = data.videoType || (hasYouTube ? 'youtube' : 'upload');
-  // Cloud-uploaded videos that passed safety moderation publish immediately to the shared community feed;
-  // external YouTube links remain pending admin review.
+  // Cloud-uploaded videos that passed safety moderation publish immediately to the shared public community feed;
+  // external YouTube links remain pending admin review unless explicitly pre-approved.
   const initialStatus: 'approved' | 'pending' = cloudVideoUrl ? 'approved' : 'pending';
+  const visibility: 'public' | 'private' = data.visibility === 'private' ? 'private' : 'public';
+  const commentPrivacy: 'public' | 'private' =
+    data.commentPrivacy === 'private' ? 'private' : 'public';
 
   const newVlog: VlogItem = {
     id: vlogId,
@@ -846,8 +855,11 @@ export async function submitVlog(data: {
     isShort: data.isShort ?? true,
     fileSizeMb: data.fileSizeMb,
     status: initialStatus,
+    visibility,
+    commentPrivacy,
     reportCount: 0,
     likeCount: 0,
+    commentCount: 0,
     createdAt: new Date().toISOString(),
   };
 
@@ -881,8 +893,11 @@ export async function submitVlog(data: {
       videoType: newVlog.videoType,
       thumbnail: newVlog.thumbnail,
       status: newVlog.status,
+      visibility: newVlog.visibility,
+      commentPrivacy: newVlog.commentPrivacy,
       reportCount: 0,
       likeCount: 0,
+      commentCount: 0,
       isShort: Boolean(newVlog.isShort),
       createdAt: newVlog.createdAt,
       createdAtServer: serverTimestamp(),
@@ -893,7 +908,12 @@ export async function submitVlog(data: {
     if (typeof newVlog.fileSizeMb === 'number') firestorePayload.fileSizeMb = newVlog.fileSizeMb;
 
     await setDoc(docRef, firestorePayload);
-    safeLog('Upload', 'info', 'video_firestore_published', { vlogId, status: newVlog.status });
+    safeLog('Upload', 'info', 'video_firestore_published', {
+      vlogId,
+      status: newVlog.status,
+      visibility,
+      commentPrivacy,
+    });
   } catch (err: any) {
     if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
     if (uploadedStoragePath) {
@@ -1009,10 +1029,197 @@ export async function getUserLikedVlogIds(uid: string, vlogIds: string[]): Promi
   return likedSet;
 }
 
+function isPublicFeedEligible(item: VlogItem | null | undefined, blocked: string[]): item is VlogItem {
+  if (!item) return false;
+  if (item.status !== 'approved') return false;
+  if (item.visibility === 'private') return false;
+  if ((item.reportCount || 0) >= 3) return false;
+  if (blocked.includes(item.uid)) return false;
+  return true;
+}
+
+function normalizeVlogDoc(raw: Partial<VlogItem>, docId: string): VlogItem {
+  return {
+    ...(raw as VlogItem),
+    id: docId,
+    visibility: raw.visibility === 'private' ? 'private' : 'public',
+    commentPrivacy: raw.commentPrivacy === 'private' ? 'private' : 'public',
+    likeCount: typeof raw.likeCount === 'number' ? raw.likeCount : 0,
+    commentCount: typeof raw.commentCount === 'number' ? raw.commentCount : 0,
+    reportCount: typeof raw.reportCount === 'number' ? raw.reportCount : 0,
+  };
+}
+
+export interface ApprovedVlogsPageResult {
+  vlogs: VlogItem[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
+/**
+ * Cursor-paginated loader for Public Approved Community Vlogs.
+ * Never returns private, deleted, rejected, blocked, or >=3-reported vlogs.
+ * Keeps public vlogs visible even when commentPrivacy === 'private'.
+ */
+export async function fetchApprovedVlogsPage(options?: {
+  pageSize?: number;
+  cursorCreatedAt?: string | null;
+  forceRefresh?: boolean;
+}): Promise<ApprovedVlogsPageResult> {
+  const pageSize = Math.max(4, Math.min(50, options?.pageSize ?? 20));
+  const cursorCreatedAt = options?.cursorCreatedAt || null;
+  const blocked = getBlockedCreators();
+  const db = getFirestoreDB();
+  let fetched: VlogItem[] = [];
+  let hasMore = false;
+
+  if (db) {
+    try {
+      let snap;
+      try {
+        const baseConstraints = [
+          where('status', '==', 'approved'),
+          orderBy('createdAt', 'desc'),
+          ...(cursorCreatedAt ? [startAfter(cursorCreatedAt)] : []),
+          limit(pageSize + 1),
+        ];
+        snap = await getDocs(query(collection(db, 'vlogs'), ...baseConstraints));
+      } catch {
+        const qFallback = query(
+          collection(db, 'vlogs'),
+          where('status', '==', 'approved'),
+          limit(50)
+        );
+        snap = await getDocs(qFallback);
+      }
+
+      const rawDocs: VlogItem[] = [];
+      snap.forEach((d) => {
+        const item = normalizeVlogDoc(d.data() as Partial<VlogItem>, d.id);
+        if (isPublicFeedEligible(item, blocked)) {
+          rawDocs.push(item);
+        }
+      });
+      rawDocs.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+      const filteredAfterCursor = cursorCreatedAt
+        ? rawDocs.filter((v) => (v.createdAt || '') < cursorCreatedAt)
+        : rawDocs;
+
+      if (filteredAfterCursor.length > pageSize) {
+        hasMore = true;
+        fetched = filteredAfterCursor.slice(0, pageSize);
+      } else {
+        fetched = filteredAfterCursor;
+      }
+    } catch (err: any) {
+      if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
+    }
+  }
+
+  // Merge curated seeds & local mirror when on first page or offline
+  if (!cursorCreatedAt) {
+    const existingIds = new Set(fetched.map((v) => v.id));
+    const mirrorEligible = getLocalMirrorVlogs()
+      .map((m) => normalizeVlogDoc(m, m.id))
+      .filter((m) => isPublicFeedEligible(m, blocked) && !existingIds.has(m.id));
+    fetched = [...fetched, ...mirrorEligible];
+    fetched.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }
+
+  const nextCursor =
+    hasMore && fetched.length > 0 ? fetched[fetched.length - 1].createdAt || null : null;
+
+  return { vlogs: fetched, nextCursor, hasMore };
+}
+
+/**
+ * Fetches latest metadata for a single vlog from Firestore or local mirror.
+ */
+export async function getVlogById(vlogId: string): Promise<VlogItem | null> {
+  if (!vlogId) return null;
+  const db = getFirestoreDB();
+  if (db) {
+    try {
+      const snap = await getDoc(doc(db, 'vlogs', vlogId));
+      if (snap.exists()) {
+        return normalizeVlogDoc(snap.data() as Partial<VlogItem>, snap.id);
+      }
+    } catch {}
+  }
+  const localMatch = getLocalMirrorVlogs().find((v) => v.id === vlogId);
+  return localMatch ? normalizeVlogDoc(localMatch, localMatch.id) : null;
+}
+
+/**
+ * Owner-only update for vlog commentPrivacy ('public' | 'private').
+ * Switching commentPrivacy NEVER hides or deletes a public vlog or existing comments.
+ */
+export async function updateVlogCommentPrivacy(params: {
+  vlogId: string;
+  ownerUid: string;
+  commentPrivacy: 'public' | 'private';
+}): Promise<{ success: boolean; commentPrivacy: 'public' | 'private'; error?: string }> {
+  const { vlogId, ownerUid, commentPrivacy } = params;
+  if (!ownerUid || ownerUid === 'guest') {
+    return { success: false, commentPrivacy, error: 'Please sign in to update comment settings.' };
+  }
+  const db = getFirestoreDB();
+  if (db) {
+    try {
+      const vlogRef = doc(db, 'vlogs', vlogId);
+      let snap: any = null;
+      try {
+        snap = await getDoc(vlogRef);
+      } catch (probeErr: any) {
+        const msg = String(probeErr?.message || '');
+        if (!msg.includes('Permission denied on the service') && probeErr?.code !== 'unavailable') {
+          throw probeErr;
+        }
+      }
+      if (snap && snap.exists()) {
+        const vlogData = snap.data() as VlogItem;
+        if (vlogData.uid !== ownerUid) {
+          return {
+            success: false,
+            commentPrivacy: vlogData.commentPrivacy === 'private' ? 'private' : 'public',
+            error: 'Only the vlog owner can change comment privacy.',
+          };
+        }
+        await updateDoc(vlogRef, { commentPrivacy });
+      }
+    } catch (err: any) {
+      if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
+      return {
+        success: false,
+        commentPrivacy,
+        error: err?.message || 'Could not update comment privacy right now.',
+      };
+    }
+  }
+
+  const mirror = getLocalMirrorVlogs();
+  const idx = mirror.findIndex((v) => v.id === vlogId);
+  if (idx >= 0) {
+    if (mirror[idx].uid !== ownerUid && mirror[idx].uid !== 'system_curated') {
+      return { success: false, commentPrivacy, error: 'Only the vlog owner can change comment privacy.' };
+    }
+    mirror[idx] = { ...mirror[idx], commentPrivacy };
+    saveLocalMirrorVlogs(mirror);
+  }
+
+  if (typeof window !== 'undefined') {
+    localStorage.removeItem(FEED_CACHE_KEY);
+    localStorage.removeItem(FEED_CACHE_TIME_KEY);
+  }
+
+  return { success: true, commentPrivacy };
+}
+
 /**
  * GET APPROVED VLOGS FOR FEED:
- * Cached locally for 10 minutes.
- * Filtered by: status === 'approved', reportCount < 3, creator not blocked.
+ * Returns public approved vlogs from all users (including newly uploaded ones).
+ * Filtered by: status === 'approved', visibility !== 'private', reportCount < 3, creator not blocked.
  */
 export async function getApprovedVlogs(forceRefresh = false): Promise<VlogItem[]> {
   const now = Date.now();
@@ -1025,68 +1232,24 @@ export async function getApprovedVlogs(forceRefresh = false): Promise<VlogItem[]
         if (cached) {
           const list: VlogItem[] = JSON.parse(cached);
           if (Array.isArray(list)) {
-            const cachedIds = new Set(list.map((v) => v.id));
             const blockedList = getBlockedCreators();
-            const missingSeeds = SEED_APPROVED_VLOGS.filter(
-              (s) => !cachedIds.has(s.id) && !blockedList.includes(s.uid)
+            const filtered = list
+              .map((v) => normalizeVlogDoc(v, v.id))
+              .filter((v) => isPublicFeedEligible(v, blockedList));
+            const cachedIds = new Set(filtered.map((v) => v.id));
+            const missingSeeds = SEED_APPROVED_VLOGS.map((s) => normalizeVlogDoc(s, s.id)).filter(
+              (s) => !cachedIds.has(s.id) && isPublicFeedEligible(s, blockedList)
             );
-            return missingSeeds.length > 0 ? [...list, ...missingSeeds] : list;
+            return missingSeeds.length > 0 ? [...filtered, ...missingSeeds] : filtered;
           }
         }
       }
     } catch {}
   }
 
-  const blocked = getBlockedCreators();
-  let vlogs: VlogItem[] = [];
+  const page = await fetchApprovedVlogsPage({ pageSize: 50, forceRefresh });
+  const vlogs = page.vlogs;
 
-  const db = getFirestoreDB();
-  if (db) {
-    try {
-      let snap;
-      try {
-        const q = query(
-          collection(db, 'vlogs'),
-          where('status', '==', 'approved'),
-          orderBy('createdAt', 'desc'),
-          limit(50)
-        );
-        snap = await getDocs(q);
-      } catch (indexErr: any) {
-        // Fallback when composite index (status + createdAt) is not yet created
-        const qFallback = query(
-          collection(db, 'vlogs'),
-          where('status', '==', 'approved'),
-          limit(50)
-        );
-        snap = await getDocs(qFallback);
-      }
-      snap.forEach((d) => {
-        const item = d.data() as VlogItem;
-        if (item && (item.reportCount || 0) < 3 && !blocked.includes(item.uid)) {
-          vlogs.push({ ...item, id: d.id, likeCount: item.likeCount || 0 });
-        }
-      });
-      vlogs.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-    } catch (err: any) {
-      if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
-      console.warn('Firestore approved vlogs query notice:', err);
-    }
-  }
-
-  // Ensure curated seed reels & vlogs are always available alongside user uploads
-  const existingIds = new Set(vlogs.map((v) => v.id));
-  if (vlogs.length === 0) {
-    const mirror = getLocalMirrorVlogs();
-    vlogs = mirror.filter((v) => v.status === 'approved' && v.reportCount < 3 && !blocked.includes(v.uid));
-  } else {
-    const localApprovedReels = getLocalMirrorVlogs().filter(
-      (v) => v.status === 'approved' && v.reportCount < 3 && !blocked.includes(v.uid) && !existingIds.has(v.id)
-    );
-    vlogs = [...vlogs, ...localApprovedReels];
-  }
-
-  // Also ensure any new local approved reels are present when reading cache
   if (typeof window !== 'undefined' && vlogs.length > 0) {
     try {
       localStorage.setItem(FEED_CACHE_KEY, JSON.stringify(vlogs));
@@ -1353,8 +1516,20 @@ export interface ReelComment {
   vlogId: string;
   uid: string;
   authorName: string;
+  authorPhotoURL?: string;
   text: string;
   createdAt: string;
+  reportCount?: number;
+}
+
+export interface VlogCommentsFetchResult {
+  privacy: 'public' | 'private';
+  canView: boolean;
+  canPost: boolean;
+  comments: ReelComment[];
+  ownerUid: string;
+  totalCount: number;
+  deniedMessage?: string;
 }
 
 const LIKED_REELS_PREFIX = 'joyearn_liked_reels_';
@@ -1364,6 +1539,8 @@ const REEL_COMMENTS_KEY = 'joyearn_reel_comments_map';
 const REEL_REWARDS_PREFIX = 'joyearn_reel_watch_rewards_';
 export const MAX_DAILY_REEL_WATCH_REWARDS = 5;
 export const REEL_WATCH_BONUS_POINTS = 5;
+
+const recentCommentSubmissionCache = new Map<string, { text: string; atMs: number }>();
 
 const SEED_REEL_COMMENTS: Record<string, ReelComment[]> = {
   reel_seed_1: [
@@ -1387,6 +1564,34 @@ const SEED_REEL_COMMENTS: Record<string, ReelComment[]> = {
     },
   ],
 };
+
+function readLocalCommentsMap(): Record<string, ReelComment[]> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(REEL_COMMENTS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalCommentsMap(map: Record<string, ReelComment[]>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(REEL_COMMENTS_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+function updateMirrorCommentCount(vlogId: string, delta: number, explicitCount?: number): void {
+  const mirror = getLocalMirrorVlogs();
+  const idx = mirror.findIndex((v) => v.id === vlogId);
+  if (idx >= 0) {
+    const current = typeof mirror[idx].commentCount === 'number' ? mirror[idx].commentCount : 0;
+    const next = typeof explicitCount === 'number' ? explicitCount : Math.max(0, current + delta);
+    mirror[idx] = { ...mirror[idx], commentCount: next };
+    saveLocalMirrorVlogs(mirror);
+  }
+}
 
 export function getLikedReelIds(uid?: string | null): string[] {
   if (typeof window === 'undefined') return [];
@@ -1470,11 +1675,367 @@ export function toggleReelSave(vlogId: string, uid?: string | null): boolean {
   return nextSaved;
 }
 
+/**
+ * Fetches comments from Firestore `/vlogs/{vlogId}/comments` with strict
+ * commentPrivacy enforcement:
+ * - Private comments are ONLY readable by the vlog owner.
+ * - Non-owners receive `{ privacy: 'private', canView: false, canPost: false, comments: [] }`
+ *   with a clear `"Comments are private for this vlog."` message.
+ */
+export async function getVlogComments(
+  vlogId: string,
+  requesterUid?: string | null,
+  vlogHint?: VlogItem | null
+): Promise<VlogCommentsFetchResult> {
+  const safeUid = requesterUid && requesterUid !== 'guest' ? requesterUid : '';
+  const db = getFirestoreDB();
+
+  let freshVlog: VlogItem | null = vlogHint ? normalizeVlogDoc(vlogHint, vlogId) : null;
+  let existsInFirestore = false;
+
+  if (db) {
+    try {
+      const vlogSnap = await getDoc(doc(db, 'vlogs', vlogId));
+      if (vlogSnap.exists()) {
+        existsInFirestore = true;
+        freshVlog = normalizeVlogDoc(vlogSnap.data() as Partial<VlogItem>, vlogSnap.id);
+      }
+    } catch {
+      // Fall back to vlogHint or local mirror
+    }
+  }
+
+  if (!freshVlog) {
+    const mirrorMatch = getLocalMirrorVlogs().find((v) => v.id === vlogId);
+    if (mirrorMatch) freshVlog = normalizeVlogDoc(mirrorMatch, mirrorMatch.id);
+  }
+
+  const ownerUid = freshVlog?.uid || '';
+  const privacy: 'public' | 'private' =
+    freshVlog?.commentPrivacy === 'private' ? 'private' : 'public';
+  const isOwner = Boolean(safeUid && ownerUid && safeUid === ownerUid);
+
+  if (privacy === 'private' && !isOwner) {
+    return {
+      privacy: 'private',
+      canView: false,
+      canPost: false,
+      comments: [],
+      ownerUid,
+      totalCount: freshVlog?.commentCount || 0,
+      deniedMessage: 'Comments are private for this vlog.',
+    };
+  }
+
+  let comments: ReelComment[] = [];
+  if (db && existsInFirestore) {
+    try {
+      let snap;
+      try {
+        snap = await getDocs(
+          query(
+            collection(db, 'vlogs', vlogId, 'comments'),
+            orderBy('createdAt', 'desc'),
+            limit(60)
+          )
+        );
+      } catch {
+        snap = await getDocs(query(collection(db, 'vlogs', vlogId, 'comments'), limit(60)));
+      }
+      snap.forEach((d) => {
+        const data = d.data() as ReelComment;
+        if ((data.reportCount || 0) < 3) {
+          comments.push({ ...data, id: d.id, vlogId });
+        }
+      });
+      comments.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    } catch (err: any) {
+      if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
+    }
+  }
+
+  // Merge curated/local comments only when viewing non-Firestore catalog/seed videos
+  if (!existsInFirestore) {
+    const localComments = getReelComments(vlogId);
+    const seen = new Set(comments.map((c) => c.id));
+    comments = [...comments, ...localComments.filter((c) => !seen.has(c.id))];
+  }
+
+  const effectiveCount =
+    existsInFirestore && comments.length > 0
+      ? Math.max(comments.length, freshVlog?.commentCount || 0)
+      : Math.max(comments.length, freshVlog?.commentCount || 0);
+
+  return {
+    privacy,
+    canView: true,
+    canPost: privacy === 'public' || isOwner,
+    comments,
+    ownerUid,
+    totalCount: effectiveCount,
+  };
+}
+
+/**
+ * Adds a comment to Firestore `/vlogs/{vlogId}/comments/{commentId}` and
+ * atomically updates `commentCount` on `/vlogs/{vlogId}`.
+ * Enforces: signed-in user, non-empty text, safety check, spam/duplicate dedupe,
+ * and strict server+client check that non-owners cannot post when commentPrivacy === 'private'.
+ */
+export async function addVlogComment(params: {
+  vlogId: string;
+  uid: string;
+  authorName: string;
+  authorPhotoURL?: string;
+  text: string;
+  vlogHint?: VlogItem | null;
+}): Promise<{ success: boolean; comment?: ReelComment; commentCount?: number; error?: string }> {
+  const { vlogId, uid, authorName, authorPhotoURL, text, vlogHint } = params;
+  if (!uid || uid === 'guest') {
+    return { success: false, error: 'Please sign in with Google to comment.' };
+  }
+
+  const cleanText = (text || '').trim().slice(0, 400);
+  if (!cleanText) {
+    return { success: false, error: 'Please write a comment before posting.' };
+  }
+
+  const safety = checkVlogContentSafety(cleanText, '');
+  if (!safety.isSafe) {
+    return {
+      success: false,
+      error:
+        'Comment blocked by Family Safety Guidelines. Please keep comments respectful and all-ages friendly.',
+    };
+  }
+
+  // Anti-spam duplicate & rapid double-submit protection
+  const dedupeKey = `${uid}:${vlogId}`;
+  const lastPost = recentCommentSubmissionCache.get(dedupeKey);
+  const nowMs = Date.now();
+  if (lastPost) {
+    if (nowMs - lastPost.atMs < 2000) {
+      return { success: false, error: 'Please wait a moment before posting another comment.' };
+    }
+    if (lastPost.text.toLowerCase() === cleanText.toLowerCase() && nowMs - lastPost.atMs < 60000) {
+      return { success: false, error: 'Duplicate comment blocked to prevent spam.' };
+    }
+  }
+
+  const commentId = `c_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const newComment: ReelComment = {
+    id: commentId,
+    vlogId,
+    uid,
+    authorName: (authorName || 'JoyEarn Learner').trim().slice(0, 80) || 'JoyEarn Learner',
+    authorPhotoURL: (authorPhotoURL || '').slice(0, 500),
+    text: cleanText,
+    createdAt: new Date().toISOString(),
+    reportCount: 0,
+  };
+
+  const db = getFirestoreDB();
+  let persistedToFirestore = false;
+  let nextCommentCount: number | undefined;
+
+  if (db) {
+    try {
+      const vlogRef = doc(db, 'vlogs', vlogId);
+      const commentRef = doc(db, 'vlogs', vlogId, 'comments', commentId);
+      let vlogSnapPre: any = null;
+      try {
+        vlogSnapPre = await getDoc(vlogRef);
+      } catch (probeErr: any) {
+        const msg = String(probeErr?.message || '');
+        if (!msg.includes('Permission denied on the service') && probeErr?.code !== 'unavailable') {
+          throw probeErr;
+        }
+      }
+
+      if (vlogSnapPre && vlogSnapPre.exists()) {
+        const txResult = await runTransaction(db, async (tx) => {
+          const vSnap = await tx.get(vlogRef);
+          if (!vSnap.exists()) {
+            throw new Error('This vlog is no longer available.');
+          }
+          const vData = vSnap.data() as VlogItem;
+          const isOwner = vData.uid === uid;
+          if (vData.commentPrivacy === 'private' && !isOwner) {
+            throw new Error('Comments are private for this vlog.');
+          }
+          const currentCount = typeof vData.commentCount === 'number' ? vData.commentCount : 0;
+          const updatedCount = currentCount + 1;
+          tx.set(commentRef, {
+            ...newComment,
+            createdAtServer: serverTimestamp(),
+          });
+          tx.update(vlogRef, { commentCount: updatedCount });
+          return { updatedCount };
+        });
+        persistedToFirestore = true;
+        nextCommentCount = txResult.updatedCount;
+      }
+    } catch (err: any) {
+      if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
+      return {
+        success: false,
+        error: err?.message || 'Could not post comment right now.',
+      };
+    }
+  }
+
+  if (!persistedToFirestore) {
+    // Seed / curated catalog video or local-mirror test mode when Firestore doc is absent
+    const mirrorMatch = getLocalMirrorVlogs().find((v) => v.id === vlogId);
+    const effectivePrivacy = mirrorMatch?.commentPrivacy ?? vlogHint?.commentPrivacy ?? 'public';
+    const effectiveOwnerUid = mirrorMatch?.uid ?? vlogHint?.uid ?? '';
+    if (effectivePrivacy === 'private' && effectiveOwnerUid !== uid) {
+      return { success: false, error: 'Comments are private for this vlog.' };
+    }
+    const map = readLocalCommentsMap();
+    const existing = Array.isArray(map[vlogId]) ? map[vlogId] : [];
+    map[vlogId] = [newComment, ...existing].slice(0, 80);
+    writeLocalCommentsMap(map);
+    nextCommentCount = ((mirrorMatch?.commentCount ?? vlogHint?.commentCount) || 0) + 1;
+  }
+
+  recentCommentSubmissionCache.set(dedupeKey, { text: cleanText, atMs: nowMs });
+  updateMirrorCommentCount(vlogId, 1, nextCommentCount);
+
+  if (typeof window !== 'undefined') {
+    localStorage.removeItem(FEED_CACHE_KEY);
+    localStorage.removeItem(FEED_CACHE_TIME_KEY);
+  }
+
+  return { success: true, comment: newComment, commentCount: nextCommentCount };
+}
+
+/**
+ * Deletes a comment. Permitted ONLY for the comment author or the vlog owner.
+ */
+export async function deleteVlogComment(params: {
+  vlogId: string;
+  commentId: string;
+  requesterUid: string;
+}): Promise<{ success: boolean; commentCount?: number; error?: string }> {
+  const { vlogId, commentId, requesterUid } = params;
+  if (!requesterUid || requesterUid === 'guest') {
+    return { success: false, error: 'Please sign in to manage comments.' };
+  }
+
+  const db = getFirestoreDB();
+  let deletedInFirestore = false;
+  let nextCommentCount: number | undefined;
+
+  if (db) {
+    try {
+      const vlogRef = doc(db, 'vlogs', vlogId);
+      const commentRef = doc(db, 'vlogs', vlogId, 'comments', commentId);
+      let vlogSnapPre: any = null;
+      try {
+        vlogSnapPre = await getDoc(vlogRef);
+      } catch (probeErr: any) {
+        const msg = String(probeErr?.message || '');
+        if (!msg.includes('Permission denied on the service') && probeErr?.code !== 'unavailable') {
+          throw probeErr;
+        }
+      }
+
+      if (vlogSnapPre && vlogSnapPre.exists()) {
+        const txRes = await runTransaction(db, async (tx) => {
+          const [vSnap, cSnap] = await Promise.all([tx.get(vlogRef), tx.get(commentRef)]);
+          if (!cSnap.exists()) {
+            throw new Error('Comment not found.');
+          }
+          const vData = vSnap.data() as VlogItem;
+          const cData = cSnap.data() as ReelComment;
+          const isAllowed = cData.uid === requesterUid || vData?.uid === requesterUid;
+          if (!isAllowed) {
+            throw new Error('You can only delete your own comments or comments on your own vlog.');
+          }
+          const currentCount = typeof vData?.commentCount === 'number' ? vData.commentCount : 1;
+          const updatedCount = Math.max(0, currentCount - 1);
+          tx.delete(commentRef);
+          if (vSnap.exists()) {
+            tx.update(vlogRef, { commentCount: updatedCount });
+          }
+          return { updatedCount };
+        });
+        deletedInFirestore = true;
+        nextCommentCount = txRes.updatedCount;
+      }
+    } catch (err: any) {
+      if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
+      return { success: false, error: err?.message || 'Could not delete comment.' };
+    }
+  }
+
+  if (!deletedInFirestore) {
+    const map = readLocalCommentsMap();
+    const list = Array.isArray(map[vlogId]) ? map[vlogId] : [];
+    const target = list.find((c) => c.id === commentId);
+    const localVlog = getLocalMirrorVlogs().find((v) => v.id === vlogId);
+    if (target && target.uid !== requesterUid && localVlog?.uid !== requesterUid) {
+      return { success: false, error: 'You do not have permission to delete this comment.' };
+    }
+    map[vlogId] = list.filter((c) => c.id !== commentId);
+    writeLocalCommentsMap(map);
+  }
+
+  updateMirrorCommentCount(vlogId, -1, nextCommentCount);
+  if (typeof window !== 'undefined') {
+    localStorage.removeItem(FEED_CACHE_KEY);
+    localStorage.removeItem(FEED_CACHE_TIME_KEY);
+  }
+
+  return { success: true, commentCount: nextCommentCount };
+}
+
+/**
+ * Reports an inappropriate comment. Auto-hides if reportCount >= 3.
+ */
+export async function reportVlogComment(params: {
+  vlogId: string;
+  commentId: string;
+  reporterUid: string;
+  reason?: VlogReportReason;
+}): Promise<{ success: boolean; autoHidden: boolean; error?: string }> {
+  const { vlogId, commentId, reporterUid, reason = 'offensive language' } = params;
+  if (!reporterUid || reporterUid === 'guest') {
+    return { success: false, autoHidden: false, error: 'Please sign in to report a comment.' };
+  }
+
+  let autoHidden = false;
+  const db = getFirestoreDB();
+  if (db) {
+    try {
+      const reportId = `crep_${commentId}_${reporterUid}`;
+      await setDoc(doc(db, 'vlog_comment_reports', reportId), {
+        vlogId,
+        commentId,
+        reporterUid,
+        reason,
+        createdAt: new Date().toISOString(),
+      });
+      const commentRef = doc(db, 'vlogs', vlogId, 'comments', commentId);
+      const cSnap = await getDoc(commentRef);
+      if (cSnap.exists()) {
+        const nextReports = (cSnap.data()?.reportCount || 0) + 1;
+        await updateDoc(commentRef, { reportCount: nextReports });
+        if (nextReports >= 3) autoHidden = true;
+      }
+    } catch (err: any) {
+      if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
+    }
+  }
+
+  return { success: true, autoHidden };
+}
+
 export function getReelComments(vlogId: string): ReelComment[] {
   if (typeof window === 'undefined') return SEED_REEL_COMMENTS[vlogId] || [];
   try {
-    const raw = localStorage.getItem(REEL_COMMENTS_KEY);
-    const map: Record<string, ReelComment[]> = raw ? JSON.parse(raw) : {};
+    const map = readLocalCommentsMap();
     const localList = Array.isArray(map[vlogId]) ? map[vlogId] : [];
     const seeds = SEED_REEL_COMMENTS[vlogId] || [];
     const seen = new Set(localList.map((c) => c.id));
@@ -1488,9 +2049,10 @@ export function addReelComment(
   vlogId: string,
   uid: string,
   authorName: string,
-  text: string
+  text: string,
+  authorPhotoURL?: string
 ): { success: boolean; comment?: ReelComment; error?: string } {
-  const cleanText = text.trim().slice(0, 220);
+  const cleanText = text.trim().slice(0, 400);
   if (!cleanText) {
     return { success: false, error: 'Please write a comment before posting.' };
   }
@@ -1508,18 +2070,16 @@ export function addReelComment(
     vlogId,
     uid,
     authorName: authorName.trim().slice(0, 40) || 'Learner',
+    authorPhotoURL: authorPhotoURL || '',
     text: cleanText,
     createdAt: new Date().toISOString(),
   };
 
   if (typeof window !== 'undefined') {
-    try {
-      const raw = localStorage.getItem(REEL_COMMENTS_KEY);
-      const map: Record<string, ReelComment[]> = raw ? JSON.parse(raw) : {};
-      const existing = Array.isArray(map[vlogId]) ? map[vlogId] : [];
-      map[vlogId] = [newComment, ...existing].slice(0, 60);
-      localStorage.setItem(REEL_COMMENTS_KEY, JSON.stringify(map));
-    } catch {}
+    const map = readLocalCommentsMap();
+    const existing = Array.isArray(map[vlogId]) ? map[vlogId] : [];
+    map[vlogId] = [newComment, ...existing].slice(0, 60);
+    writeLocalCommentsMap(map);
   }
 
   return { success: true, comment: newComment };
@@ -1527,7 +2087,7 @@ export function addReelComment(
 
 export function getReelsRewardedToday(uid?: string | null): string[] {
   if (typeof window === 'undefined') return [];
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getLocalDateKey();
   try {
     const raw = localStorage.getItem(`${REEL_REWARDS_PREFIX}${uid || 'guest'}`);
     if (raw) {
@@ -1544,7 +2104,7 @@ export function recordReelWatchReward(
   vlogId: string,
   uid?: string | null
 ): { awarded: boolean; countToday: number } {
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getLocalDateKey();
   const safeUid = uid || 'guest';
   const ids = getReelsRewardedToday(safeUid);
   if (ids.includes(vlogId) || ids.length >= MAX_DAILY_REEL_WATCH_REWARDS) {

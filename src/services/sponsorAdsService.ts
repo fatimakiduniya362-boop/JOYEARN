@@ -1,6 +1,7 @@
 import { SponsorAd, SponsorEnquiry, SponsorRequest } from '../types';
 import { getFirestoreDB } from './firestoreService';
 import { getSponsorPackageByName } from '../data/sponsorPackages';
+import { getLocalDateKey } from './learningStreakService';
 import {
   collection,
   doc,
@@ -42,7 +43,7 @@ export function isSponsorAdRunning(ad: SponsorAd): boolean {
   const link = ad.destinationLink || ad.targetUrl || '';
   if (link && !link.startsWith('https://') && !link.startsWith('http://')) return false;
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getLocalDateKey();
   if (ad.startDate && ad.startDate > todayStr) return false;
   if (ad.endDate && ad.endDate < todayStr) return false;
 
@@ -364,7 +365,7 @@ export async function submitSponsorEnquiry(
     languageOption?: 'English' | 'Urdu' | 'both';
   }
 ): Promise<{ success: boolean; id: string }> {
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getLocalDateKey();
   const docId = `${userId}_${todayStr}`;
   const db = getFirestoreDB();
 

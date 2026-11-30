@@ -51,6 +51,12 @@ export function getLocalDateKey(date: Date = new Date()): string {
   return `${year}-${month}-${day}`;
 }
 
+export function getLocalMonthKey(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+}
+
 /**
  * Returns a new local Date key shifted by deltaDays using local noon
  * so Daylight Saving Time transitions never skip or repeat a day.

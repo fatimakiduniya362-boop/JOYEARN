@@ -10,16 +10,19 @@
 -keep class androidx.browser.customtabs.** { *; }
 -dontwarn androidx.browser.customtabs.**
 
-# Preserve Google Mobile Ads SDK (AdMob) & User Messaging Platform (UMP)
+# Preserve Google Mobile Ads SDK (AdMob), mediation adapters & User Messaging Platform (UMP)
 -keep class com.google.android.gms.ads.** { *; }
 -keep class com.google.ads.** { *; }
+-keep class com.google.ads.mediation.** { *; }
 -keep class com.google.android.ump.** { *; }
 -dontwarn com.google.android.gms.ads.**
 -dontwarn com.google.android.ump.**
 
-# Preserve JoyEarn BuildConfig, Application, native Ad/UMP controller, CameraX & WebView bridges
+# Preserve JoyEarn BuildConfig, Application, Activities, native Ad/UMP controller, CameraX & WebView bridges
 -keep class com.joyearn.rewards.learning.BuildConfig { *; }
 -keep class com.joyearn.rewards.learning.JoyEarnApplication { *; }
+-keep class com.joyearn.rewards.learning.MainActivity { *; }
+-keep class com.joyearn.rewards.learning.JoyEarnWebViewActivity { *; }
 -keep class com.joyearn.rewards.learning.JoyEarnAdsController { *; }
 -keep class com.joyearn.rewards.learning.AndroidAdMobBridge { *; }
 -keep class com.joyearn.rewards.learning.NativeCameraActivity { *; }

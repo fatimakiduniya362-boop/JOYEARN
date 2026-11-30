@@ -76,6 +76,7 @@ import {
 } from './MessyRoomArtwork';
 
 import type { VerifiedRewardedAdCallbackPayload } from './AdMobRewardedModal';
+import type { GameProgressEvent } from '../services/gameTasksService';
 
 interface MessyRoomGameModalProps {
   isOpen: boolean;
@@ -84,6 +85,7 @@ interface MessyRoomGameModalProps {
   userEmail?: string | null;
   userName?: string;
   onVerifiedRewardedAd?: (verified: VerifiedRewardedAdCallbackPayload) => void;
+  onGameProgressEvent?: (event: GameProgressEvent) => void;
 }
 
 type MessyScreen =
@@ -183,6 +185,7 @@ export const MessyRoomGameModal: React.FC<MessyRoomGameModalProps> = ({
   userEmail,
   userName,
   onVerifiedRewardedAd,
+  onGameProgressEvent,
 }) => {
   const [profile, setProfile] = useState<MessyRoomProfileState>(() => loadMessyRoomProfile(userUid));
   const [screen, setScreen] = useState<MessyScreen>('loading');
@@ -367,6 +370,13 @@ export const MessyRoomGameModal: React.FC<MessyRoomGameModalProps> = ({
     const totalEarned = base + starBonus + streakBonus + playState.bonusCoinsFoundInLevel;
 
     setWinCoinsBreakdown({ base, starBonus, streakBonus, total: totalEarned, stars });
+    onGameProgressEvent?.({
+      gameId: 'messy_room',
+      type: 'level_win',
+      levelNumber: lvlNum,
+      stars,
+      score: playState.score,
+    });
     // Level wins award in-game coins/stars only (never cash-convertible eligible points)
 
     setProfile((prev) => {
@@ -442,7 +452,7 @@ export const MessyRoomGameModal: React.FC<MessyRoomGameModalProps> = ({
         savedRunSnapshot: null,
       };
     });
-  }, [playState, profile.settings.soundEnabled, profile.winStreak, todayKey, userName, vibrate]);
+  }, [onGameProgressEvent, playState, profile.settings.soundEnabled, profile.winStreak, todayKey, userName, vibrate]);
 
   // Reset winStreak if player loses without continuing
   const handleRetryAfterLoss = () => {
@@ -639,11 +649,41 @@ export const MessyRoomGameModal: React.FC<MessyRoomGameModalProps> = ({
   // =========================================================================
   // ENGAGEMENT ACTIONS (7-Day Rewards, Shop, Themes, Challenges)
   // =========================================================================
-  const handleClaimCalendarReward = () => {
+  const [dailyRewardAdError, setDailyRewardAdError] = useState<string | null>(null);
+
+  const handleClaimCalendarReward = async () => {
+    if (adBusy) return;
     if (!canClaimDaily) {
       setToast('Today’s reward is already claimed!');
       return;
     }
+    setDailyRewardAdError(null);
+    setAdBusy(true);
+    const res = await showMessyRewardedAd({
+      placement: 'daily_calendar_reward',
+      adNonce: `daily_cal_${todayKey}_${Date.now()}`,
+      uid: userUid,
+      profileSnapshot: profile,
+    });
+    setAdBusy(false);
+
+    if (res.status !== 'reward_earned' || !res.sdkVerified) {
+      const msg = res.message || 'Ad did not finish. Daily reward was not claimed — tap Retry.';
+      setDailyRewardAdError(msg);
+      setToast(msg);
+      return;
+    }
+
+    if (res.txId && onVerifiedRewardedAd) {
+      onVerifiedRewardedAd({
+        txId: res.txId,
+        format: 'rewarded',
+        placement: 'messy_room_daily_calendar_reward',
+        sdkVerified: true,
+        adStatus: 'reward_earned',
+      });
+    }
+
     const nextDay = (profile.dailyCalendarDay % 7) + 1;
     const reward = SEVEN_DAY_CALENDAR_REWARDS[nextDay - 1];
     if (profile.settings.soundEnabled) audioRef.current?.playCoin();
@@ -1466,16 +1506,30 @@ export const MessyRoomGameModal: React.FC<MessyRoomGameModalProps> = ({
               })}
             </div>
 
+            {dailyRewardAdError && canClaimDaily && (
+              <div className="rounded-2xl bg-rose-50 border border-rose-200 p-3 text-xs font-semibold text-rose-800">
+                {dailyRewardAdError}
+              </div>
+            )}
+
             <button
-              onClick={handleClaimCalendarReward}
-              disabled={!canClaimDaily}
+              onClick={() => {
+                void handleClaimCalendarReward();
+              }}
+              disabled={!canClaimDaily || adBusy}
               className={`w-full py-3.5 rounded-2xl font-black text-sm shadow-md ${
                 canClaimDaily
-                  ? 'bg-gradient-to-r from-amber-400 to-yellow-300 text-slate-950 active:scale-95'
+                  ? 'bg-gradient-to-r from-amber-400 to-yellow-300 text-slate-950 active:scale-95 disabled:opacity-60'
                   : 'bg-slate-200 text-slate-500 cursor-not-allowed'
               }`}
             >
-              {canClaimDaily ? 'Claim Today’s Reward' : 'Already Claimed Today'}
+              {adBusy
+                ? 'Watching Ad...'
+                : canClaimDaily
+                ? dailyRewardAdError
+                  ? 'Retry Ad & Claim Today’s Reward'
+                  : 'Watch Ad & Claim Today’s Reward'
+                : 'Already Claimed Today'}
             </button>
           </div>
         </div>

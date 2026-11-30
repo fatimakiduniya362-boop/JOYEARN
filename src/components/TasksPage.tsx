@@ -16,20 +16,30 @@ import {
   Share2,
   X,
   Star,
+  Tv,
+  Gamepad2,
+  History,
+  Clock,
+  Trophy,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { AppUser, SponsoredTask } from '../types';
+import { AppUser, SponsoredTask, TransactionRecord } from '../types';
 import { MandatoryTaskId } from '../utils/dailyTasksConfig';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';
 import { getScheduledDailyTask, getScheduleDayNumber } from '../services/contentScheduleService';
 import { appSettingsService } from '../services/appSettingsService';
 import type { TaskDefinition } from '../services/smartTasksAndStatsService';
+import { GAME_CATALOG, GameId, GameTaskItem } from '../services/gameTasksService';
+import type { PointsLedgerEntry } from '../services/pointsLedgerService';
+import { AdBannerSlot } from './AdBannerSlot';
+
+type TasksSectionTab = 'all' | 'daily' | 'weekly' | 'games' | 'new' | 'completed' | 'history';
 
 interface TasksPageProps {
   tasks: SponsoredTask[];
   onCompleteTask: (taskId: string) => void;
-  onEarnPoints?: (points: number, reason: string) => void;
+  onEarnPoints?: (points: number, reason: string) => void | Promise<unknown>;
   seniorMode: boolean;
   completedDailyTaskIds: MandatoryTaskId[];
   onDailyTaskAction: (actionKey: 'checkin' | 'learn' | 'watch' | 'wheel' | 'chest') => void;
@@ -45,6 +55,13 @@ interface TasksPageProps {
   activityTasks?: TaskDefinition[];
   reducedMotion?: boolean;
   onLaunchActivityTask?: (task: TaskDefinition) => void;
+  onOpenRewardedAd?: () => void;
+  gameTasks?: GameTaskItem[];
+  onLaunchGame?: (gameId: GameId) => void;
+  onClaimGameTask?: (taskId: string) => void;
+  claimingGameTaskId?: string | null;
+  rewardHistoryTransactions?: TransactionRecord[];
+  ledgerEntries?: PointsLedgerEntry[];
 }
 
 export const TasksPage: React.FC<TasksPageProps> = ({
@@ -65,6 +82,13 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   activityTasks = [],
   reducedMotion = false,
   onLaunchActivityTask,
+  onOpenRewardedAd,
+  gameTasks = [],
+  onLaunchGame,
+  onClaimGameTask,
+  claimingGameTaskId = null,
+  rewardHistoryTransactions = [],
+  ledgerEntries = [],
 }) => {
   const { success, selection } = useHaptics();
   const pointsConfig = appSettingsService.getSettings().points;
@@ -85,9 +109,11 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   });
   const [showQuestDetails, setShowQuestDetails] = useState<boolean>(false);
 
-  // Header search & section refs
+  // Header search, unified section filter & refs
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeSection, setActiveSection] = useState<TasksSectionTab>('all');
+  const [selectedGameFilter, setSelectedGameFilter] = useState<'all' | GameId>('all');
   const moreTasksRef = useRef<HTMLDivElement | null>(null);
 
   // Selected community task modal state
@@ -107,6 +133,13 @@ export const TasksPage: React.FC<TasksPageProps> = ({
 
   const scrollToMoreTasks = () => {
     soundService.playClick();
+    if (activeSection !== 'all' && activeSection !== 'daily' && activeSection !== 'new') {
+      setActiveSection('all');
+      setTimeout(() => {
+        moreTasksRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+      return;
+    }
     moreTasksRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
@@ -165,21 +198,43 @@ export const TasksPage: React.FC<TasksPageProps> = ({
     }, 600);
   };
 
-  // Handle completing 150-day scheduled quest with duplicate prevention
-  const handleCompleteScheduledQuest = () => {
+  // Handle completing 150-day scheduled quest with verification check & duplicate prevention
+  const handleCompleteScheduledQuest = async () => {
     if (scheduledQuestCompleted) return;
-    success();
+    let outcomeStatus: 'committed' | 'queued_offline' | 'duplicate' | 'rejected' = 'committed';
+    if (onEarnPoints) {
+      const outcome = await Promise.resolve(
+        onEarnPoints(scheduledQuest.points, `Day ${dayNumber} Quest: ${scheduledQuest.title}`)
+      );
+      if (
+        outcome === 'queued_offline' ||
+        outcome === 'duplicate' ||
+        outcome === 'rejected' ||
+        outcome === 'committed'
+      ) {
+        outcomeStatus = outcome;
+      }
+    }
+    if (outcomeStatus === 'rejected') {
+      setTaskSuccessNotice('Unable to verify quest reward right now. Please try again.');
+      setTimeout(() => setTaskSuccessNotice(null), 4500);
+      return;
+    }
     setScheduledQuestCompleted(true);
     try {
       localStorage.setItem(`joyearn_quest_done_${scheduledQuest.id}`, 'true');
     } catch {}
-    if (onEarnPoints) {
-      onEarnPoints(scheduledQuest.points, `Day ${dayNumber} Quest: ${scheduledQuest.title}`);
-    }
     onTaskMonetization?.(`daily_quest_${scheduledQuest.id}`);
-    setTaskSuccessNotice(
-      `✓ Submitted Day ${dayNumber} Quest: ${scheduledQuest.title} (+${scheduledQuest.points} JoyPoints)`
-    );
+    if (outcomeStatus === 'queued_offline') {
+      setTaskSuccessNotice(
+        `⏳ Day ${dayNumber} Quest saved locally — Pending Verification (+${scheduledQuest.points} JoyPoints)`
+      );
+    } else {
+      success();
+      setTaskSuccessNotice(
+        `✓ Completed Day ${dayNumber} Quest: ${scheduledQuest.title} (+${scheduledQuest.points} JoyPoints)`
+      );
+    }
     setTimeout(() => {
       setTaskSuccessNotice(null);
     }, 4500);
@@ -270,6 +325,130 @@ export const TasksPage: React.FC<TasksPageProps> = ({
         item.title.toLowerCase().includes(q) || item.description.toLowerCase().includes(q)
     );
   }, [seniorMode, isWatchDone, isQuizDone, isCheckinDone, searchQuery, onDailyTaskAction, videoPts, quizPts, checkinPts]);
+
+  // Unified game tasks filtering across search, section tab & selected game
+  const filteredGameTasks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return gameTasks.filter((task) => {
+      if (selectedGameFilter !== 'all' && task.gameId !== selectedGameFilter) {
+        return false;
+      }
+      if (activeSection === 'daily' && task.cadence !== 'daily') return false;
+      if (activeSection === 'weekly' && task.cadence !== 'weekly') return false;
+      if (activeSection === 'new' && !task.isNew && task.cadence !== 'new') return false;
+      if (activeSection === 'completed' && task.status !== 'claimed') return false;
+      if (!q) return true;
+      return (
+        task.title.toLowerCase().includes(q) ||
+        task.instructions.toLowerCase().includes(q) ||
+        task.gameName.toLowerCase().includes(q) ||
+        task.cadence.toLowerCase().includes(q)
+      );
+    });
+  }, [gameTasks, selectedGameFilter, activeSection, searchQuery]);
+
+  const gameCatalogList = useMemo(() => Object.values(GAME_CATALOG), []);
+
+  const readyGameTaskCount = useMemo(
+    () => gameTasks.filter((t) => t.status === 'ready_to_claim').length,
+    [gameTasks]
+  );
+
+  const completedGameTaskCount = useMemo(
+    () => gameTasks.filter((t) => t.status === 'claimed').length,
+    [gameTasks]
+  );
+
+  const filteredActivityTasks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return activityTasks.filter((t) => {
+      if (activeSection === 'daily' && t.verificationMethod === 'weekly_target') return false;
+      if (activeSection === 'weekly' && t.verificationMethod !== 'weekly_target') return false;
+      if (activeSection === 'completed' && t.claimStatus !== 'claimed') return false;
+      if (!q) return true;
+      return (
+        t.title.toLowerCase().includes(q) ||
+        t.description.toLowerCase().includes(q) ||
+        t.conditions.toLowerCase().includes(q)
+      );
+    });
+  }, [activityTasks, activeSection, searchQuery]);
+
+  // Unified Reward History combining verified ledger entries & transaction records (newest first)
+  const combinedRewardHistory = useMemo(() => {
+    const seen = new Set<string>();
+    const items: Array<{
+      id: string;
+      title: string;
+      points: number;
+      createdAt: string;
+      statusLabel: string;
+      isPending: boolean;
+      txId?: string;
+    }> = [];
+
+    const sortedLedger = [...ledgerEntries].sort((a, b) =>
+      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    );
+
+    for (const entry of sortedLedger) {
+      if (!entry?.txId || seen.has(entry.txId)) continue;
+      seen.add(entry.txId);
+      const isPending = entry.status === 'pending_sync';
+      items.push({
+        id: entry.txId,
+        title: entry.reason || 'JoyEarn Activity Reward',
+        points: entry.points,
+        createdAt: entry.createdAt,
+        statusLabel: isPending ? 'Reward Pending Verification' : 'Verified',
+        isPending,
+        txId: entry.txId,
+      });
+    }
+
+    for (const tx of rewardHistoryTransactions) {
+      const key = tx.id || `${tx.title}_${tx.date}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const isPending = tx.status === 'Pending';
+      items.push({
+        id: key,
+        title: tx.title,
+        points: tx.points,
+        createdAt: tx.date,
+        statusLabel: isPending ? 'Reward Pending Verification' : 'Verified',
+        isPending,
+      });
+    }
+
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return items.slice(0, 60);
+    return items
+      .filter(
+        (row) =>
+          row.title.toLowerCase().includes(q) ||
+          (row.txId && row.txId.toLowerCase().includes(q))
+      )
+      .slice(0, 60);
+  }, [ledgerEntries, rewardHistoryTransactions, searchQuery]);
+
+  const sectionTabs: Array<{ id: TasksSectionTab; label: string; badge?: number }> = [
+    { id: 'all', label: seniorMode ? 'سب' : 'All' },
+    { id: 'daily', label: seniorMode ? 'روزانہ' : 'Daily' },
+    { id: 'weekly', label: seniorMode ? 'ہفتہ وار' : 'Weekly' },
+    {
+      id: 'games',
+      label: seniorMode ? 'گیمز' : 'Games',
+      badge: readyGameTaskCount > 0 ? readyGameTaskCount : undefined,
+    },
+    { id: 'new', label: seniorMode ? 'نئے' : 'New' },
+    {
+      id: 'completed',
+      label: seniorMode ? 'مکمل' : 'Completed',
+      badge: completedGameTaskCount > 0 ? completedGameTaskCount : undefined,
+    },
+    { id: 'history', label: seniorMode ? 'ریکارڈ' : 'History' },
+  ];
 
   return (
     <div className="w-full flex flex-col bg-white min-h-screen pb-28 max-w-lg mx-auto">
@@ -427,7 +606,356 @@ export const TasksPage: React.FC<TasksPageProps> = ({
           </div>
         )}
 
+        {/* UNIFIED SECTION SWITCHER TABS */}
+        <nav
+          aria-label="Task sections"
+          className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar"
+        >
+          {sectionTabs.map((tab) => {
+            const isActive = activeSection === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  soundService.playClick();
+                  selection();
+                  setActiveSection(tab.id);
+                }}
+                className={`min-h-[40px] px-3.5 py-2 rounded-full text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors inline-flex items-center gap-1.5 tap-bounce ${
+                  isActive
+                    ? 'bg-[#ec0078] text-white shadow-xs'
+                    : 'bg-pink-50 text-slate-700 hover:bg-pink-100 border border-pink-100'
+                }`}
+              >
+                <span>{tab.label}</span>
+                {typeof tab.badge === 'number' && tab.badge > 0 && (
+                  <span
+                    className={`min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-black inline-flex items-center justify-center tabular-nums ${
+                      isActive ? 'bg-white text-[#ec0078]' : 'bg-[#ec0078] text-white'
+                    }`}
+                  >
+                    {tab.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* REWARD HISTORY VIEW */}
+        {activeSection === 'history' && (
+          <section className="space-y-3" aria-label="Reward History">
+            <div className="flex items-center justify-between px-0.5">
+              <div className="flex items-center gap-2">
+                <History className="w-4 h-4 text-[#ec0078]" />
+                <h2 className="font-extrabold text-slate-900 text-[15px]">
+                  {seniorMode ? 'انعامات کی تاریخ' : 'Reward History'}
+                </h2>
+              </div>
+              <span className="text-[11px] font-bold text-slate-500 tabular-nums">
+                {combinedRewardHistory.length} entries
+              </span>
+            </div>
+
+            {combinedRewardHistory.length === 0 ? (
+              <div className="p-6 rounded-3xl bg-[#fdf2f8] border border-pink-100 text-center space-y-2">
+                <p className="text-sm font-extrabold text-slate-800">
+                  {seniorMode ? 'ابھی تک کوئی انعام درج نہیں' : 'No reward entries recorded yet'}
+                </p>
+                <p className="text-xs text-slate-600">
+                  {seniorMode
+                    ? 'گیمز کھیلیں یا روزانہ ٹاسک مکمل کریں تاکہ تصدیق شدہ ریکارڈ نظر آئے۔'
+                    : 'Play games or finish verified tasks to build your ledger history.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection('games')}
+                  className="mt-1 px-4 py-2.5 rounded-full bg-[#ec0078] text-white font-extrabold text-xs tap-bounce"
+                >
+                  {seniorMode ? 'گیم ٹاسک دیکھیں' : 'Explore Game Tasks'}
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {combinedRewardHistory.map((row) => (
+                  <div
+                    key={row.id}
+                    className="p-3.5 rounded-2xl bg-[#fdf2f8] border border-pink-100 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <h3 className="font-extrabold text-[13px] text-slate-900 truncate">
+                        {row.title}
+                      </h3>
+                      <p className="text-[11px] text-slate-600 font-medium">
+                        {new Date(row.createdAt).toLocaleString()} ·{' '}
+                        <span className={row.isPending ? 'text-amber-700 font-bold' : 'text-emerald-700 font-bold'}>
+                          {row.statusLabel}
+                        </span>
+                      </p>
+                      {row.txId && (
+                        <p className="text-[10px] font-mono text-slate-400 truncate">
+                          Tx: {row.txId}
+                        </p>
+                      )}
+                    </div>
+                    <span
+                      className={`text-sm font-black tabular-nums shrink-0 ${
+                        row.points >= 0 ? 'text-[#ec0078]' : 'text-slate-700'
+                      }`}
+                    >
+                      {row.points >= 0 ? `+${row.points}` : row.points} Pts
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* UNIFIED GAME TASKS SECTION (All 8 Games Connected to Real Gameplay Events & Central Ledger) */}
+        {activeSection !== 'history' && gameTasks.length > 0 && (
+          <section className="space-y-3" aria-label="Game Tasks">
+            <div className="flex items-center justify-between px-0.5">
+              <div className="flex items-center gap-2">
+                <Gamepad2 className="w-4 h-4 text-[#ec0078]" />
+                <h2 className="font-extrabold text-slate-900 text-[15px]">
+                  {activeSection === 'completed'
+                    ? seniorMode
+                      ? 'مکمل شدہ گیم ٹاسک'
+                      : 'Completed Game Tasks'
+                    : seniorMode
+                    ? 'گیم ٹاسک'
+                    : 'All-Games Tasks'}
+                </h2>
+              </div>
+              <span className="text-[11px] font-bold text-slate-500 tabular-nums">
+                {completedGameTaskCount}/{gameTasks.length} Claimed
+              </span>
+            </div>
+
+            {/* Per-Game Filter Bar */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+              <button
+                type="button"
+                onClick={() => {
+                  soundService.playClick();
+                  setSelectedGameFilter('all');
+                }}
+                className={`min-h-[36px] px-3 py-1.5 rounded-full text-[11px] font-extrabold whitespace-nowrap shrink-0 transition-colors ${
+                  selectedGameFilter === 'all'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                All 9 Games
+              </button>
+              {gameCatalogList.map((game) => {
+                const active = selectedGameFilter === game.id;
+                return (
+                  <button
+                    key={game.id}
+                    type="button"
+                    onClick={() => {
+                      soundService.playClick();
+                      setSelectedGameFilter(game.id);
+                    }}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-full text-[11px] font-extrabold whitespace-nowrap shrink-0 transition-colors inline-flex items-center gap-1 ${
+                      active
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    <span>{game.emoji}</span>
+                    <span>{seniorMode ? game.nameUr : game.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {filteredGameTasks.length === 0 ? (
+              <div className="p-5 rounded-2xl bg-[#fdf2f8] border border-pink-100 text-center space-y-2">
+                <p className="text-xs font-extrabold text-slate-800">
+                  {activeSection === 'completed'
+                    ? 'No game tasks claimed in this filter yet.'
+                    : 'No matching game tasks in this filter.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedGameFilter('all');
+                    if (activeSection === 'completed') setActiveSection('games');
+                  }}
+                  className="px-4 py-2 rounded-full bg-[#ec0078] text-white font-extrabold text-xs tap-bounce"
+                >
+                  Show All Game Tasks
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {filteredGameTasks.map((task) => {
+                  const pct = Math.min(
+                    100,
+                    Math.round((task.currentProgress / Math.max(1, task.targetProgress)) * 100)
+                  );
+                  const isClaimingThis = claimingGameTaskId === task.id;
+                  const cadenceLabel =
+                    task.cadence === 'daily'
+                      ? 'Daily'
+                      : task.cadence === 'weekly'
+                      ? 'Weekly'
+                      : 'Milestone';
+                  const statusText =
+                    task.status === 'claimed'
+                      ? 'Claimed'
+                      : task.status === 'pending_verification'
+                      ? 'Reward Pending Verification'
+                      : task.status === 'ready_to_claim'
+                      ? 'Ready to Claim'
+                      : 'In Progress';
+
+                  return (
+                    <div
+                      key={task.id}
+                      className={`p-3.5 rounded-[22px] border space-y-2.5 transition-all ${
+                        task.status === 'claimed'
+                          ? 'bg-slate-50 border-slate-200'
+                          : task.status === 'ready_to_claim'
+                          ? 'bg-gradient-to-br from-pink-50 via-white to-amber-50/70 border-pink-300 shadow-xs'
+                          : 'bg-[#fdf2f8] border-pink-100 shadow-2xs'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          {/* Clean unboxed inline metadata with · separators */}
+                          <p className="text-[11px] font-bold text-[#9d174d] flex items-center gap-1.5 flex-wrap">
+                            <span>
+                              {task.gameEmoji} {task.gameName}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>{cadenceLabel}</span>
+                            {task.isNew && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-amber-700 font-black">New</span>
+                              </>
+                            )}
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className={
+                                task.status === 'claimed'
+                                  ? 'text-emerald-700'
+                                  : task.status === 'ready_to_claim'
+                                  ? 'text-[#ec0078]'
+                                  : task.status === 'pending_verification'
+                                  ? 'text-amber-700'
+                                  : 'text-slate-600'
+                              }
+                            >
+                              {statusText}
+                            </span>
+                          </p>
+                          <h3 className="font-extrabold text-[14px] text-slate-900 leading-snug">
+                            {task.title}
+                          </h3>
+                          <p className="text-[11.5px] text-slate-600 leading-snug">
+                            {task.instructions}
+                          </p>
+                        </div>
+
+                        <div className="shrink-0 text-right">
+                          <span className="text-[13px] font-black text-[#ec0078] tabular-nums">
+                            ⭐ +{task.rewardPoints}
+                          </span>
+                          <div className="text-[10px] font-bold text-slate-500">JoyPoints</div>
+                        </div>
+                      </div>
+
+                      {/* Real Gameplay Progress Bar */}
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex-1 h-2 bg-pink-100 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${
+                              task.status === 'claimed'
+                                ? 'bg-emerald-500'
+                                : 'bg-gradient-to-r from-[#ec0078] to-rose-400'
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="text-[11px] font-extrabold text-slate-700 tabular-nums shrink-0">
+                          {task.currentProgress}/{task.targetProgress}
+                        </span>
+                      </div>
+
+                      {/* Action Buttons (44px accessible touch target height) */}
+                      <div className="flex items-center justify-between gap-2 pt-0.5 flex-wrap">
+                        {task.status === 'claimed' ? (
+                          <span className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-full bg-emerald-100 text-emerald-800 font-extrabold text-xs">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Claimed (+{task.rewardPoints} Pts)</span>
+                          </span>
+                        ) : task.status === 'pending_verification' ? (
+                          <span className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-full bg-amber-100 text-amber-800 font-extrabold text-xs">
+                            <Clock className="w-3.5 h-3.5" />
+                            <span>Reward Pending Verification</span>
+                          </span>
+                        ) : task.status === 'ready_to_claim' ? (
+                          <button
+                            type="button"
+                            disabled={isClaimingThis}
+                            onClick={() => {
+                              soundService.playClick();
+                              onClaimGameTask?.(task.id);
+                            }}
+                            className="min-h-[42px] px-4 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-xs tap-bounce inline-flex items-center gap-1.5 disabled:opacity-60"
+                          >
+                            <Trophy className="w-3.5 h-3.5" />
+                            <span>
+                              {isClaimingThis ? 'Claiming...' : `Claim +${task.rewardPoints} Pts`}
+                            </span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              soundService.playClick();
+                              onLaunchGame?.(task.gameId);
+                            }}
+                            className="min-h-[42px] px-4 py-2 rounded-full bg-[#ec0078] hover:bg-[#d1006a] text-white font-extrabold text-xs shadow-xs tap-bounce inline-flex items-center gap-1.5"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-white" />
+                            <span>{seniorMode ? 'کھیلیں' : 'Play'}</span>
+                          </button>
+                        )}
+
+                        {task.supportsBonusAd &&
+                          onOpenRewardedAd &&
+                          task.status !== 'claimed' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                soundService.playClick();
+                                selection();
+                                onOpenRewardedAd();
+                              }}
+                              className="min-h-[42px] px-3.5 py-2 rounded-full bg-white border border-pink-200 hover:border-pink-400 text-[#9d174d] font-extrabold text-xs tap-bounce inline-flex items-center gap-1.5"
+                            >
+                              <Tv className="w-3.5 h-3.5 text-[#ec0078]" />
+                              <span>Watch Ad (+1 Pt)</span>
+                            </button>
+                          )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
         {/* 3. AVAILABLE TASKS SECTION (EXACT REFERENCE CARD STYLE) */}
+        {(activeSection === 'all' || activeSection === 'daily' || activeSection === 'completed') && (
         <section className="space-y-3">
           <div className="flex items-center justify-between px-0.5">
             <div className="flex items-center gap-2">
@@ -447,7 +975,9 @@ export const TasksPage: React.FC<TasksPageProps> = ({
           </div>
 
           <div className="space-y-2.5">
-            {primaryAvailableTasks.map((item, idx) => (
+            {primaryAvailableTasks
+              .filter((item) => (activeSection === 'completed' ? item.done : true))
+              .map((item, idx) => (
               <motion.div
                 key={item.id}
                 initial={reducedMotion ? false : { opacity: 0, y: 8 }}
@@ -506,7 +1036,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
             ))}
           </div>
 
-          {activityTasks.length > 0 && (
+          {filteredActivityTasks.length > 0 && (
             <div className="pt-2 space-y-2.5" aria-label="JOY EARN ACTIVITY TASKS">
               <div className="flex items-center justify-between px-0.5">
                 <div className="flex items-center gap-2">
@@ -516,12 +1046,12 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                   </h2>
                 </div>
                 <span className="text-[10px] font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-full border border-purple-100">
-                  {activityTasks.filter((t) => t.claimStatus === 'claimed').length}/{activityTasks.length} Verified
+                  {filteredActivityTasks.filter((t) => t.claimStatus === 'claimed').length}/{filteredActivityTasks.length} Verified
                 </span>
               </div>
 
               <div className="space-y-2">
-                {activityTasks.map((task) => {
+                {filteredActivityTasks.map((task) => {
                   const pct = Math.min(100, Math.round((task.currentProgress / Math.max(1, task.targetProgress)) * 100));
                   return (
                     <motion.div
@@ -612,8 +1142,50 @@ export const TasksPage: React.FC<TasksPageProps> = ({
             </div>
           )}
         </section>
+        )}
+
+        {activeSection !== 'history' && onOpenRewardedAd && (
+          <div className="bg-gradient-to-r from-rose-50 via-pink-50 to-amber-50 border border-pink-200 rounded-[22px] p-3.5 flex items-center justify-between gap-3 shadow-2xs">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#ec0078] to-rose-500 text-white flex items-center justify-center shrink-0 shadow-xs">
+                <Tv className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-300 text-slate-950">
+                    Verified Ad
+                  </span>
+                  <span className="text-[10px] font-bold text-[#9d174d]">
+                    +1 Eligible Point
+                  </span>
+                </div>
+                <h3 className="font-extrabold text-[13.5px] text-slate-900 truncate mt-0.5">
+                  {seniorMode ? 'مکمل اشتہار دیکھیں (+1 اہل پوائنٹ)' : 'Watch Verified Rewarded Ad'}
+                </h3>
+                <p className="text-[11px] text-slate-600 truncate">
+                  {seniorMode
+                    ? 'تصدیق شدہ گوگل ایڈموب ویڈیو سے اہل پوائنٹس حاصل کریں'
+                    : 'Earn +1 Eligible Point per completed Google AdMob ad (10,000 = $1.00 USD)'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                soundService.playClick();
+                selection();
+                onOpenRewardedAd();
+              }}
+              className="px-3.5 py-2 rounded-full bg-[#ec0078] hover:bg-[#d1006a] text-white font-black text-xs tap-bounce shrink-0 shadow-xs inline-flex items-center gap-1"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>{seniorMode ? 'دیکھیں' : 'Watch Ad'}</span>
+            </button>
+          </div>
+        )}
 
         {/* 4. BOTTOM PROMO BANNER ("Complete More Tasks / Get More Rewards!" + Explore) */}
+        {activeSection !== 'history' && (
         <div
           onClick={scrollToMoreTasks}
           className="rounded-[24px] bg-gradient-to-r from-[#d9006c] via-[#ec0078] to-[#f472b6] px-4 py-3.5 text-white shadow-md shadow-pink-200/70 cursor-pointer tap-bounce flex items-center justify-between gap-3"
@@ -637,8 +1209,10 @@ export const TasksPage: React.FC<TasksPageProps> = ({
             <Play className="w-3 h-3 fill-[#ec0078] text-[#ec0078]" />
           </span>
         </div>
+        )}
 
         {/* 5. PRESERVED ADDITIONAL DAILY BONUS ACTIVITIES, 150-DAY QUEST & COMMUNITY QUESTS */}
+        {(activeSection === 'all' || activeSection === 'daily' || activeSection === 'new' || activeSection === 'completed') && (
         <div ref={moreTasksRef} className="space-y-4 pt-2">
           {/* Remaining Mandatory Daily Tasks (Wheel & Streak Chest + Routine Progress) */}
           <section className="space-y-2.5">
@@ -649,7 +1223,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                   {seniorMode ? 'روزانہ بونس مشنز' : 'Daily Bonus Activities'}
                 </h2>
               </div>
-              <span className="text-[11px] font-bold text-[#ec0078] bg-pink-50 px-2.5 py-0.5 rounded-full border border-pink-100">
+              <span className="text-[11px] font-bold text-[#ec0078] bg-pink-50 px-2.5 py-0.5 rounded-full border border-pink-100 tabular-nums">
                 {completedDailyCount}/5 Daily Done • {streakDays}d Streak
               </span>
             </div>
@@ -809,7 +1383,9 @@ export const TasksPage: React.FC<TasksPageProps> = ({
             </div>
 
             <div className="space-y-2.5">
-              {filteredCommunityTasks.map((task) => (
+              {filteredCommunityTasks
+                .filter((task) => (activeSection === 'completed' ? task.completed : true))
+                .map((task) => (
                 <div
                   key={task.id}
                   className={`p-3.5 rounded-[22px] border transition-all flex items-center justify-between gap-3 ${
@@ -870,7 +1446,15 @@ export const TasksPage: React.FC<TasksPageProps> = ({
               Strict Anti-Scam Standard: Zero paid app installs, fake clicks, or pyramid schemes.
             </span>
           </div>
+
+          <AdBannerSlot
+            placement="tasks"
+            variant="adaptive_banner"
+            userEmail={currentUser?.email}
+            seniorMode={seniorMode}
+          />
         </div>
+        )}
       </div>
 
       {/* Task Completion Workflow Modal */}

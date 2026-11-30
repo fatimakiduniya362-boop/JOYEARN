@@ -9,6 +9,8 @@ import {
   Film,
   Sparkles,
   Scissors,
+  Globe,
+  Lock,
 } from 'lucide-react';
 import { AppUser } from '../types';
 import { submitVlog, VlogItem } from '../services/vlogService';
@@ -52,6 +54,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
   const [isShortVideo, setIsShortVideo] = useState<boolean>(true);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
+  const [commentPrivacy, setCommentPrivacy] = useState<'public' | 'private'>('public');
   const [isEditorOpen, setIsEditorOpen] = useState(false);
 
   const [isUploading, setIsUploading] = useState(false);
@@ -131,6 +134,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
       setVideoDuration('');
       setTitle('');
       setDescription('');
+      setCommentPrivacy('public');
       setUploadProgress(0);
       setIsUploading(false);
       setIsEditorOpen(false);
@@ -210,6 +214,8 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
         duration: videoDuration || 'Video',
         isShort: isShortVideo,
         fileSizeMb: Number((selectedBlob.size / (1024 * 1024)).toFixed(2)),
+        visibility: 'public',
+        commentPrivacy,
         onUploadProgress: (pct) => setUploadProgress(pct),
       });
 
@@ -395,6 +401,46 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
                     placeholder="Write a short description or caption..."
                     className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-sm text-slate-900 dark:text-white font-medium resize-none focus:outline-none focus:border-[#ec0078]"
                   />
+                </div>
+
+                {/* Comments Privacy Control (Public vlog stays public) */}
+                <div className="rounded-xl border border-pink-100 dark:border-slate-700 bg-pink-50/50 dark:bg-slate-800/60 p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                      Who can view &amp; post comments?
+                    </span>
+                    <span className="text-[10px] font-bold text-[#ec0078]">
+                      Video stays Public
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={isUploading}
+                      onClick={() => setCommentPrivacy('public')}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors ${
+                        commentPrivacy === 'public'
+                          ? 'bg-[#ec0078] text-white border-[#ec0078]'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-pink-200 dark:border-slate-700'
+                      }`}
+                    >
+                      <Globe className="w-3.5 h-3.5" />
+                      <span>Public Comments</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isUploading}
+                      onClick={() => setCommentPrivacy('private')}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors ${
+                        commentPrivacy === 'private'
+                          ? 'bg-slate-900 text-white border-slate-900 dark:bg-pink-950 dark:border-pink-500'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-pink-200 dark:border-slate-700'
+                      }`}
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Private (Only Me)</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             )}

@@ -40,9 +40,12 @@ if (typeof (globalThis as any).window.dispatchEvent !== 'function') {
 
 import {
   DEFAULT_ADS_CONFIG,
+  ADS_CONFIG_VERSION,
   AD_AFTER_FEATURE,
   INTERSTITIAL_COOLDOWN_SECONDS,
   MAX_FULLSCREEN_ADS_PER_DAY,
+  MAX_REWARDED_ADS_PER_DAY,
+  APP_OPEN_COOLDOWN_SECONDS,
   getDynamicAdsConfig,
 } from '../src/config/adsConfig';
 import { adMobManager } from '../src/services/adMobService';
@@ -469,54 +472,63 @@ async function run16Scenarios() {
     console.log('✓ S10: Leaderboard strictly privacy-safe (first name + weekly pts only)');
   }
 
-  // S11: AdMob reduced frequency defaults (AD_AFTER_FEATURE=false, 300s cooldown, 4h app open, 4/day cap)
+  // S11: AdMob maximum legitimate delivery defaults (AD_AFTER_FEATURE=true, 45s cooldown, 300s app open, 30/day interstitial, 50/day rewarded)
   {
+    assert.equal(ADS_CONFIG_VERSION, 'v3_max_legitimate');
     assert.equal(DEFAULT_ADS_CONFIG.ADS_ENABLED, true);
-    assert.equal(AD_AFTER_FEATURE, false);
-    assert.equal(INTERSTITIAL_COOLDOWN_SECONDS, 300);
-    assert.equal(MAX_FULLSCREEN_ADS_PER_DAY, 4);
+    assert.equal(AD_AFTER_FEATURE, true);
+    assert.equal(INTERSTITIAL_COOLDOWN_SECONDS, 45);
+    assert.equal(MAX_FULLSCREEN_ADS_PER_DAY, 30);
+    assert.equal(MAX_REWARDED_ADS_PER_DAY, 50);
+    assert.equal(APP_OPEN_COOLDOWN_SECONDS, 300);
 
-    // Verify legacy aggressive localStorage config automatically migrates to v2_smart_reduced
+    // Verify legacy v2_smart_reduced localStorage config automatically migrates to v3_max_legitimate
     localStorage.setItem(
       'joyearn_dynamic_ads_config',
       JSON.stringify({
         adsEnabled: true,
-        adAfterFeature: true,
-        interstitialCooldownSeconds: 45,
-        maxFullscreenAdsPerDay: 12,
+        adAfterFeature: false,
+        interstitialCooldownSeconds: 300,
+        maxFullscreenAdsPerDay: 4,
+        configVersion: 'v2_smart_reduced',
       })
     );
     const migrated = getDynamicAdsConfig();
-    assert.equal(migrated.adAfterFeature, false);
-    assert.equal(migrated.interstitialCooldownSeconds, 300);
-    assert.equal(migrated.maxFullscreenAdsPerDay, 4);
-    assert.equal(migrated.nativeAdEveryNItems, 8);
-    console.log('✓ S11: AdMob smart reduced defaults & legacy config migration verified');
+    assert.equal(migrated.adAfterFeature, true);
+    assert.equal(migrated.interstitialCooldownSeconds, 45);
+    assert.equal(migrated.maxFullscreenAdsPerDay, 30);
+    assert.equal(migrated.maxRewardedAdsPerDay, 50);
+    assert.equal(migrated.appOpenCooldownSeconds, 300);
+    assert.equal(migrated.nativeAdEveryNItems, 4);
+    assert.equal(migrated.configVersion, 'v3_max_legitimate');
+    console.log('✓ S11: AdMob v3_max_legitimate defaults & legacy v2 migration verified');
   }
 
-  // S12: Persisted App Open Ad 4-hour cooldown across restarts & daily 4-cap enforcement
+  // S12: Persisted App Open Ad 5-minute (300s) cooldown across restarts
   {
     adMobManager.recordAppOpenShown();
     const persistedTs = Number(localStorage.getItem('joyearn_last_app_open_ad_time') || '0');
     assert.ok(persistedTs > 0, 'App Open timestamp must persist to localStorage');
-    assert.equal(adMobManager.canShowAppOpenAd('learner@example.com'), false, '4-hour cooldown must block immediate repeat App Open Ad');
+    assert.equal(adMobManager.canShowAppOpenAd('learner@example.com'), false, '300s cooldown must block immediate repeat App Open Ad');
     const restartedInstance = new (adMobManager.constructor as any)();
     assert.equal(restartedInstance.canShowAppOpenAd('learner@example.com'), false, 'Persisted localStorage cooldown must survive app restart');
-    console.log('✓ S12: App Open Ad 4-hour cooldown persists across restarts');
+    console.log('✓ S12: App Open Ad 5-minute cooldown persists across restarts');
   }
 
-  // S13: Native Android JoyEarnAdsController enforces 300s interstitial cooldown, 4h app open cooldown, and 4/day cap
+  // S13: Native Android JoyEarnAdsController enforces 45s interstitial cooldown, 5m app open cooldown, and independent 30/50/24 caps
   {
     const javaPath = path.join(
       root,
       'android-studio-project/app/src/main/java/com/joyearn/rewards/learning/JoyEarnAdsController.java'
     );
     const javaSrc = fs.readFileSync(javaPath, 'utf8');
-    assert.ok(javaSrc.includes('300L * 1000L') || javaSrc.includes('300_000L'));
-    assert.ok(javaSrc.includes('14_400_000L'));
-    assert.ok(javaSrc.includes('MAX_FULLSCREEN_ADS_PER_DAY = 4'));
+    assert.ok(javaSrc.includes('45_000L'));
+    assert.ok(javaSrc.includes('300_000L'));
+    assert.ok(javaSrc.includes('MAX_INTERSTITIAL_ADS_PER_DAY = 30'));
+    assert.ok(javaSrc.includes('MAX_REWARDED_ADS_PER_DAY = 50'));
+    assert.ok(javaSrc.includes('MAX_APP_OPEN_ADS_PER_DAY = 24'));
     assert.ok(javaSrc.includes('last_app_open_shown_ms'));
-    console.log('✓ S13: Native Android JoyEarnAdsController reduced frequency & SharedPreferences cooldowns verified');
+    console.log('✓ S13: Native Android JoyEarnAdsController independent caps & SharedPreferences cooldowns verified');
   }
 
   // S14: App.tsx safety & bug fixes (no v4.0.0_real_zero_earnings, no hardcoded v2.4.0, joyearn_server_busy normalized, MotionConfig)

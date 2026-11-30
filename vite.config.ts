@@ -11,6 +11,31 @@ function binaryArtifactsPlugin() {
     configureServer(server: any) {
       server.middlewares.use((req: any, res: any, next: any) => {
         const rawUrl = req.url?.split('?')[0] || '';
+        if (rawUrl === '/app-ads.txt') {
+          const rawPub = (process.env.VITE_ADMOB_PUBLISHER_ID || process.env.ADMOB_PUBLISHER_ID || '').trim();
+          const rawAppId = (process.env.VITE_ADMOB_APP_ID || process.env.ADMOB_APP_ID || '').trim();
+          let resolvedPub = '';
+          if (rawPub && !rawPub.includes('0000000000') && !rawPub.includes('3940256099942544')) {
+            const m = rawPub.match(/pub-\d{10,20}/i);
+            resolvedPub = m ? m[0].toLowerCase() : `pub-${rawPub.replace(/^ca-app-/i, '').replace(/^pub-/i, '')}`;
+          } else if (rawAppId && !rawAppId.includes('3940256099942544')) {
+            const m = rawAppId.match(/ca-app-(pub-\d{10,20})~/i);
+            if (m?.[1]) resolvedPub = m[1].toLowerCase();
+          }
+          if (resolvedPub && /^pub-\d{10,20}$/.test(resolvedPub)) {
+            res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache');
+            res.end(`google.com, ${resolvedPub}, DIRECT, f08c47fec0942fa0\n`);
+            return;
+          }
+          const appAdsFile = path.join(process.cwd(), 'public', 'app-ads.txt');
+          if (fs.existsSync(appAdsFile)) {
+            res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache');
+            res.end(fs.readFileSync(appAdsFile, 'utf8'));
+            return;
+          }
+        }
         if (rawUrl.endsWith('.aab') || rawUrl.endsWith('.zip')) {
           const fileName = path.basename(rawUrl);
           const candidates = [
@@ -53,6 +78,7 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'app-ads.txt',
           '.well-known/assetlinks.json',
         ],
         manifest: {

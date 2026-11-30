@@ -14,6 +14,8 @@ import {
   recordQuizBattleScore,
 } from '../services/dailyMissionsService';
 import { soundService } from '../services/soundService';
+import { adMobManager } from '../services/adMobService';
+import { AdBannerSlot } from './AdBannerSlot';
 
 interface DailyMissionsModalProps {
   isOpen: boolean;
@@ -23,6 +25,8 @@ interface DailyMissionsModalProps {
   displayName?: string;
   onEarnPoints: (points: number, reason: string) => void;
   onMissionUpdated?: () => void;
+  userEmail?: string | null;
+  hasAdFree?: boolean;
 }
 
 const MEMORY_SYMBOLS = ['🌸', '🦋', '🍎', '🌍', '⭐', '🎵'];
@@ -48,6 +52,8 @@ export const DailyMissionsModal: React.FC<DailyMissionsModalProps> = ({
   displayName,
   onEarnPoints,
   onMissionUpdated,
+  userEmail = null,
+  hasAdFree = false,
 }) => {
   const [difficulty, setDifficulty] = useState<BrainDifficulty>('easy');
   const [brainTab, setBrainTab] = useState<BrainActivityType>('memory');
@@ -110,6 +116,9 @@ export const DailyMissionsModal: React.FC<DailyMissionsModalProps> = ({
     if (!res.alreadyCompleted && res.rewardPoints > 0) {
       onEarnPoints(res.rewardPoints, `Daily Mission completed (${id.replace('_', ' ')})`);
       setRewardBanner(`+${res.rewardPoints} JoyPoints permanently saved!`);
+      if (!hasAdFree && adMobManager.onTaskCompletedMonetization(id, userEmail).shouldShowInterstitial) {
+        void adMobManager.showNativeInterstitial(userEmail);
+      }
     } else {
       setRewardBanner('Completed! Today’s mission reward was already claimed.');
     }
@@ -513,6 +522,12 @@ export const DailyMissionsModal: React.FC<DailyMissionsModalProps> = ({
               )}
             </div>
           )}
+
+          <AdBannerSlot
+            placement="tasks"
+            userEmail={userEmail}
+            hasAdFree={hasAdFree}
+          />
         </div>
       </div>
     </div>

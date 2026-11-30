@@ -1,18 +1,56 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Sparkles, Trophy, RotateCcw, ArrowLeft, Heart, CheckCircle2, Star, Zap } from 'lucide-react';
 import { LudoGame } from './LudoGame';
+import { adMobManager } from '../services/adMobService';
+import { AdBannerSlot } from './AdBannerSlot';
+
+import type { GameProgressEvent } from '../services/gameTasksService';
 
 interface MiniGamesProps {
   onEarnPoints: (points: number, reason: string) => void;
   onClose: () => void;
   seniorMode: boolean;
+  userEmail?: string | null;
+  hasAdFree?: boolean;
+  initialTab?: 'menu' | 'ludo' | 'match' | 'puzzle' | 'memory';
+  onGameProgressEvent?: (event: GameProgressEvent) => void;
 }
 
 // Game 1: Cute Garden Match
 const GARDEN_ITEMS = ['🌸', '🍎', '🦋', '⭐', '🌈', '🌻'];
 
-export const MiniGames: React.FC<MiniGamesProps> = ({ onEarnPoints, onClose, seniorMode }) => {
-  const [activeTab, setActiveTab] = useState<'menu' | 'ludo' | 'match' | 'puzzle' | 'memory'>('menu');
+export const MiniGames: React.FC<MiniGamesProps> = ({
+  onEarnPoints,
+  onClose,
+  seniorMode,
+  userEmail = null,
+  hasAdFree = false,
+  initialTab = 'menu',
+  onGameProgressEvent,
+}) => {
+  const [activeTab, setActiveTab] = useState<'menu' | 'ludo' | 'match' | 'puzzle' | 'memory'>(initialTab);
+  const adBreakTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const initialLaunchDoneRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (adBreakTimeoutRef.current) {
+        clearTimeout(adBreakTimeoutRef.current);
+        adBreakTimeoutRef.current = null;
+      }
+    };
+  }, []);
+
+  const scheduleMiniGameAdBreak = (delayMs = 900) => {
+    if (hasAdFree) return;
+    if (adBreakTimeoutRef.current) clearTimeout(adBreakTimeoutRef.current);
+    adBreakTimeoutRef.current = setTimeout(() => {
+      adBreakTimeoutRef.current = null;
+      if (!adMobManager.isWorkflowBusy()) {
+        void adMobManager.showNativeInterstitial(userEmail);
+      }
+    }, delayMs);
+  };
 
   // Garden Match State
   const [grid, setGrid] = useState<string[]>([]);
@@ -62,10 +100,13 @@ export const MiniGames: React.FC<MiniGamesProps> = ({ onEarnPoints, onClose, sen
       setMovesLeft(nextMoves);
       setSelectedIndex(null);
 
+      const finalScore = isMatch ? matchScore + 15 : matchScore;
       if (nextMoves <= 0) {
         setMatchGameOver(true);
         const finalReward = 25;
         onEarnPoints(finalReward, 'Completed Cute Garden Match Level');
+        onGameProgressEvent?.({ gameId: 'garden_match', type: 'round_complete', score: finalScore });
+        scheduleMiniGameAdBreak(900);
       }
     }
   };
@@ -98,6 +139,8 @@ export const MiniGames: React.FC<MiniGamesProps> = ({ onEarnPoints, onClose, sen
     if (next.length === ANIMALS.length) {
       setPuzzleCompleted(true);
       onEarnPoints(30, 'Completed Happy Animal Puzzle');
+      onGameProgressEvent?.({ gameId: 'animal_puzzle', type: 'puzzle_complete' });
+      scheduleMiniGameAdBreak(900);
     }
   };
 
@@ -144,8 +187,21 @@ export const MiniGames: React.FC<MiniGamesProps> = ({ onEarnPoints, onClose, sen
     if (nextInput.length === memorySequence.length) {
       setMemoryStatus('success');
       onEarnPoints(20, `Rainbow Memory Round ${memoryRound} Clear`);
+      onGameProgressEvent?.({ gameId: 'rainbow_memory', type: 'round_complete', round: memoryRound });
+      if (memoryRound % 2 === 0) {
+        scheduleMiniGameAdBreak(900);
+      }
     }
   };
+
+  useEffect(() => {
+    if (initialLaunchDoneRef.current) return;
+    initialLaunchDoneRef.current = true;
+    if (initialTab === 'match') initMatchGame();
+    else if (initialTab === 'puzzle') initPuzzleGame();
+    else if (initialTab === 'memory') startMemoryRound(1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialTab]);
 
   if (activeTab === 'ludo') {
     return (
@@ -153,6 +209,9 @@ export const MiniGames: React.FC<MiniGamesProps> = ({ onEarnPoints, onClose, sen
         onEarnPoints={onEarnPoints}
         onClose={() => setActiveTab('menu')}
         seniorMode={seniorMode}
+        userEmail={userEmail}
+        hasAdFree={hasAdFree}
+        onGameProgressEvent={onGameProgressEvent}
       />
     );
   }
@@ -504,6 +563,13 @@ export const MiniGames: React.FC<MiniGamesProps> = ({ onEarnPoints, onClose, sen
               )}
             </div>
           )}
+
+          <AdBannerSlot
+            placement="games"
+            userEmail={userEmail}
+            hasAdFree={hasAdFree}
+            seniorMode={seniorMode}
+          />
         </div>
       </div>
     </div>

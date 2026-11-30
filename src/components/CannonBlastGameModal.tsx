@@ -58,6 +58,7 @@ import {
 } from '../services/cannonAdService';
 
 import type { VerifiedRewardedAdCallbackPayload } from './AdMobRewardedModal';
+import type { GameProgressEvent } from '../services/gameTasksService';
 
 interface CannonBlastGameModalProps {
   isOpen: boolean;
@@ -65,6 +66,7 @@ interface CannonBlastGameModalProps {
   userUid?: string;
   userEmail?: string | null;
   onVerifiedRewardedAd?: (verified: VerifiedRewardedAdCallbackPayload) => void;
+  onGameProgressEvent?: (event: GameProgressEvent) => void;
 }
 
 type CannonScreen = 'menu' | 'levels' | 'playing';
@@ -487,6 +489,7 @@ export const CannonBlastGameModal: React.FC<CannonBlastGameModalProps> = ({
   userUid,
   userEmail,
   onVerifiedRewardedAd,
+  onGameProgressEvent,
 }) => {
   const [saveData, setSaveData] = useState<CannonSaveData>(() => loadCannonSave(userUid));
   const [screen, setScreen] = useState<CannonScreen>('menu');
@@ -504,6 +507,8 @@ export const CannonBlastGameModal: React.FC<CannonBlastGameModalProps> = ({
   const audioRef = useRef<ReturnType<typeof createCannonAudio> | null>(null);
   const draggingAimRef = useRef(false);
   const handledEndStateRef = useRef<string | null>(null);
+  const onGameProgressEventRef = useRef(onGameProgressEvent);
+  onGameProgressEventRef.current = onGameProgressEvent;
 
   // Load saved progress whenever opened
   useEffect(() => {
@@ -678,6 +683,13 @@ export const CannonBlastGameModal: React.FC<CannonBlastGameModalProps> = ({
                 [latestStats!.levelNumber]: Math.max(prev.levelStars[latestStats!.levelNumber] || 0, stars),
               },
             }));
+            onGameProgressEventRef.current?.({
+              gameId: 'cannon_blast',
+              type: 'level_win',
+              levelNumber: latestStats.levelNumber,
+              stars,
+              score: latestStats.score,
+            });
           } else if (latestStats.status === 'lost_out_of_balls' && handledEndStateRef.current !== stateKey) {
             handledEndStateRef.current = stateKey;
             if (saveData.settings.soundEnabled) audioRef.current?.playGameOver();

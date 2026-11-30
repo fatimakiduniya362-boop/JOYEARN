@@ -1,7 +1,7 @@
 import { darkModeService } from './services/darkModeService';
 import { crashlytics } from './services/crashlytics';
 import { FirstTimeTutorialOverlay } from './components/FirstTimeTutorialOverlay';
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { MotionConfig } from 'motion/react';
 import {
   Sparkles,
@@ -74,8 +74,9 @@ import {
   generatePointsTxId,
   readLocalPointsVault,
   PointsLedgerEntry,
+  PointsCommitStatus,
 } from './services/pointsLedgerService';
-import type { VerifiedRewardedAdCallbackPayload } from './components/AdMobRewardedModal';
+import { AdMobRewardedModal, type VerifiedRewardedAdCallbackPayload } from './components/AdMobRewardedModal';
 import { safeLog } from './utils/safeLogger';
 import {
   captureIncomingReferralFromUrl,
@@ -124,6 +125,7 @@ import { OPTIONAL_NOTIFICATIONS_TEMPORARILY_PAUSED } from './services/notificati
 import { BlockBlastGameModal } from './components/BlockBlastGameModal';
 import { MessyRoomGameModal } from './components/MessyRoomGameModal';
 import { CannonBlastGameModal } from './components/CannonBlastGameModal';
+import { TreasureMazeGameModal } from './components/TreasureMazeGameModal';
 import { APP_VERSION } from './config/appVersion';
 import { useMotionPreferences } from './utils/motionPreferences';
 import { RewardCelebrationOverlay, RewardCelebrationPayload } from './components/RewardCelebrationOverlay';
@@ -139,6 +141,15 @@ import {
   claimWeeklyRewardBonus,
   TaskDefinition,
 } from './services/smartTasksAndStatsService';
+import {
+  buildUnifiedGameTasks,
+  claimGameTaskReward,
+  recordGameTaskEvent,
+  syncGameTaskProgressFromCloud,
+  GameId,
+  GameProgressEvent,
+  GameTaskItem,
+} from './services/gameTasksService';
 
 export type NavTab = 'home' | 'watch' | 'vlogs' | 'learn' | 'tasks' | 'wallet';
 
@@ -151,6 +162,7 @@ export type ActiveModalType =
   | 'block_blast'
   | 'messy_room'
   | 'cannon_blast'
+  | 'treasure_maze'
   | 'tasks'
   | 'invite'
   | 'wallet'
@@ -669,6 +681,9 @@ export default function App() {
 
         // Register current device session & watch for remote sign-out from another device
         void registerCurrentSession(user.uid);
+        void syncGameTaskProgressFromCloud(user.uid).then(() => {
+          setGameProgressVersion((v) => v + 1);
+        });
         if (unsubSessionWatcher) {
           unsubSessionWatcher();
           unsubSessionWatcher = null;
@@ -838,10 +853,19 @@ export default function App() {
   }, []);
 
   // Listen for essential Account Security new-login alerts (non-sensitive, separate from promo notifications)
+  const shownSecurityKeysRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     const handleSecurityAlert = (e: Event) => {
-      const detail = (e as CustomEvent<{ title?: string; message?: string }>)?.detail;
-      const msg = detail?.message || 'A new device signed in to your JoyEarn account. Review active sessions in Settings.';
+      const detail = (e as CustomEvent<{ title?: string; body?: string; message?: string; dedupeKey?: string }>)?.detail;
+      const dedupeKey = typeof detail?.dedupeKey === 'string' ? detail.dedupeKey.trim() : '';
+      if (dedupeKey) {
+        if (shownSecurityKeysRef.current.has(dedupeKey)) return;
+        shownSecurityKeysRef.current.add(dedupeKey);
+      }
+      const msg =
+        (typeof detail?.body === 'string' && detail.body.trim()) ||
+        (typeof detail?.message === 'string' && detail.message.trim()) ||
+        'A new device signed in to your JoyEarn account. Review active sessions in Settings.';
       showToast(msg, 'info');
     };
     window.addEventListener('joyearn_security_alert', handleSecurityAlert);
@@ -926,6 +950,8 @@ export default function App() {
     localStorage.setItem('joyearn_lucky_wheel_last_spin', todayStr);
     setHasSpunWheelToday(true);
     markMandatoryTaskDone('daily_wheel');
+    recordGameTaskEvent(currentUserRef.current?.uid, { gameId: 'lucky_wheel', type: 'spin' });
+    setGameProgressVersion((v) => v + 1);
   };
 
   const handleUserChange = (user: AppUser | null) => {
@@ -1090,6 +1116,7 @@ export default function App() {
       duration: string;
       thumbnailUrl?: string;
       videoBlob?: Blob;
+      commentPrivacy?: 'public' | 'private';
     },
     onProgress?: (percent: number) => void
   ): Promise<{ success: boolean; error?: string }> => {
@@ -1111,6 +1138,8 @@ export default function App() {
         thumbnailUrl: vlog.thumbnailUrl,
         duration: vlog.duration,
         isShort: true,
+        visibility: 'public',
+        commentPrivacy: vlog.commentPrivacy === 'private' ? 'private' : 'public',
         onUploadProgress: onProgress,
       });
       if (res.success && res.vlog) {
@@ -1133,11 +1162,11 @@ export default function App() {
     }
   };
 
-  const showToast = (message: string, tone: 'info' | 'warn' | 'success' = 'info') => {
+  const showToast = useCallback((message: string, tone: 'info' | 'warn' | 'success' = 'info') => {
     setAppToast({ message, tone });
     if (appToastTimerRef.current) clearTimeout(appToastTimerRef.current);
     appToastTimerRef.current = setTimeout(() => setAppToast(null), 4000);
-  };
+  }, []);
 
   const tabScrollPositions = useRef<Record<string, number>>({});
   const tabHistoryRef = useRef<NavTab[]>(['home']);
@@ -1195,6 +1224,10 @@ export default function App() {
   }, []);
 
   const [showFeatureExitInterstitial, setShowFeatureExitInterstitial] = useState(false);
+  const [showTasksRewardedModal, setShowTasksRewardedModal] = useState(false);
+  const [gameProgressVersion, setGameProgressVersion] = useState(0);
+  const [miniGameInitialTab, setMiniGameInitialTab] = useState<'menu' | 'ludo' | 'match' | 'puzzle' | 'memory'>('menu');
+  const [claimingGameTaskId, setClaimingGameTaskId] = useState<string | null>(null);
 
   // Closing modals never forces an unexpected fullscreen ad
   const handleCloseFeatureModal = (_featureName: string) => {
@@ -1209,7 +1242,7 @@ export default function App() {
     handleSelectTab('learn', undefined, true);
   };
 
-  const handleSelectTab = (tab: NavTab, initialSubTab?: 'videos' | 'vlogs', preserveLearnTarget = false) => {
+  const handleSelectTab = useCallback((tab: NavTab, initialSubTab?: 'videos' | 'vlogs', preserveLearnTarget = false) => {
     soundService.playClick();
     let targetTab: NavTab = tab;
     if (tab === 'watch') {
@@ -1223,16 +1256,18 @@ export default function App() {
       setLearnNavTarget((prev) => ({ section: 'alphabet', view: 'browse', reqId: prev.reqId + 1 }));
     }
 
-    if (targetTab === activeTab) {
+    const currentTab = activeTabRef.current;
+    if (targetTab === currentTab) {
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
     // Switching tabs NEVER forces an unexpected interstitial ad
-    tabScrollPositions.current[activeTab] = window.scrollY;
+    tabScrollPositions.current[currentTab] = window.scrollY;
     tabHistoryRef.current.push(targetTab);
     try {
       window.history.pushState({ tab: targetTab }, '', '');
     } catch {}
+    activeTabRef.current = targetTab;
     setActiveTab(targetTab);
     // Restore previous scroll position if returning, or open at top position
     requestAnimationFrame(() => {
@@ -1243,7 +1278,7 @@ export default function App() {
         window.scrollTo({ top: 0, behavior: 'instant' });
       }
     });
-  };
+  }, []);
 
   const handleCardClick = (cardId: string) => {
     soundService.playClick();
@@ -1377,18 +1412,18 @@ export default function App() {
 
   // Commits persistent JoyPoints upon verified completion of tasks, check-ins, quizzes, games, or vlogs.
   // Never requires an ad, never alters eligible ad USD points, and celebrates ONLY on 'committed'.
-  const handleAwardTaskPoints = async (
+  const handleAwardTaskPoints = useCallback(async (
     amount: number,
     reason: string,
     activityRef: string = 'task',
     deterministicTxId?: string
-  ) => {
+  ): Promise<PointsCommitStatus | undefined> => {
     const cleanAmount = Math.max(0, Math.round(amount));
-    if (cleanAmount <= 0 || cleanAmount > 500) return;
+    if (cleanAmount <= 0 || cleanAmount > 500) return 'rejected';
 
     const todayStr = getLocalDateKey();
     const txId = deterministicTxId || generatePointsTxId(`task_${activityRef}`, todayStr);
-    if (inFlightTxKeysRef.current.has(txId)) return;
+    if (inFlightTxKeysRef.current.has(txId)) return 'duplicate';
     inFlightTxKeysRef.current.add(txId);
 
     const userObj = currentUserRef.current;
@@ -1414,7 +1449,7 @@ export default function App() {
           reason: res.reason || (res.status === 'duplicate' ? 'This task reward has already been claimed.' : 'Unable to verify reward.'),
           txId,
         });
-        return;
+        return res.status;
       }
 
       if (res.status === 'queued_offline') {
@@ -1434,7 +1469,7 @@ export default function App() {
           reason,
           txId: res.txId,
         });
-        return;
+        return 'queued_offline';
       }
 
       // Confirmed commit ('committed'): update authoritative UI balances and trigger celebration
@@ -1486,10 +1521,11 @@ export default function App() {
         'Great work! Every verified task builds your streak! 🌿',
       ];
       setMascotQuote(cheers[Math.floor(Math.random() * cheers.length)]);
+      return 'committed';
     } finally {
       inFlightTxKeysRef.current.delete(txId);
     }
-  };
+  }, []);
 
   // Preserved Activity XP helper for any legacy caller needing non-wallet engagement telemetry
   const handleRecordActivityXp = (xpDelta: number, reason: string) => {
@@ -1519,10 +1555,10 @@ export default function App() {
   };
 
   // Routes non-ad activities (quizzes, videos, games, wheel, quests) to persistent task rewards
-  const handleEarnPoints = (earnedPoints: number, reason: string) => {
+  const handleEarnPoints = useCallback((earnedPoints: number, reason: string, deterministicTxId?: string): Promise<PointsCommitStatus | undefined> => {
     const refSlug = reason.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 32) || 'task';
-    void handleAwardTaskPoints(earnedPoints, reason, refSlug);
-  };
+    return handleAwardTaskPoints(earnedPoints, reason, refSlug, deterministicTxId);
+  }, [handleAwardTaskPoints]);
 
   // STRICT REWARD ENGINE: Grants EXACTLY +1 Eligible Point ONLY after completed SDK-verified Rewarded Ad
   const handleEarnVerifiedRewardedPoint = async (verified: VerifiedRewardedAdCallbackPayload) => {
@@ -1565,6 +1601,27 @@ export default function App() {
       return;
     }
 
+    if (res.status === 'queued_offline') {
+      const queuedTx: TransactionRecord = {
+        id: res.txId,
+        title: `Verified Rewarded Ad (${verified.placement})`,
+        type: 'earn',
+        points: 1,
+        date: 'Pending Verification',
+        status: 'Pending',
+      };
+      setTransactions((prev) => [queuedTx, ...prev.filter((t) => t.id !== res.txId)].slice(0, 150));
+      setActiveRewardCelebration({
+        id: `${res.txId}_ad`,
+        status: 'queued_offline',
+        points: 1,
+        reason: `Verified Rewarded Ad (${verified.placement})`,
+        txId: res.txId,
+      });
+      setMascotQuote('Ad completed offline — queued for server verification when online. ⏳');
+      return;
+    }
+
     const nextPoints = res.balance;
     const nextTotal = res.totalEarned;
     const nextToday = curToday + 1;
@@ -1591,8 +1648,8 @@ export default function App() {
       title: `Verified Rewarded Ad (${verified.placement})`,
       type: 'earn',
       points: 1,
-      date: res.status === 'queued_offline' ? 'Pending Verification' : 'Just now',
-      status: res.status === 'queued_offline' ? 'Pending' : 'Completed',
+      date: 'Just now',
+      status: 'Completed',
     };
 
     setTransactions((prev) => {
@@ -1609,7 +1666,7 @@ export default function App() {
 
     setActiveRewardCelebration({
       id: `${res.txId}_ad`,
-      status: res.status === 'queued_offline' ? 'queued_offline' : 'committed',
+      status: 'committed',
       points: 1,
       reason: `Verified Rewarded Ad (${verified.placement})`,
       txId: res.txId,
@@ -2266,6 +2323,139 @@ export default function App() {
     [ledgerEntriesForStats, completedDailyTaskIds]
   );
 
+  const handleGameProgressEvent = useCallback((event: GameProgressEvent) => {
+    recordGameTaskEvent(currentUserRef.current?.uid, event);
+    setGameProgressVersion((v) => v + 1);
+  }, []);
+
+  const handleLaunchGameFromTask = useCallback((gameId: GameId) => {
+    soundService.playClick();
+    if (gameId === 'ludo') {
+      setActiveModal('ludo');
+    } else if (gameId === 'block_blast') {
+      setActiveModal('block_blast');
+    } else if (gameId === 'messy_room') {
+      setActiveModal('messy_room');
+    } else if (gameId === 'cannon_blast') {
+      setActiveModal('cannon_blast');
+    } else if (gameId === 'treasure_maze') {
+      setActiveModal('treasure_maze');
+    } else if (gameId === 'lucky_wheel') {
+      setActiveModal('wheel');
+    } else if (gameId === 'garden_match') {
+      setMiniGameInitialTab('match');
+      setActiveModal('play');
+    } else if (gameId === 'animal_puzzle') {
+      setMiniGameInitialTab('puzzle');
+      setActiveModal('play');
+    } else if (gameId === 'rainbow_memory') {
+      setMiniGameInitialTab('memory');
+      setActiveModal('play');
+    } else {
+      setMiniGameInitialTab('menu');
+      setActiveModal('play');
+    }
+  }, []);
+
+  const handleClaimGameTask = useCallback(async (taskId: string) => {
+    if (claimingGameTaskId) return;
+    setClaimingGameTaskId(taskId);
+    try {
+      const userObj = currentUserRef.current;
+      const curStreak = streakDaysRef.current;
+      const res = await claimGameTaskReward({
+        uid: userObj?.uid,
+        taskId,
+        email: userObj?.email || null,
+        displayName: userObj?.displayName || userName,
+        streakDays: curStreak,
+      });
+
+      if (res.status === 'committed') {
+        const delta = Math.max(0, res.balance - pointsRef.current);
+        const nextPoints = Math.max(pointsRef.current, res.balance);
+        const nextTotal = Math.max(totalEarnedRef.current, res.totalEarned, nextPoints);
+        const nextToday = todayPointsRef.current + (res.entry?.points || delta);
+
+        pointsRef.current = nextPoints;
+        totalEarnedRef.current = nextTotal;
+        todayPointsRef.current = nextToday;
+
+        setPoints(nextPoints);
+        setTotalJoyPointsEarned(nextTotal);
+        setTodayPoints(nextToday);
+        hapticService.success();
+
+        const newTx: TransactionRecord = {
+          id: res.txId,
+          title: res.entry?.reason || `Completed Game Task`,
+          type: 'earn',
+          points: res.entry?.points || delta,
+          date: 'Just now',
+          status: 'Completed',
+        };
+        setTransactions((prev) => {
+          const nextTxList = [newTx, ...prev.filter((t) => t.id !== res.txId)].slice(0, 150);
+          persistLocalPointsSnapshot(userObj?.uid, {
+            points: nextPoints,
+            todayPoints: nextToday,
+            totalEarned: nextTotal,
+            streakDays: curStreak,
+            transactions: nextTxList,
+          });
+          return nextTxList;
+        });
+
+        setActiveRewardCelebration({
+          id: `${res.txId}_game`,
+          status: 'committed',
+          points: res.entry?.points || delta,
+          reason: res.entry?.reason || 'Verified Game Task Reward',
+          txId: res.txId,
+        });
+      } else if (res.status === 'queued_offline') {
+        const pts = res.entry?.points || 20;
+        const queuedTx: TransactionRecord = {
+          id: res.txId,
+          title: res.entry?.reason || 'Game Task Reward',
+          type: 'earn',
+          points: pts,
+          date: 'Pending Verification',
+          status: 'Pending',
+        };
+        setTransactions((prev) => [queuedTx, ...prev.filter((t) => t.id !== res.txId)].slice(0, 150));
+        setActiveRewardCelebration({
+          id: `${res.txId}_game_pending`,
+          status: 'queued_offline',
+          points: pts,
+          reason: res.entry?.reason || 'Game Task Reward Pending Verification',
+          txId: res.txId,
+        });
+      } else {
+        setActiveRewardCelebration({
+          id: `${res.txId}_game_${Date.now()}`,
+          status: res.status,
+          points: 0,
+          reason: res.reason || 'Complete the required game goal before claiming.',
+          txId: res.txId,
+        });
+      }
+      setGameProgressVersion((v) => v + 1);
+    } finally {
+      setClaimingGameTaskId(null);
+    }
+  }, [claimingGameTaskId, userName]);
+
+  const unifiedGameTasks: GameTaskItem[] = useMemo(
+    () =>
+      buildUnifiedGameTasks({
+        uid: currentUser?.uid,
+        ledgerEntries: ledgerEntriesForStats,
+        seniorMode: effectiveUrdu,
+      }),
+    [currentUser?.uid, ledgerEntriesForStats, effectiveUrdu, gameProgressVersion]
+  );
+
   const privacySafeLeaderboardRows = useMemo(
     () =>
       getPrivacySafeWeeklyLeaderboard({
@@ -2333,6 +2523,18 @@ export default function App() {
       setClaimingWeeklyBonus(false);
     }
   };
+
+  const handleNotifOpenChest = useCallback(() => setActiveModal('chest'), []);
+  const handleNotifOpenTasks = useCallback(() => {
+    setActiveModal(null);
+    handleSelectTab('tasks');
+  }, [handleSelectTab]);
+  const handleNotifOpenLearn = useCallback(() => {
+    setActiveModal(null);
+    handleSelectTab('learn');
+  }, [handleSelectTab]);
+  const handleNotifClose = useCallback(() => setActiveModal(null), []);
+  const handleOpenUpdateModal = useCallback(() => setIsUpdateModalOpen(true), []);
 
   // AUTHENTICATION SPLASH: While authReady is false, show a full-screen splash with the JoyEarn logo and a spinner, never the login screen
   if (!authReady) {
@@ -3103,6 +3305,51 @@ export default function App() {
 
 
 
+        {/* 6D. TREASURE MAZE ESCAPE SPOTLIGHT BANNER */}
+        <section className="px-4 py-2 max-w-lg mx-auto w-full">
+          <div
+            onClick={() => {
+              soundService.playClick();
+              setActiveModal('treasure_maze');
+            }}
+            className="bg-gradient-to-r from-[#2e1065] via-[#4c1d95] to-[#6d28d9] text-white rounded-3xl p-4 shadow-md hover:shadow-xl transition-all cursor-pointer tap-bounce border-2 border-amber-300 relative overflow-hidden group"
+          >
+            <div className="absolute top-0 right-0 bg-amber-300 text-slate-950 font-black text-[9.5px] px-3 py-0.5 rounded-bl-2xl uppercase tracking-wider shadow-xs">
+              🗝️ {effectiveUrdu ? '120+ لیولز' : '120+ Mazes'}
+            </div>
+
+            <div className="flex items-center gap-3.5">
+              <div className="w-14 h-14 rounded-2xl bg-white/15 backdrop-blur-xs flex items-center justify-center text-3xl shadow-inner group-hover:scale-110 transition-transform border border-amber-200/50">
+                🗝️
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2">
+                  <h3 className="font-black text-base text-white">
+                    Treasure Maze Escape
+                  </h3>
+                  <span className="text-[10px] font-black bg-amber-300 text-slate-950 px-2 py-0.2 rounded-full shadow-xs">
+                    Up to 500 Pts
+                  </span>
+                </div>
+                <p className="text-xs text-purple-100 mt-0.5 line-clamp-1">
+                  {effectiveUrdu
+                    ? 'چابیاں تلاش کریں، خزانے کے صندوق کھولیں اور جادوئی بھول بھلیاں پار کریں!'
+                    : 'Find keys, solve puzzles, unlock treasure chests & complete Daily Maze tasks!'}
+                </p>
+                <div className="flex items-center gap-2 mt-2">
+                  <span className="text-[11px] font-black text-amber-200 group-hover:text-white transition-colors flex items-center gap-1">
+                    <span>{effectiveUrdu ? 'ابھی کھیلیں' : 'Play Treasure Maze'}</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </span>
+                  <span className="text-[10px] text-white/85 font-bold">
+                    • Non-Cash Rewards
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
         {/* 7. COMMUNITY VLOGS FEATURE BANNER */}
         <section className="px-4 py-2 max-w-lg mx-auto w-full">
           <div
@@ -3158,10 +3405,18 @@ export default function App() {
           </section>
         )}
 
-        {/* Policy-Safe Home Adaptive Banner Placement (Suppressed in Owner Ad-Free Mode & Offline) */}
+        {/* Policy-Safe Home Adaptive Banner + Native Card Placement (Suppressed in Owner Ad-Free Mode & Offline) */}
         <AdBannerSlot
           placement="home"
           variant="adaptive_banner"
+          userEmail={currentUser?.email}
+          hasAdFree={hasAdFree}
+          seniorMode={effectiveUrdu}
+        />
+
+        <AdBannerSlot
+          placement="home"
+          variant="native_card"
           userEmail={currentUser?.email}
           hasAdFree={hasAdFree}
           seniorMode={effectiveUrdu}
@@ -3225,6 +3480,7 @@ export default function App() {
               }}
               onOpenProfile={() => setActiveModal('settings')}
               unreadNotificationCount={totalBellBadgeCount}
+              hasAdFree={hasAdFree}
             />
           </div>
         )}
@@ -3271,6 +3527,7 @@ export default function App() {
             }}
             onOpenProfile={() => setActiveModal('settings')}
             unreadNotificationCount={totalBellBadgeCount}
+            hasAdFree={hasAdFree}
           />
         )}
 
@@ -3320,7 +3577,16 @@ export default function App() {
               unreadNotificationCount={totalBellBadgeCount}
               onOpenInvite={() => setActiveModal('invite')}
               onTaskMonetization={triggerPostTaskAd}
+              onOpenRewardedAd={() => setShowTasksRewardedModal(true)}
               activityTasks={activityTasks}
+              gameTasks={unifiedGameTasks}
+              onLaunchGame={handleLaunchGameFromTask}
+              onClaimGameTask={(taskId) => {
+                void handleClaimGameTask(taskId);
+              }}
+              claimingGameTaskId={claimingGameTaskId}
+              rewardHistoryTransactions={transactions}
+              ledgerEntries={ledgerEntriesForStats}
               reducedMotion={reducedMotion}
               onLaunchActivityTask={(task: TaskDefinition) => {
                 if (task.actionTab === 'learn') {
@@ -3396,8 +3662,15 @@ export default function App() {
               setGamesCompletedCount((c) => Math.min(3, c + 1));
               handleEarnPoints(pts, reason);
             }}
-            onClose={() => setActiveModal(null)}
+            onClose={() => {
+              setMiniGameInitialTab('menu');
+              setActiveModal(null);
+            }}
             seniorMode={effectiveUrdu}
+            userEmail={currentUser?.email}
+            hasAdFree={hasAdFree}
+            initialTab={miniGameInitialTab}
+            onGameProgressEvent={handleGameProgressEvent}
           />
         )}
 
@@ -3411,6 +3684,9 @@ export default function App() {
             onClose={() => handleCloseFeatureModal('play')}
             seniorMode={effectiveUrdu}
             onTriggerConfetti={handleTriggerConfetti}
+            userEmail={currentUser?.email}
+            hasAdFree={hasAdFree}
+            onGameProgressEvent={handleGameProgressEvent}
           />
         )}
 
@@ -3424,6 +3700,7 @@ export default function App() {
             userName={userName}
             defaultUrdu={effectiveUrdu}
             onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
+            onGameProgressEvent={handleGameProgressEvent}
           />
         )}
 
@@ -3436,6 +3713,7 @@ export default function App() {
             userEmail={currentUser?.email}
             userName={userName}
             onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
+            onGameProgressEvent={handleGameProgressEvent}
           />
         )}
 
@@ -3447,6 +3725,26 @@ export default function App() {
             userUid={currentUser?.uid}
             userEmail={currentUser?.email}
             onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
+            onGameProgressEvent={handleGameProgressEvent}
+          />
+        )}
+
+        {/* Treasure Maze Escape Modal */}
+        {activeModal === 'treasure_maze' && (
+          <TreasureMazeGameModal
+            isOpen={true}
+            onClose={() => setActiveModal(null)}
+            userUid={currentUser?.uid}
+            userEmail={currentUser?.email}
+            userName={userName}
+            hasAdFree={hasAdFree}
+            reducedMotion={reducedMotion}
+            gameTasks={unifiedGameTasks}
+            onClaimGameTask={(taskId) => {
+              void handleClaimGameTask(taskId);
+            }}
+            onGameProgressEvent={handleGameProgressEvent}
+            onNonCashRewardGranted={() => setGameProgressVersion((v) => v + 1)}
           />
         )}
 
@@ -3483,6 +3781,7 @@ export default function App() {
             claimedToday={claimedChestToday}
             onClaimDaily={handleClaimChest}
             onClose={() => handleCloseFeatureModal('chest')}
+            userUid={currentUser?.uid}
           />
         )}
 
@@ -3690,24 +3989,18 @@ export default function App() {
         <NotificationManager
           claimedChestToday={claimedChestToday}
           uncompletedTasksCount={uncompletedTasksCount}
-          onOpenChest={() => setActiveModal('chest')}
-          onOpenTasks={() => {
-            setActiveModal(null);
-            handleSelectTab('tasks');
-          }}
-          onOpenLearn={() => {
-            setActiveModal(null);
-            handleSelectTab('learn');
-          }}
+          onOpenChest={handleNotifOpenChest}
+          onOpenTasks={handleNotifOpenTasks}
+          onOpenLearn={handleNotifOpenLearn}
           seniorMode={effectiveUrdu}
           isOpen={activeModal === 'notifications'}
-          onClose={() => setActiveModal(null)}
+          onClose={handleNotifClose}
           onUnreadCountChange={setUnreadNotifCount}
           streakDays={streakDays}
           userUid={currentUser?.uid}
           isLearningSessionActive={activeTab === 'learn'}
           appUpdateEval={appUpdateEval}
-          onOpenAppUpdateModal={() => setIsUpdateModalOpen(true)}
+          onOpenAppUpdateModal={handleOpenUpdateModal}
         />
 
         {/* ANDROID RECENTS / APP INFO SWITCHER SHEET */}
@@ -3822,6 +4115,8 @@ export default function App() {
         displayName={currentUser?.displayName || userName}
         onEarnPoints={handleEarnPoints}
         onMissionUpdated={() => setMissionsRefreshKey((k) => k + 1)}
+        userEmail={currentUser?.email}
+        hasAdFree={hasAdFree}
       />
 
       {/* Standalone Streak Leaderboard Modal */}
@@ -3894,6 +4189,21 @@ export default function App() {
         onClose={() => setShowFeatureExitInterstitial(false)}
         seniorMode={effectiveUrdu}
         userEmail={currentUser?.email}
+      />
+
+      {/* Verified Rewarded Ad Modal launched from TasksPage */}
+      <AdMobRewardedModal
+        isOpen={showTasksRewardedModal}
+        onClose={() => setShowTasksRewardedModal(false)}
+        onRewardEarned={(_pts, verified) => {
+          if (verified?.sdkVerified) {
+            void handleEarnVerifiedRewardedPoint(verified);
+          }
+        }}
+        format="rewarded"
+        placement="tasks_watch_ad"
+        userUid={currentUser?.uid || null}
+        seniorMode={effectiveUrdu}
       />
 
       {/* Engagement Hub Modals (Levels/Shield, Knowledge Album, 30-Day Courses, Weekly Challenge, Event Quizzes) */}

@@ -161,21 +161,37 @@ export const NotificationManager: React.FC<NotificationManagerProps> = ({
     } catch {}
   }, [history]);
 
+  // Keep latest parent callbacks in refs so re-renders from opening icons/modals
+  // NEVER re-trigger reminder effects or recreate triggerNotification.
+  const onOpenChestRef = useRef(onOpenChest);
+  const onOpenTasksRef = useRef(onOpenTasks);
+  const onOpenLearnRef = useRef(onOpenLearn);
+  const onCloseRef = useRef(onClose);
+  const onUnreadCountChangeRef = useRef(onUnreadCountChange);
+  const onOpenAppUpdateModalRef = useRef(onOpenAppUpdateModal);
+  onOpenChestRef.current = onOpenChest;
+  onOpenTasksRef.current = onOpenTasks;
+  onOpenLearnRef.current = onOpenLearn;
+  onCloseRef.current = onClose;
+  onUnreadCountChangeRef.current = onUnreadCountChange;
+  onOpenAppUpdateModalRef.current = onOpenAppUpdateModal;
+
   // Sync live unread notification count with header Bell icon (always reflect un-dismissed App Updates)
   useEffect(() => {
     const updateAlertCount =
       appUpdateEval?.hasUpdate && !appUpdateEval.isDismissedForCurrentVersion ? 1 : 0;
     if (!notificationsEnabled) {
-      onUnreadCountChange?.(updateAlertCount);
+      onUnreadCountChangeRef.current?.(updateAlertCount);
       return;
     }
     const unreadHistoryCount = history.filter((item) => !item.read).length;
-    onUnreadCountChange?.(unreadHistoryCount + updateAlertCount);
-  }, [history, notificationsEnabled, onUnreadCountChange, appUpdateEval]);
+    onUnreadCountChangeRef.current?.(unreadHistoryCount + updateAlertCount);
+  }, [history, notificationsEnabled, appUpdateEval]);
 
   // Background minimized detector
   const backgroundTimerRef = useRef<any>(null);
   const originalTitleRef = useRef<string>(typeof document !== 'undefined' ? document.title : 'JoyEarn');
+  const lastReminderCheckAtRef = useRef<number>(0);
 
   // Trigger a notification only if allowed by user's Notification Control Center rules
   const triggerNotification = useCallback(
@@ -245,9 +261,9 @@ export const NotificationManager: React.FC<NotificationManagerProps> = ({
           });
           n.onclick = () => {
             window.focus();
-            if (actionType === 'chest') onOpenChest();
-            if (actionType === 'tasks') onOpenTasks();
-            if (actionType === 'learn') onOpenLearn();
+            if (actionType === 'chest') onOpenChestRef.current();
+            if (actionType === 'tasks') onOpenTasksRef.current();
+            if (actionType === 'learn') onOpenLearnRef.current();
             n.close();
           };
         } catch {
@@ -255,20 +271,27 @@ export const NotificationManager: React.FC<NotificationManagerProps> = ({
         }
       }
     },
-    [notifPrefs, isLearningSessionActive, enableSound, onOpenChest, onOpenTasks, onOpenLearn]
+    [notifPrefs, isLearningSessionActive, enableSound]
   );
+
+  const triggerNotificationRef = useRef(triggerNotification);
+  triggerNotificationRef.current = triggerNotification;
 
   // Optional 1/day chosen-time reminder (local timezone, respects quiet/preferred hours & dedupe)
   useEffect(() => {
     if (!notifPrefs.masterEnabled) return;
     const checkReminders = () => {
+      const nowMs = Date.now();
+      if (nowMs - lastReminderCheckAtRef.current < 50_000) return;
+      lastReminderCheckAtRef.current = nowMs;
+
       const now = new Date();
       const todayKey = getLocalDateKey(now);
       const currentHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 
       // 1) Optional single daily learning reminder at user's chosen local time
       if (dailyReminderEnabled && notifPrefs.newLearningContent && currentHHMM >= dailyReminderTime) {
-        triggerNotification(
+        triggerNotificationRef.current(
           'Daily Learning Reminder',
           'Your daily theme and quiz are ready whenever you have a moment.',
           'learn',
@@ -284,7 +307,7 @@ export const NotificationManager: React.FC<NotificationManagerProps> = ({
         !claimedChestToday &&
         now.getHours() >= 19
       ) {
-        triggerNotification(
+        triggerNotificationRef.current(
           'Keep Your Learning Streak Going',
           `Complete a quick lesson or quiz to maintain your ${streakDays}-day streak.`,
           'learn',
@@ -303,7 +326,6 @@ export const NotificationManager: React.FC<NotificationManagerProps> = ({
     streakRiskReminderEnabled,
     streakDays,
     claimedChestToday,
-    triggerNotification,
   ]);
 
   // Restore document title when user returns to the app (no spammy background timers)
@@ -335,10 +357,10 @@ export const NotificationManager: React.FC<NotificationManagerProps> = ({
   }, [activeToast]);
 
   const navigateByAction = (type: 'chest' | 'tasks' | 'learn') => {
-    onClose();
-    if (type === 'chest') onOpenChest();
-    if (type === 'tasks') onOpenTasks();
-    if (type === 'learn') onOpenLearn();
+    onCloseRef.current();
+    if (type === 'chest') onOpenChestRef.current();
+    if (type === 'tasks') onOpenTasksRef.current();
+    if (type === 'learn') onOpenLearnRef.current();
   };
 
   const handleToastClick = () => {

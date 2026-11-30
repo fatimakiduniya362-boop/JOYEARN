@@ -28,6 +28,10 @@ import {
   Send,
   UserPlus,
   UserCheck,
+  Clock,
+  Lock,
+  Globe,
+  Trash2,
 } from 'lucide-react';
 import { AppUser, VideoContent } from '../types';
 import {
@@ -36,15 +40,21 @@ import {
 } from '../data/watchVideosData';
 import { getMergedVideos, extractYouTubeId } from '../services/videoAdminService';
 import {
-  getApprovedVlogs,
+  fetchApprovedVlogsPage,
   getPlayableVlogUrl,
   reportVlog,
   toggleVlogLike,
+  getUserLikedVlogIds,
+  getVlogComments,
+  addVlogComment,
+  deleteVlogComment,
+  reportVlogComment,
+  updateVlogCommentPrivacy,
   getReelComments,
-  addReelComment,
   getFollowedCreators,
   toggleFollowCreator,
   ReelComment,
+  VlogCommentsFetchResult,
   VLOG_REPORT_REASONS,
   VlogItem,
   VlogReportReason,
@@ -58,6 +68,8 @@ import {
 } from '../services/dataSaverService';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';
+import { AdBannerSlot } from './AdBannerSlot';
+import { adMobManager } from '../services/adMobService';
 
 export const VLOG_FEED_CATEGORIES = [
   'All',
@@ -85,11 +97,14 @@ export interface WatchFeedVideo {
   mediaUrl?: string;
   fallbackMediaUrl?: string;
   youtubeId?: string;
+  likeCount?: number;
+  commentCount?: number;
+  commentPrivacy?: 'public' | 'private';
   vlogRef?: VlogItem;
 }
 
 const SAVED_PLAYLIST_KEY = 'joyearn_saved_vlogs_playlist';
-const LIKED_VIDEOS_KEY = 'joyearn_liked_watch_videos';
+const LIKED_VIDEOS_KEY_PREFIX = 'joyearn_liked_watch_videos_';
 const REPORTED_VIDEOS_KEY = 'joyearn_reported_watch_videos';
 const DEFAULT_THUMBNAIL_FALLBACK =
   'https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=800&auto=format&fit=crop&q=80';
@@ -265,7 +280,7 @@ function formatSeconds(sec: number): string {
 
 interface WatchPageProps {
   videos?: VideoContent[];
-  onEarnPoints: (points: number, reason: string) => void;
+  onEarnPoints: (points: number, reason: string) => void | Promise<unknown>;
   onToggleOffline?: (videoId: string) => void;
   seniorMode?: boolean;
   watchedVideoIds?: string[];
@@ -279,6 +294,7 @@ interface WatchPageProps {
   onOpenLiveCamera?: () => void;
   onOpenAuth?: () => void;
   refreshTrigger?: number;
+  hasAdFree?: boolean;
 }
 
 export const WatchPage: React.FC<WatchPageProps> = ({
@@ -294,6 +310,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   onOpenLiveCamera,
   onOpenAuth,
   refreshTrigger = 0,
+  hasAdFree = false,
 }) => {
   const { light, success } = useHaptics();
 
@@ -346,6 +363,10 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   const [catalogVideos, setCatalogVideos] = useState<VideoContent[]>(WATCH_PAGE_VIDEOS);
   const [communityVlogs, setCommunityVlogs] = useState<VlogItem[]>([]);
   const [loadingFeed, setLoadingFeed] = useState(true);
+  const [loadingMoreVlogs, setLoadingMoreVlogs] = useState(false);
+  const [feedCursor, setFeedCursor] = useState<string | null>(null);
+  const [hasMoreRemoteVlogs, setHasMoreRemoteVlogs] = useState(false);
+  const [visibleFeedLimit, setVisibleFeedLimit] = useState(12);
 
   // Active in-app player state
   const [activeVideo, setActiveVideo] = useState<WatchFeedVideo | null>(null);
@@ -366,6 +387,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   // Watch reward tracking (preserves existing JoyEarn verified watch points)
   const [watchProgressSec, setWatchProgressSec] = useState(0);
   const [rewardClaimedIds, setRewardClaimedIds] = useState<Record<string, boolean>>({});
+  const [rewardPendingIds, setRewardPendingIds] = useState<Record<string, boolean>>({});
+  const claimingVideoIdsRef = useRef<Set<string>>(new Set());
   const REQUIRED_WATCH_SECONDS = 15;
 
   // User interactions: saved playlist, likes, 3-dot menu, report modal, toast
@@ -377,14 +400,9 @@ export const WatchPage: React.FC<WatchPageProps> = ({
       return [];
     }
   });
-  const [likedIds, setLikedIds] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem(LIKED_VIDEOS_KEY);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [likedIds, setLikedIds] = useState<string[]>([]);
+  const [catalogLikeCounts, setCatalogLikeCounts] = useState<Record<string, number>>({});
+  const likingIdsRef = useRef<Set<string>>(new Set());
   const [openMenuVideoId, setOpenMenuVideoId] = useState<string | null>(null);
   const [reportingVideo, setReportingVideo] = useState<WatchFeedVideo | null>(null);
   const [selectedReportReason, setSelectedReportReason] = useState<VlogReportReason>(
@@ -397,27 +415,104 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     getFollowedCreators(currentUser?.uid)
   );
   const [commentsOpen, setCommentsOpen] = useState(false);
+  const [quickCommentsVideo, setQuickCommentsVideo] = useState<WatchFeedVideo | null>(null);
   const [videoComments, setVideoComments] = useState<ReelComment[]>([]);
+  const [commentsMeta, setCommentsMeta] = useState<VlogCommentsFetchResult | null>(null);
+  const [loadingComments, setLoadingComments] = useState(false);
+  const [submittingComment, setSubmittingComment] = useState(false);
+  const [updatingCommentPrivacy, setUpdatingCommentPrivacy] = useState(false);
   const [commentInput, setCommentInput] = useState('');
   const [commentError, setCommentError] = useState<string | null>(null);
+  const [catalogCommentCounts, setCatalogCommentCounts] = useState<Record<string, number>>({});
 
   useEffect(() => {
     setFollowedCreators(getFollowedCreators(currentUser?.uid));
   }, [currentUser?.uid]);
 
+  // Synchronize per-user Firestore liked vlogs whenever account or community vlogs change
   useEffect(() => {
-    if (!activeVideo) {
-      setCommentsOpen(false);
-      setVideoComments([]);
-      setCommentInput('');
+    let active = true;
+    const uid = currentUser?.uid;
+    let localCatalogLikes: string[] = [];
+    try {
+      const raw = localStorage.getItem(`${LIKED_VIDEOS_KEY_PREFIX}${uid || 'guest'}`);
+      localCatalogLikes = raw ? JSON.parse(raw) : [];
+    } catch {}
+
+    if (uid && uid !== 'guest' && communityVlogs.length > 0) {
+      getUserLikedVlogIds(
+        uid,
+        communityVlogs.map((v) => v.id)
+      ).then((likedSet) => {
+        if (!active) return;
+        const merged = Array.from(
+          new Set([
+            ...localCatalogLikes.filter((id) => !id.startsWith('vlog_')),
+            ...Array.from(likedSet).map((id) => `vlog_${id}`),
+          ])
+        );
+        setLikedIds(merged);
+      });
+    } else {
+      setLikedIds(localCatalogLikes);
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.uid, communityVlogs]);
+
+  const loadCommentsForTarget = useCallback(
+    async (video: WatchFeedVideo) => {
+      const targetId = video.vlogRef?.id || video.id;
+      setLoadingComments(true);
       setCommentError(null);
+      try {
+        const res = await getVlogComments(targetId, currentUser?.uid, video.vlogRef || null);
+        setCommentsMeta(res);
+        setVideoComments(res.comments);
+        if (video.vlogRef) {
+          setCommunityVlogs((prev) =>
+            prev.map((v) =>
+              v.id === video.vlogRef!.id
+                ? { ...v, commentPrivacy: res.privacy, commentCount: Math.max(res.totalCount, res.comments.length) }
+                : v
+            )
+          );
+        }
+      } catch {
+        setCommentsMeta({
+          privacy: video.commentPrivacy || 'public',
+          canView: true,
+          canPost: true,
+          comments: getReelComments(targetId),
+          ownerUid: video.vlogRef?.uid || '',
+          totalCount: video.commentCount || 0,
+        });
+        setVideoComments(getReelComments(targetId));
+      } finally {
+        setLoadingComments(false);
+      }
+    },
+    [currentUser?.uid]
+  );
+
+  useEffect(() => {
+    const target = activeVideo || quickCommentsVideo;
+    if (!target) {
+      if (!activeVideo) {
+        setCommentsOpen(false);
+        setVideoComments([]);
+        setCommentsMeta(null);
+        setCommentInput('');
+        setCommentError(null);
+      }
       return;
     }
-    const targetId = activeVideo.vlogRef?.id || activeVideo.id;
-    setVideoComments(getReelComments(targetId));
     setCommentInput('');
     setCommentError(null);
-  }, [activeVideo]);
+    void loadCommentsForTarget(target);
+  }, [activeVideo, quickCommentsVideo, loadCommentsForTarget]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -437,53 +532,76 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     return () => window.removeEventListener('click', closeMenu);
   }, [openMenuVideoId]);
 
-  // Load real merged videos + approved community vlogs
+  // Load real merged videos + first page of approved public community vlogs
   useEffect(() => {
     let active = true;
     setLoadingFeed(true);
-    const shouldForceRefresh = refreshTrigger > 0 || localRefreshBump > 0;
+    const shouldForceRefresh = true;
 
-    Promise.allSettled([getMergedVideos(), getApprovedVlogs(shouldForceRefresh)]).then(
-      ([mergedRes, vlogsRes]) => {
-        if (!active) return;
+    Promise.allSettled([
+      getMergedVideos(),
+      fetchApprovedVlogsPage({ pageSize: 20, forceRefresh: shouldForceRefresh }),
+    ]).then(([mergedRes, vlogsRes]) => {
+      if (!active) return;
 
-        if (
-          mergedRes.status === 'fulfilled' &&
-          Array.isArray(mergedRes.value) &&
-          mergedRes.value.length > 0
-        ) {
-          const merged = [...WATCH_PAGE_VIDEOS];
-          const existingIds = new Set(merged.map((v) => v.id));
-          mergedRes.value.forEach((v) => {
-            if (!existingIds.has(v.id)) {
-              merged.push(v);
-              existingIds.add(v.id);
-            }
-          });
-          setCatalogVideos(merged);
-        } else if (propVideos && propVideos.length > 0) {
-          const merged = [...WATCH_PAGE_VIDEOS];
-          const existingIds = new Set(merged.map((v) => v.id));
-          propVideos.forEach((v) => {
-            if (!existingIds.has(v.id)) {
-              merged.push(v);
-              existingIds.add(v.id);
-            }
-          });
-          setCatalogVideos(merged);
-        }
-
-        if (vlogsRes.status === 'fulfilled' && Array.isArray(vlogsRes.value)) {
-          setCommunityVlogs(vlogsRes.value);
-        }
-        setLoadingFeed(false);
+      if (
+        mergedRes.status === 'fulfilled' &&
+        Array.isArray(mergedRes.value) &&
+        mergedRes.value.length > 0
+      ) {
+        const merged = [...WATCH_PAGE_VIDEOS];
+        const existingIds = new Set(merged.map((v) => v.id));
+        mergedRes.value.forEach((v) => {
+          if (!existingIds.has(v.id)) {
+            merged.push(v);
+            existingIds.add(v.id);
+          }
+        });
+        setCatalogVideos(merged);
+      } else if (propVideos && propVideos.length > 0) {
+        const merged = [...WATCH_PAGE_VIDEOS];
+        const existingIds = new Set(merged.map((v) => v.id));
+        propVideos.forEach((v) => {
+          if (!existingIds.has(v.id)) {
+            merged.push(v);
+            existingIds.add(v.id);
+          }
+        });
+        setCatalogVideos(merged);
       }
-    );
+
+      if (vlogsRes.status === 'fulfilled' && vlogsRes.value) {
+        setCommunityVlogs(vlogsRes.value.vlogs);
+        setFeedCursor(vlogsRes.value.nextCursor);
+        setHasMoreRemoteVlogs(vlogsRes.value.hasMore);
+      }
+      setLoadingFeed(false);
+    });
 
     return () => {
       active = false;
     };
   }, [propVideos, refreshTrigger, localRefreshBump]);
+
+  const handleLoadMoreFeed = useCallback(async () => {
+    soundService.playClick();
+    setVisibleFeedLimit((prev) => prev + 10);
+    if (!hasMoreRemoteVlogs || loadingMoreVlogs || !feedCursor) return;
+    setLoadingMoreVlogs(true);
+    try {
+      const nextPage = await fetchApprovedVlogsPage({ pageSize: 20, cursorCreatedAt: feedCursor });
+      if (nextPage.vlogs.length > 0) {
+        setCommunityVlogs((prev) => {
+          const seen = new Set(prev.map((v) => v.id));
+          return [...prev, ...nextPage.vlogs.filter((v) => !seen.has(v.id))];
+        });
+      }
+      setFeedCursor(nextPage.nextCursor);
+      setHasMoreRemoteVlogs(nextPage.hasMore);
+    } finally {
+      setLoadingMoreVlogs(false);
+    }
+  }, [feedCursor, hasMoreRemoteVlogs, loadingMoreVlogs]);
 
   // Build unified playable feed across All / Vlogs / Travel / Lifestyle / Entertainment
   // Newly uploaded community vlogs appear FIRST at the top before featured & catalog videos
@@ -491,8 +609,11 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     const items: WatchFeedVideo[] = [];
     const seenIds = new Set<string>();
 
-    // 1. Add approved community vlogs (newest first) so newly uploaded vlogs surface at top
+    // 1. Add approved public community vlogs (newest first) so newly uploaded vlogs surface at top
     communityVlogs.forEach((vlog, idx) => {
+      if (vlog.status !== 'approved' || vlog.visibility === 'private' || (vlog.reportCount || 0) >= 3) {
+        return;
+      }
       const id = `vlog_${vlog.id}`;
       if (seenIds.has(id)) return;
       const ytId = vlog.videoId ? extractYouTubeId(vlog.videoId) || vlog.videoId : undefined;
@@ -513,6 +634,9 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         mediaUrl: vlog.videoUrl || DEFAULT_FALLBACK_VIDEO_STREAM,
         fallbackMediaUrl: DEFAULT_FALLBACK_VIDEO_STREAM,
         youtubeId: isYoutube ? ytId : undefined,
+        likeCount: vlog.likeCount || 0,
+        commentCount: vlog.commentCount || 0,
+        commentPrivacy: vlog.commentPrivacy === 'private' ? 'private' : 'public',
         vlogRef: vlog,
       });
       seenIds.add(id);
@@ -548,12 +672,15 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         mediaUrl: vid.mediaUrl || vid.videoUrl || DEFAULT_FALLBACK_VIDEO_STREAM,
         fallbackMediaUrl: vid.fallbackMediaUrl || DEFAULT_FALLBACK_VIDEO_STREAM,
         youtubeId: ytId,
+        likeCount: catalogLikeCounts[vid.id] || 0,
+        commentCount: catalogCommentCounts[vid.id] ?? getReelComments(vid.id).length,
+        commentPrivacy: 'public',
       });
       seenIds.add(vid.id);
     });
 
     return items;
-  }, [communityVlogs, catalogVideos]);
+  }, [communityVlogs, catalogVideos, catalogLikeCounts, catalogCommentCounts]);
 
   // Filtered list by category and live search query
   const filteredVideos = useMemo(() => {
@@ -570,6 +697,10 @@ export const WatchPage: React.FC<WatchPageProps> = ({
       );
     });
   }, [unifiedFeed, selectedCategory, searchQuery]);
+
+  const paginatedFeedVideos = useMemo(() => {
+    return filteredVideos.slice(0, visibleFeedLimit);
+  }, [filteredVideos, visibleFeedLimit]);
 
   // Open dedicated in-app player & preserve feed scroll position
   const handleSelectVideo = useCallback(
@@ -606,6 +737,13 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   // Return to feed & restore exact scroll position
   const handleBackToFeed = useCallback(() => {
     soundService.playClick();
+    const shouldShowAd =
+      !hasAdFree &&
+      Boolean(
+        activeVideo &&
+          (watchedVideoIds.includes(activeVideo.id) || Boolean(rewardClaimedIds[activeVideo.id]))
+      ) &&
+      adMobManager.shouldTriggerAdAfterFeature('watch', currentUser?.email);
     if (videoRef.current) {
       try {
         videoRef.current.pause();
@@ -620,7 +758,10 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     requestAnimationFrame(() => {
       window.scrollTo({ top: savedScrollTopRef.current, behavior: 'instant' as ScrollBehavior });
     });
-  }, []);
+    if (shouldShowAd) {
+      void adMobManager.showNativeInterstitial(currentUser?.email);
+    }
+  }, [activeVideo, currentUser?.email, hasAdFree, rewardClaimedIds, watchedVideoIds]);
 
   useEffect(() => {
     return () => {
@@ -634,26 +775,68 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     };
   }, []);
 
-  // Verified watch activity tracker (grants non-cash Activity XP only)
+  // Verified watch activity tracker (marks claimed STRICTLY after ledger verification outcome)
   useEffect(() => {
     if (!activeVideo) return;
-    const alreadyWatched =
-      watchedVideoIds.includes(activeVideo.id) || Boolean(rewardClaimedIds[activeVideo.id]);
-    if (alreadyWatched) return;
+    const alreadyHandled =
+      watchedVideoIds.includes(activeVideo.id) ||
+      Boolean(rewardClaimedIds[activeVideo.id]) ||
+      Boolean(rewardPendingIds[activeVideo.id]) ||
+      claimingVideoIdsRef.current.has(activeVideo.id);
+    if (alreadyHandled) return;
 
     const shouldTick = activeVideo.videoType === 'youtube' || isPlaying;
     if (!shouldTick) return;
+
+    const resolveOutcomeStatus = (res: unknown): 'committed' | 'queued_offline' | 'duplicate' | 'rejected' => {
+      if (typeof res === 'string') {
+        if (res === 'queued_offline' || res === 'duplicate' || res === 'rejected' || res === 'committed') {
+          return res;
+        }
+      }
+      if (res && typeof res === 'object' && 'status' in res) {
+        const st = (res as { status?: string }).status;
+        if (st === 'queued_offline' || st === 'duplicate' || st === 'rejected' || st === 'committed') {
+          return st;
+        }
+      }
+      return 'committed';
+    };
 
     const timer = setInterval(() => {
       setWatchProgressSec((prev) => {
         const next = prev + 1;
         if (next >= REQUIRED_WATCH_SECONDS) {
           clearInterval(timer);
-          setRewardClaimedIds((map) => ({ ...map, [activeVideo.id]: true }));
-          onEarnPoints(activeVideo.points, `Watched: ${activeVideo.title}`);
-          onCompleteVideo?.(activeVideo.id);
-          success();
-          showToast(`+${activeVideo.points} Activity XP earned!`);
+          const vidId = activeVideo.id;
+          const vidPoints = activeVideo.points;
+          const vidTitle = activeVideo.title;
+          if (!claimingVideoIdsRef.current.has(vidId)) {
+            claimingVideoIdsRef.current.add(vidId);
+            void Promise.resolve(onEarnPoints(vidPoints, `Watched: ${vidTitle}`))
+              .then((outcome) => {
+                const status = resolveOutcomeStatus(outcome);
+                if (status === 'queued_offline') {
+                  setRewardPendingIds((map) => ({ ...map, [vidId]: true }));
+                } else if (status === 'rejected') {
+                  showToast('Unable to verify watch reward right now.');
+                } else {
+                  setRewardPendingIds((map) => {
+                    if (!map[vidId]) return map;
+                    const nextMap = { ...map };
+                    delete nextMap[vidId];
+                    return nextMap;
+                  });
+                  setRewardClaimedIds((map) => ({ ...map, [vidId]: true }));
+                  onCompleteVideo?.(vidId);
+                  success();
+                  showToast(`+${vidPoints} JoyPoints verified & earned!`);
+                }
+              })
+              .finally(() => {
+                claimingVideoIdsRef.current.delete(vidId);
+              });
+          }
         }
         return next;
       });
@@ -665,6 +848,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     isPlaying,
     watchedVideoIds,
     rewardClaimedIds,
+    rewardPendingIds,
     onEarnPoints,
     onCompleteVideo,
     success,
@@ -741,17 +925,59 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   const toggleLikeVideo = async (video: WatchFeedVideo) => {
     soundService.playClick();
     light();
-    setLikedIds((prev) => {
-      const exists = prev.includes(video.id);
-      const next = exists ? prev.filter((id) => id !== video.id) : [...prev, video.id];
+    if (likingIdsRef.current.has(video.id)) return;
+
+    if (video.vlogRef) {
+      if (!currentUser?.uid || currentUser.uid === 'guest') {
+        showToast('Please sign in with Google to like vlogs.');
+        onOpenAuth?.();
+        return;
+      }
+      likingIdsRef.current.add(video.id);
       try {
-        localStorage.setItem(LIKED_VIDEOS_KEY, JSON.stringify(next));
-      } catch {}
-      return next;
-    });
-    if (video.vlogRef && currentUser?.uid && currentUser.uid !== 'guest') {
-      await toggleVlogLike(video.vlogRef.id, currentUser.uid).catch(() => {});
+        const res = await toggleVlogLike(video.vlogRef.id, currentUser.uid);
+        if (res.error) {
+          showToast(res.error);
+          return;
+        }
+        setLikedIds((prev) =>
+          res.liked ? Array.from(new Set([...prev, video.id])) : prev.filter((id) => id !== video.id)
+        );
+        setCommunityVlogs((prev) =>
+          prev.map((v) =>
+            v.id === video.vlogRef!.id ? { ...v, likeCount: res.likeCount } : v
+          )
+        );
+        setActiveVideo((curr) =>
+          curr && curr.id === video.id
+            ? {
+                ...curr,
+                likeCount: res.likeCount,
+                vlogRef: curr.vlogRef ? { ...curr.vlogRef, likeCount: res.likeCount } : curr.vlogRef,
+              }
+            : curr
+        );
+      } finally {
+        likingIdsRef.current.delete(video.id);
+      }
+      return;
     }
+
+    // Curated non-Firestore catalog video fallback (per-user storage key)
+    const uid = currentUser?.uid || 'guest';
+    const wasLiked = likedIds.includes(video.id);
+    const nextLiked = !wasLiked;
+    const nextIds = nextLiked
+      ? Array.from(new Set([...likedIds, video.id]))
+      : likedIds.filter((id) => id !== video.id);
+    setLikedIds(nextIds);
+    try {
+      localStorage.setItem(`${LIKED_VIDEOS_KEY_PREFIX}${uid}`, JSON.stringify(nextIds));
+    } catch {}
+    setCatalogLikeCounts((prev) => ({
+      ...prev,
+      [video.id]: Math.max(0, (prev[video.id] || 0) + (nextLiked ? 1 : -1)),
+    }));
   };
 
   const handleToggleFollow = (video: WatchFeedVideo) => {
@@ -765,29 +991,146 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     showToast(res.following ? `Following ${video.creator}` : `Unfollowed ${video.creator}`);
   };
 
-  const handleSubmitComment = (e: React.FormEvent) => {
+  const handleSubmitComment = async (e: React.FormEvent, overrideTarget?: WatchFeedVideo | null) => {
     e.preventDefault();
-    if (!activeVideo) return;
+    const targetVideo = overrideTarget || activeVideo || quickCommentsVideo;
+    if (!targetVideo || submittingComment) return;
     if (!currentUser?.uid || currentUser.uid === 'guest') {
       setCommentError('Please sign in with Google to comment.');
       onOpenAuth?.();
       return;
     }
-    const targetId = activeVideo.vlogRef?.id || activeVideo.id;
-    const res = addReelComment(
-      targetId,
-      currentUser.uid,
-      currentUser.displayName || 'JoyEarn Learner',
-      commentInput
-    );
-    if (!res.success || !res.comment) {
-      setCommentError(res.error || 'Could not post comment.');
+
+    setSubmittingComment(true);
+    setCommentError(null);
+    try {
+      const targetId = targetVideo.vlogRef?.id || targetVideo.id;
+      const res = await addVlogComment({
+        vlogId: targetId,
+        uid: currentUser.uid,
+        authorName: currentUser.displayName || 'JoyEarn Learner',
+        authorPhotoURL: currentUser.photoURL || '',
+        text: commentInput,
+        vlogHint: targetVideo.vlogRef || null,
+      });
+
+      if (!res.success || !res.comment) {
+        setCommentError(res.error || 'Could not post comment.');
+        return;
+      }
+
+      soundService.playClick();
+      setCommentInput('');
+      setVideoComments((prev) => [res.comment!, ...prev]);
+      const nextCount = typeof res.commentCount === 'number' ? res.commentCount : videoComments.length + 1;
+      if (targetVideo.vlogRef) {
+        setCommunityVlogs((prev) =>
+          prev.map((v) =>
+            v.id === targetVideo.vlogRef!.id ? { ...v, commentCount: nextCount } : v
+          )
+        );
+      } else {
+        setCatalogCommentCounts((prev) => ({ ...prev, [targetVideo.id]: nextCount }));
+      }
+    } finally {
+      setSubmittingComment(false);
+    }
+  };
+
+  const handleDeleteComment = async (comment: ReelComment, targetVideo: WatchFeedVideo) => {
+    if (!currentUser?.uid || currentUser.uid === 'guest') return;
+    soundService.playClick();
+    const res = await deleteVlogComment({
+      vlogId: targetVideo.vlogRef?.id || targetVideo.id,
+      commentId: comment.id,
+      requesterUid: currentUser.uid,
+    });
+    if (!res.success) {
+      showToast(res.error || 'Could not delete comment.');
+      return;
+    }
+    setVideoComments((prev) => prev.filter((c) => c.id !== comment.id));
+    if (targetVideo.vlogRef) {
+      const nextCount = typeof res.commentCount === 'number' ? res.commentCount : Math.max(0, videoComments.length - 1);
+      setCommunityVlogs((prev) =>
+        prev.map((v) =>
+          v.id === targetVideo.vlogRef!.id ? { ...v, commentCount: nextCount } : v
+        )
+      );
+    }
+    showToast('Comment deleted.');
+  };
+
+  const handleReportComment = async (comment: ReelComment, targetVideo: WatchFeedVideo) => {
+    if (!currentUser?.uid || currentUser.uid === 'guest') {
+      showToast('Please sign in to report comments.');
+      onOpenAuth?.();
       return;
     }
     soundService.playClick();
-    setCommentError(null);
-    setCommentInput('');
-    setVideoComments((prev) => [res.comment!, ...prev]);
+    const res = await reportVlogComment({
+      vlogId: targetVideo.vlogRef?.id || targetVideo.id,
+      commentId: comment.id,
+      reporterUid: currentUser.uid,
+      reason: 'offensive language',
+    });
+    if (res.autoHidden) {
+      setVideoComments((prev) => prev.filter((c) => c.id !== comment.id));
+      showToast('Comment hidden after multiple safety reports.');
+    } else {
+      showToast('Comment reported for safety review.');
+    }
+  };
+
+  const handleToggleCommentPrivacy = async (
+    targetVideo: WatchFeedVideo,
+    nextPrivacy: 'public' | 'private'
+  ) => {
+    if (!targetVideo.vlogRef || !currentUser?.uid || updatingCommentPrivacy) return;
+    if (targetVideo.vlogRef.uid !== currentUser.uid) return;
+    setUpdatingCommentPrivacy(true);
+    try {
+      const res = await updateVlogCommentPrivacy({
+        vlogId: targetVideo.vlogRef.id,
+        ownerUid: currentUser.uid,
+        commentPrivacy: nextPrivacy,
+      });
+      if (!res.success) {
+        showToast(res.error || 'Could not update comment privacy.');
+        return;
+      }
+      setCommunityVlogs((prev) =>
+        prev.map((v) =>
+          v.id === targetVideo.vlogRef!.id ? { ...v, commentPrivacy: nextPrivacy } : v
+        )
+      );
+      setActiveVideo((curr) =>
+        curr && curr.id === targetVideo.id
+          ? {
+              ...curr,
+              commentPrivacy: nextPrivacy,
+              vlogRef: curr.vlogRef ? { ...curr.vlogRef, commentPrivacy: nextPrivacy } : curr.vlogRef,
+            }
+          : curr
+      );
+      setQuickCommentsVideo((curr) =>
+        curr && curr.id === targetVideo.id
+          ? {
+              ...curr,
+              commentPrivacy: nextPrivacy,
+              vlogRef: curr.vlogRef ? { ...curr.vlogRef, commentPrivacy: nextPrivacy } : curr.vlogRef,
+            }
+          : curr
+      );
+      setCommentsMeta((prev) => (prev ? { ...prev, privacy: nextPrivacy } : prev));
+      showToast(
+        nextPrivacy === 'private'
+          ? 'Comments set to Private (Only you can view comments; vlog stays Public).'
+          : 'Comments set to Public.'
+      );
+    } finally {
+      setUpdatingCommentPrivacy(false);
+    }
   };
 
   const handleShareVideo = async (video: WatchFeedVideo) => {
@@ -874,7 +1217,10 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     const isLiked = likedIds.includes(activeVideo.id);
     const isRewarded =
       watchedVideoIds.includes(activeVideo.id) || Boolean(rewardClaimedIds[activeVideo.id]);
+    const isRewardPending = !isRewarded && Boolean(rewardPendingIds[activeVideo.id]);
     const rewardPct = isRewarded
+      ? 100
+      : isRewardPending
       ? 100
       : Math.min(100, Math.round((watchProgressSec / REQUIRED_WATCH_SECONDS) * 100));
 
@@ -1104,7 +1450,9 @@ export const WatchPage: React.FC<WatchPageProps> = ({
               }`}
             >
               <Heart className={`w-3.5 h-3.5 ${isLiked ? 'fill-white' : ''}`} />
-              <span>{isLiked ? 'Liked' : 'Like'}</span>
+              <span>
+                {isLiked ? 'Liked' : 'Like'} ({activeVideo.vlogRef?.likeCount ?? activeVideo.likeCount ?? 0})
+              </span>
             </button>
 
             <button
@@ -1119,8 +1467,14 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                   : 'bg-[#fce7f3] text-[#831843] hover:bg-[#fbcfe8]'
               }`}
             >
-              <MessageCircle className="w-3.5 h-3.5" />
-              <span>Comments ({videoComments.length})</span>
+              {(commentsMeta?.privacy ?? activeVideo.commentPrivacy) === 'private' ? (
+                <Lock className="w-3.5 h-3.5" />
+              ) : (
+                <MessageCircle className="w-3.5 h-3.5" />
+              )}
+              <span>
+                Comments ({Math.max(videoComments.length, activeVideo.vlogRef?.commentCount ?? activeVideo.commentCount ?? 0)})
+              </span>
             </button>
 
             <button
@@ -1162,65 +1516,210 @@ export const WatchPage: React.FC<WatchPageProps> = ({
             </button>
           </div>
 
-          {/* Expandable Safe Comments Panel */}
-          {commentsOpen && (
-            <div className="rounded-2xl bg-pink-50/60 border border-pink-100 p-3.5 space-y-3">
-              <form onSubmit={handleSubmitComment} className="flex items-center gap-2">
-                <input
-                  type="text"
-                  maxLength={220}
-                  value={commentInput}
-                  onChange={(e) => setCommentInput(e.target.value)}
-                  placeholder="Write a kind comment..."
-                  className="flex-1 rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-[#ec0078]"
-                />
-                <button
-                  type="submit"
-                  className="px-3 py-2 rounded-xl bg-[#ec0078] text-white text-xs font-bold flex items-center gap-1 shrink-0"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>Post</span>
-                </button>
-              </form>
-              {commentError && (
-                <p className="text-[11px] font-semibold text-rose-600">{commentError}</p>
-              )}
-              <div className="space-y-2 max-h-44 overflow-y-auto">
-                {videoComments.length === 0 ? (
-                  <p className="text-xs text-slate-500">Be the first to leave a comment!</p>
-                ) : (
-                  videoComments.map((c) => (
-                    <div key={c.id} className="bg-white rounded-xl px-3 py-2 border border-pink-100/80">
-                      <p className="text-[11px] font-extrabold text-[#831843]">{c.authorName}</p>
-                      <p className="text-xs text-slate-700 mt-0.5">{c.text}</p>
+          {/* Expandable Safe Comments Panel with User-Controlled Privacy */}
+          {commentsOpen && (() => {
+            const isOwner = Boolean(
+              currentUser?.uid &&
+                currentUser.uid !== 'guest' &&
+                activeVideo.vlogRef?.uid === currentUser.uid
+            );
+            const currentPrivacy = commentsMeta?.privacy ?? activeVideo.commentPrivacy ?? 'public';
+            const canView = commentsMeta ? commentsMeta.canView : currentPrivacy === 'public' || isOwner;
+            const canPost = commentsMeta ? commentsMeta.canPost : currentPrivacy === 'public' || isOwner;
+
+            return (
+              <div className="rounded-2xl bg-pink-50/60 border border-pink-100 p-3.5 space-y-3">
+                {/* Owner Privacy Control Bar */}
+                {isOwner && activeVideo.vlogRef && (
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-pink-200/70">
+                    <span className="text-[11px] font-bold text-[#831843] flex items-center gap-1">
+                      {currentPrivacy === 'private' ? (
+                        <Lock className="w-3.5 h-3.5" />
+                      ) : (
+                        <Globe className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {currentPrivacy === 'private' ? 'Private Comments (Only You)' : 'Public Comments'}
+                      </span>
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={updatingCommentPrivacy}
+                        onClick={() => handleToggleCommentPrivacy(activeVideo, 'public')}
+                        className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold border ${
+                          currentPrivacy === 'public'
+                            ? 'bg-[#ec0078] text-white border-[#ec0078]'
+                            : 'bg-white text-slate-700 border-pink-200'
+                        }`}
+                      >
+                        Public
+                      </button>
+                      <button
+                        type="button"
+                        disabled={updatingCommentPrivacy}
+                        onClick={() => handleToggleCommentPrivacy(activeVideo, 'private')}
+                        className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold border ${
+                          currentPrivacy === 'private'
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-pink-200'
+                        }`}
+                      >
+                        Private
+                      </button>
                     </div>
-                  ))
+                  </div>
+                )}
+
+                {loadingComments ? (
+                  <div className="py-4 flex items-center justify-center gap-2 text-xs text-slate-500">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#ec0078]" />
+                    <span>Loading comments...</span>
+                  </div>
+                ) : !canView ? (
+                  <div className="bg-white rounded-xl border border-pink-200 p-4 text-center space-y-1.5">
+                    <Lock className="w-5 h-5 text-[#ec0078] mx-auto" />
+                    <p className="text-xs font-bold text-slate-900">
+                      Comments are private for this vlog.
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Only the vlog owner can view comments on this video.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    {canPost && (
+                      <form onSubmit={(e) => handleSubmitComment(e, activeVideo)} className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          maxLength={400}
+                          disabled={submittingComment}
+                          value={commentInput}
+                          onChange={(e) => setCommentInput(e.target.value)}
+                          placeholder="Write a kind comment..."
+                          className="flex-1 rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-[#ec0078]"
+                        />
+                        <button
+                          type="submit"
+                          disabled={submittingComment}
+                          className="px-3 py-2 rounded-xl bg-[#ec0078] text-white text-xs font-bold flex items-center gap-1 shrink-0 disabled:opacity-50"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>{submittingComment ? 'Posting...' : 'Post'}</span>
+                        </button>
+                      </form>
+                    )}
+                    {commentError && (
+                      <p className="text-[11px] font-semibold text-rose-600">{commentError}</p>
+                    )}
+                    <div className="space-y-2 max-h-56 overflow-y-auto">
+                      {videoComments.length === 0 ? (
+                        <p className="text-xs text-slate-500">Be the first to leave a comment!</p>
+                      ) : (
+                        videoComments.map((c) => {
+                          const canDelete = Boolean(
+                            currentUser?.uid && (c.uid === currentUser.uid || isOwner)
+                          );
+                          return (
+                            <div
+                              key={c.id}
+                              className="bg-white rounded-xl px-3 py-2 border border-pink-100/80 flex items-start gap-2.5"
+                            >
+                              {c.authorPhotoURL ? (
+                                <img
+                                  src={c.authorPhotoURL}
+                                  alt={c.authorName}
+                                  className="w-7 h-7 rounded-full object-cover shrink-0 border border-pink-200"
+                                />
+                              ) : (
+                                <div className="w-7 h-7 rounded-full bg-pink-100 text-[#ec0078] flex items-center justify-center text-[11px] font-black shrink-0">
+                                  {(c.authorName || 'J').charAt(0).toUpperCase()}
+                                </div>
+                              )}
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center justify-between gap-2">
+                                  <p className="text-[11px] font-extrabold text-[#831843] truncate">
+                                    {c.authorName}
+                                  </p>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {canDelete && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteComment(c, activeVideo)}
+                                        aria-label="Delete comment"
+                                        title="Delete comment"
+                                        className="text-slate-400 hover:text-rose-600 p-0.5"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    {currentUser?.uid !== c.uid && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleReportComment(c, activeVideo)}
+                                        aria-label="Report comment"
+                                        title="Report comment"
+                                        className="text-slate-400 hover:text-amber-600 p-0.5"
+                                      >
+                                        <Flag className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                                <p className="text-xs text-slate-700 mt-0.5 break-words">{c.text}</p>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </>
                 )}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
-          {/* Preserved Watch Reward Progress Pill */}
-          <div className="rounded-2xl bg-pink-50/80 border border-pink-100 px-3.5 py-2.5">
+          {/* Preserved Watch Reward Progress Pill (Strictly synchronized with verification outcome) */}
+          <div
+            className={`rounded-2xl border px-3.5 py-2.5 ${
+              isRewardPending
+                ? 'bg-amber-50/90 border-amber-200'
+                : 'bg-pink-50/80 border-pink-100'
+            }`}
+          >
             <div className="flex items-center justify-between text-xs font-bold mb-1.5">
-              <span className="text-[#831843] flex items-center gap-1.5">
+              <span className={`${isRewardPending ? 'text-amber-900' : 'text-[#831843]'} flex items-center gap-1.5`}>
                 {isRewarded ? (
                   <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                ) : isRewardPending ? (
+                  <Clock className="w-4 h-4 text-amber-600" />
                 ) : (
                   <Sparkles className="w-4 h-4 text-[#ec0078]" />
                 )}
                 <span>
                   {isRewarded
                     ? `Reward Claimed (+${activeVideo.points} Pts)`
+                    : isRewardPending
+                    ? `Reward Pending Verification (+${activeVideo.points} Pts)`
                     : `Keep watching to earn +${activeVideo.points} Pts`}
                 </span>
               </span>
-              <span className="text-[#ec0078] tabular-nums">{rewardPct}%</span>
+              <span
+                className={`tabular-nums ${
+                  isRewardPending ? 'text-amber-700' : isRewarded ? 'text-emerald-700' : 'text-[#ec0078]'
+                }`}
+              >
+                {isRewardPending ? 'Pending' : `${rewardPct}%`}
+              </span>
             </div>
-            <div className="w-full h-1.5 bg-pink-200/70 rounded-full overflow-hidden">
+            <div
+              className={`w-full h-1.5 rounded-full overflow-hidden ${
+                isRewardPending ? 'bg-amber-200/70' : 'bg-pink-200/70'
+              }`}
+            >
               <div
                 className={`h-full rounded-full transition-all duration-300 ${
-                  isRewarded ? 'bg-emerald-500' : 'bg-[#ec0078]'
+                  isRewarded ? 'bg-emerald-500' : isRewardPending ? 'bg-amber-500' : 'bg-[#ec0078]'
                 }`}
                 style={{ width: `${rewardPct}%` }}
               />
@@ -1560,12 +2059,26 @@ export const WatchPage: React.FC<WatchPageProps> = ({
             </button>
           </div>
         ) : (
-          filteredVideos.map((video) => {
+          <>
+          {paginatedFeedVideos.map((video, idx) => {
             const isMenuOpen = openMenuVideoId === video.id;
             const isSaved = savedIds.includes(video.id);
+            const isLiked = likedIds.includes(video.id);
+            const likeCount = video.vlogRef?.likeCount ?? video.likeCount ?? 0;
+            const commentCount = video.vlogRef?.commentCount ?? video.commentCount ?? 0;
+            const isPrivateComments =
+              (video.vlogRef?.commentPrivacy ?? video.commentPrivacy) === 'private';
+            const isOwner = Boolean(
+              currentUser?.uid &&
+                currentUser.uid !== 'guest' &&
+                video.vlogRef?.uid === currentUser.uid
+            );
+            const nativeSpacing = Math.max(2, adMobManager.getConfig().nativeAdEveryNItems || 4);
+            const showNativeAfter = (idx + 1) % nativeSpacing === 0;
 
             return (
-              <article key={video.id} className="relative">
+              <React.Fragment key={video.id}>
+              <article className="relative">
                 {/* Large Rounded 16:9 Thumbnail Card */}
                 <button
                   type="button"
@@ -1599,7 +2112,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
 
                 {/* Video Metadata Row Below Thumbnail */}
                 <div className="flex items-start gap-3 mt-2.5">
-                  {/* Left Pink Play Channel Icon */}
+                  {/* Left Creator Avatar */}
                   <button
                     type="button"
                     onClick={() => handleSelectVideo(video)}
@@ -1617,7 +2130,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                     )}
                   </button>
 
-                  {/* Bold Title + Muted Metadata */}
+                  {/* Bold Title + Description + Muted Metadata */}
                   <button
                     type="button"
                     onClick={() => handleSelectVideo(video)}
@@ -1626,7 +2139,12 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                     <h2 className="text-[15px] font-bold text-slate-900 leading-[1.3] line-clamp-2">
                       {video.title}
                     </h2>
-                    <p className="text-[12.5px] text-slate-500 mt-0.5 truncate">
+                    {video.summary && (
+                      <p className="text-xs text-slate-600 mt-0.5 line-clamp-2 leading-snug">
+                        {video.summary}
+                      </p>
+                    )}
+                    <p className="text-[12px] text-slate-500 mt-1 truncate">
                       {video.creator} • {video.viewsLabel} • {video.uploadedAtLabel}
                     </p>
                   </button>
@@ -1649,8 +2167,31 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                     {isMenuOpen && (
                       <div
                         onClick={(e) => e.stopPropagation()}
-                        className="absolute right-0 top-9 z-40 w-48 bg-white rounded-2xl shadow-xl border border-pink-100 py-1.5 overflow-hidden"
+                        className="absolute right-0 top-9 z-40 w-52 bg-white rounded-2xl shadow-xl border border-pink-100 py-1.5 overflow-hidden"
                       >
+                        {isOwner && video.vlogRef && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenMenuVideoId(null);
+                              void handleToggleCommentPrivacy(
+                                video,
+                                isPrivateComments ? 'public' : 'private'
+                              );
+                            }}
+                            className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-[#831843] hover:bg-pink-50 flex items-center gap-2.5"
+                          >
+                            {isPrivateComments ? (
+                              <Globe className="w-4 h-4 text-[#ec0078]" />
+                            ) : (
+                              <Lock className="w-4 h-4 text-[#ec0078]" />
+                            )}
+                            <span>
+                              {isPrivateComments ? 'Make Comments Public' : 'Make Comments Private'}
+                            </span>
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => toggleSavePlaylist(video)}
@@ -1714,11 +2255,278 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                     )}
                   </div>
                 </div>
+
+                {/* Synchronized Feed Engagement Bar (Like, Comments, Owner Privacy Status) */}
+                <div className="flex items-center justify-between gap-2 mt-2 pl-[52px]">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => toggleLikeVideo(video)}
+                      aria-label={isLiked ? 'Unlike vlog' : 'Like vlog'}
+                      className={`px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 transition-colors tap-bounce ${
+                        isLiked
+                          ? 'bg-[#ec0078] text-white'
+                          : 'bg-pink-50 text-[#831843] hover:bg-pink-100'
+                      }`}
+                    >
+                      <Heart className={`w-3.5 h-3.5 ${isLiked ? 'fill-white' : ''}`} />
+                      <span className="tabular-nums">{likeCount}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundService.playClick();
+                        setQuickCommentsVideo(video);
+                      }}
+                      aria-label="Open vlog comments"
+                      className="px-3 py-1 rounded-full text-xs font-bold bg-pink-50 text-[#831843] hover:bg-pink-100 flex items-center gap-1.5 transition-colors tap-bounce"
+                    >
+                      {isPrivateComments ? (
+                        <Lock className="w-3.5 h-3.5" />
+                      ) : (
+                        <MessageCircle className="w-3.5 h-3.5" />
+                      )}
+                      <span className="tabular-nums">{commentCount}</span>
+                    </button>
+                  </div>
+
+                  {isPrivateComments && (
+                    <span className="text-[10.5px] font-bold text-slate-500 flex items-center gap-1">
+                      <Lock className="w-3 h-3 text-[#ec0078]" />
+                      <span>{isOwner ? 'Comments: Private' : 'Private comments'}</span>
+                    </span>
+                  )}
+                </div>
               </article>
+              {showNativeAfter && (
+                <AdBannerSlot
+                  placement="vlogs"
+                  variant="native_card"
+                  userEmail={currentUser?.email}
+                  hasAdFree={hasAdFree}
+                  seniorMode={seniorMode}
+                />
+              )}
+              </React.Fragment>
             );
-          })
+          })}
+
+          {(visibleFeedLimit < filteredVideos.length || hasMoreRemoteVlogs) && (
+            <div className="pt-1 text-center">
+              <button
+                type="button"
+                disabled={loadingMoreVlogs}
+                onClick={handleLoadMoreFeed}
+                className="w-full py-3 rounded-2xl bg-pink-50 hover:bg-pink-100 border border-pink-200 text-[#831843] text-xs font-extrabold transition-colors tap-bounce disabled:opacity-60"
+              >
+                {loadingMoreVlogs ? 'Loading more vlogs...' : 'Load More Vlogs'}
+              </button>
+            </div>
+          )}
+          </>
         )}
+
+        <AdBannerSlot
+          placement="vlogs"
+          variant="adaptive_banner"
+          userEmail={currentUser?.email}
+          hasAdFree={hasAdFree}
+          seniorMode={seniorMode}
+        />
       </main>
+
+      {/* Quick Feed Comments Bottom Sheet Drawer */}
+      {quickCommentsVideo && (() => {
+        const isOwner = Boolean(
+          currentUser?.uid &&
+            currentUser.uid !== 'guest' &&
+            quickCommentsVideo.vlogRef?.uid === currentUser.uid
+        );
+        const currentPrivacy =
+          commentsMeta?.privacy ?? quickCommentsVideo.commentPrivacy ?? 'public';
+        const canView = commentsMeta ? commentsMeta.canView : currentPrivacy === 'public' || isOwner;
+        const canPost = commentsMeta ? commentsMeta.canPost : currentPrivacy === 'public' || isOwner;
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => setQuickCommentsVideo(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-md max-h-[80vh] flex flex-col shadow-2xl border border-pink-100 overflow-hidden"
+            >
+              <div className="px-4 py-3.5 border-b border-pink-100 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="font-extrabold text-sm text-slate-900 truncate">
+                    Comments ({Math.max(videoComments.length, quickCommentsVideo.vlogRef?.commentCount ?? quickCommentsVideo.commentCount ?? 0)})
+                  </h3>
+                  <p className="text-[11px] text-slate-500 truncate">{quickCommentsVideo.title}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setQuickCommentsVideo(null)}
+                  aria-label="Close comments"
+                  className="p-1.5 rounded-full hover:bg-pink-50 text-slate-500"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {isOwner && quickCommentsVideo.vlogRef && (
+                <div className="px-4 py-2.5 bg-pink-50/70 border-b border-pink-100 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-[#831843] flex items-center gap-1">
+                    {currentPrivacy === 'private' ? (
+                      <Lock className="w-3.5 h-3.5" />
+                    ) : (
+                      <Globe className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {currentPrivacy === 'private' ? 'Private Comments (Only Me)' : 'Public Comments'}
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={updatingCommentPrivacy}
+                      onClick={() => handleToggleCommentPrivacy(quickCommentsVideo, 'public')}
+                      className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold border ${
+                        currentPrivacy === 'public'
+                          ? 'bg-[#ec0078] text-white border-[#ec0078]'
+                          : 'bg-white text-slate-700 border-pink-200'
+                      }`}
+                    >
+                      Public
+                    </button>
+                    <button
+                      type="button"
+                      disabled={updatingCommentPrivacy}
+                      onClick={() => handleToggleCommentPrivacy(quickCommentsVideo, 'private')}
+                      className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold border ${
+                        currentPrivacy === 'private'
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-pink-200'
+                      }`}
+                    >
+                      Private
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+                {loadingComments ? (
+                  <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#ec0078]" />
+                    <span>Loading comments...</span>
+                  </div>
+                ) : !canView ? (
+                  <div className="py-8 text-center space-y-2">
+                    <div className="w-12 h-12 rounded-full bg-pink-50 text-[#ec0078] flex items-center justify-center mx-auto">
+                      <Lock className="w-5 h-5" />
+                    </div>
+                    <p className="text-sm font-bold text-slate-900">
+                      Comments are private for this vlog.
+                    </p>
+                    <p className="text-xs text-slate-500 max-w-xs mx-auto">
+                      The vlog owner has set comments to private.
+                    </p>
+                  </div>
+                ) : videoComments.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-slate-500">
+                    No comments yet. Be the first to share a kind comment!
+                  </p>
+                ) : (
+                  videoComments.map((c) => {
+                    const canDelete = Boolean(
+                      currentUser?.uid && (c.uid === currentUser.uid || isOwner)
+                    );
+                    return (
+                      <div
+                        key={c.id}
+                        className="bg-pink-50/40 rounded-2xl px-3 py-2.5 border border-pink-100 flex items-start gap-2.5"
+                      >
+                        {c.authorPhotoURL ? (
+                          <img
+                            src={c.authorPhotoURL}
+                            alt={c.authorName}
+                            className="w-8 h-8 rounded-full object-cover shrink-0 border border-pink-200"
+                          />
+                        ) : (
+                          <div className="w-8 h-8 rounded-full bg-pink-100 text-[#ec0078] flex items-center justify-center text-xs font-black shrink-0">
+                            {(c.authorName || 'J').charAt(0).toUpperCase()}
+                          </div>
+                        )}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-extrabold text-[#831843] truncate">
+                              {c.authorName}
+                            </p>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteComment(c, quickCommentsVideo)}
+                                  aria-label="Delete comment"
+                                  className="text-slate-400 hover:text-rose-600 p-0.5"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              {currentUser?.uid !== c.uid && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleReportComment(c, quickCommentsVideo)}
+                                  aria-label="Report comment"
+                                  className="text-slate-400 hover:text-amber-600 p-0.5"
+                                >
+                                  <Flag className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <p className="text-xs text-slate-700 mt-0.5 break-words">{c.text}</p>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {canView && canPost && (
+                <form
+                  onSubmit={(e) => handleSubmitComment(e, quickCommentsVideo)}
+                  className="p-3 border-t border-pink-100 bg-white space-y-1.5"
+                >
+                  {commentError && (
+                    <p className="text-[11px] font-semibold text-rose-600 px-1">{commentError}</p>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      maxLength={400}
+                      disabled={submittingComment}
+                      value={commentInput}
+                      onChange={(e) => setCommentInput(e.target.value)}
+                      placeholder="Write a kind comment..."
+                      className="flex-1 rounded-xl border border-pink-200 bg-pink-50/40 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-[#ec0078]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={submittingComment}
+                      className="px-3.5 py-2 rounded-xl bg-[#ec0078] text-white text-xs font-bold flex items-center gap-1 shrink-0 disabled:opacity-50"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>{submittingComment ? 'Posting...' : 'Post'}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Report Video Modal */}
       {reportingVideo && (

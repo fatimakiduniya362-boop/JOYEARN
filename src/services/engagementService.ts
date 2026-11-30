@@ -11,6 +11,7 @@
 import { doc, setDoc, collection, getDocs, query, orderBy, limit } from 'firebase/firestore';
 import { getFirestoreDB } from './firestoreService';
 import { soundService } from './soundService';
+import { getLocalDateKey } from './learningStreakService';
 
 // ============================================================================
 // 1. LEVELS & COSMETIC BADGES (No extra points — purely cosmetic)
@@ -163,7 +164,7 @@ export function useStreakShield(uid: string): {
   state: StreakShieldState;
 } {
   const state = loadStreakShieldState(uid);
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getLocalDateKey();
 
   if (state.shields <= 0) {
     return {
@@ -613,7 +614,7 @@ export function markCourseFinalQuizPassed(uid: string, courseId: string): Course
   const next: CourseProgress = {
     ...current,
     finalQuizPassed: true,
-    certificateIssuedAt: current.certificateIssuedAt || new Date().toISOString().slice(0, 10),
+    certificateIssuedAt: current.certificateIssuedAt || getLocalDateKey(),
   };
   all[courseId] = next;
   try {

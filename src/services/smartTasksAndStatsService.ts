@@ -25,6 +25,31 @@ export type TaskVerificationMethod =
 
 export type TaskClaimStatus = 'available' | 'in_progress' | 'claimed' | 'pending_verification';
 
+export type FeatureTaskId =
+  | 'feature_alphabet'
+  | 'feature_numbers'
+  | 'feature_bioscience'
+  | 'feature_offline_study'
+  | 'feature_daily_mission'
+  | 'feature_vlog_engage'
+  | 'feature_garden_care'
+  | 'feature_fun_zone';
+
+export type TaskActionTab =
+  | 'learn'
+  | 'learn_alphabet'
+  | 'learn_numbers'
+  | 'learn_bioscience'
+  | 'learn_offline'
+  | 'daily_mission'
+  | 'garden'
+  | 'kids'
+  | 'watch'
+  | 'games'
+  | 'vlogs'
+  | 'home'
+  | 'tasks';
+
 export interface TaskDefinition {
   id: string;
   title: string;
@@ -44,7 +69,7 @@ export interface TaskDefinition {
   completedCountWeek: number;
   targetProgress: number;
   currentProgress: number;
-  actionTab?: 'learn' | 'watch' | 'games' | 'vlogs' | 'home' | 'tasks';
+  actionTab?: TaskActionTab;
 }
 
 export interface DailyEarningsStats {
@@ -121,6 +146,43 @@ export interface SafeLeaderboardRow {
 }
 
 const WEEKLY_CLAIM_KEY_PREFIX = 'joyearn_weekly_bonus_claim_v1_';
+const DAILY_FEATURE_ACTIVITY_PREFIX = 'joyearn_daily_feature_activities_v1_';
+
+export function getDailyFeatureActivities(
+  uid?: string | null,
+  dateKey: string = getLocalDateKey()
+): FeatureTaskId[] {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(`${DAILY_FEATURE_ACTIVITY_PREFIX}${uid || 'local'}_${dateKey}`);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function recordDailyFeatureActivity(
+  uid: string | null | undefined,
+  featureId: FeatureTaskId,
+  dateKey: string = getLocalDateKey()
+): { recorded: boolean; items: FeatureTaskId[] } {
+  const existing = getDailyFeatureActivities(uid, dateKey);
+  if (existing.includes(featureId)) {
+    return { recorded: false, items: existing };
+  }
+  const next = [...existing, featureId];
+  if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(
+        `${DAILY_FEATURE_ACTIVITY_PREFIX}${uid || 'local'}_${dateKey}`,
+        JSON.stringify(next)
+      );
+      window.dispatchEvent(new CustomEvent('joyearn_feature_activity_updated', { detail: { featureId, dateKey } }));
+    } catch {}
+  }
+  return { recorded: true, items: next };
+}
 
 export function getLocalWeekKey(date: Date = new Date()): string {
   const target = new Date(date.getFullYear(), date.getMonth(), date.getDate());
@@ -185,10 +247,19 @@ export function buildJoyEarnActivityTasks(params: {
   engagementStats?: EngagementTaskStats | null;
   checkedInToday?: boolean;
   publishedVlogsCount?: number;
+  dailyFeatureIds?: string[];
+  todayKey?: string;
 }): TaskDefinition[] {
-  const { transactions, todayCompletedIds, engagementStats, checkedInToday, publishedVlogsCount = 0 } = params;
+  const {
+    transactions,
+    todayCompletedIds,
+    engagementStats,
+    checkedInToday,
+    publishedVlogsCount = 0,
+    dailyFeatureIds = [],
+    todayKey = getLocalDateKey(),
+  } = params;
   const settings = appSettingsService.getSettings().points;
-  const todayKey = getLocalDateKey();
   const weekKey = getLocalWeekKey();
 
   const seenTx = new Set<string>();
@@ -218,7 +289,22 @@ export function buildJoyEarnActivityTasks(params: {
   const checkinTxsToday = countByPrefixToday('checkin');
   const quizTxsToday = countByPrefixToday('quiz');
   const videoTxsToday = countByPrefixToday('video');
-  const gameTxsToday = countByPrefixToday('ludo');
+  const gameTxsToday = uniqueTxs.filter(
+    (t) =>
+      getLocalDateKeyFromIso(t.createdAt) === todayKey &&
+      t.points > 0 &&
+      /(ludo|block_blast|messy_room|cannon_blast|garden_match|animal_puzzle|rainbow_memory|lucky_wheel|game_task_)/i.test(
+        `${t.activityRef} ${t.txId}`
+      )
+  );
+  const gameTxsWeek = uniqueTxs.filter(
+    (t) =>
+      getLocalWeekKeyFromIso(t.createdAt) === weekKey &&
+      t.points > 0 &&
+      /(ludo|block_blast|messy_room|cannon_blast|garden_match|animal_puzzle|rainbow_memory|lucky_wheel|game_task_)/i.test(
+        `${t.activityRef} ${t.txId}`
+      )
+  );
   const vlogTxsToday = countByPrefixToday('vlog');
   const weekAllTaskTxs = uniqueTxs.filter(
     (t) => getLocalWeekKeyFromIso(t.createdAt) === weekKey && t.points > 0 && t.category !== 'verified_rewarded_ad'
@@ -347,7 +433,7 @@ export function buildJoyEarnActivityTasks(params: {
       rewardTxId: gameState.rewardTxId,
       claimStatus: gameState.claimStatus,
       completedCountToday: Math.max(gameTxsToday.length, engagementStats?.gamesPlayedToday || 0),
-      completedCountWeek: countByPrefixWeek('ludo').length,
+      completedCountWeek: gameTxsWeek.length,
       targetProgress: 1,
       currentProgress: Math.min(1, Math.max(gameTxsToday.length, engagementStats?.gamesPlayedToday || 0)),
       actionTab: 'games',
@@ -372,6 +458,166 @@ export function buildJoyEarnActivityTasks(params: {
       targetProgress: 1,
       currentProgress: vlogTxsToday.length > 0 ? 1 : 0,
       actionTab: 'vlogs',
+    },
+    {
+      id: 'activity_alphabet',
+      title: 'English Alphabet A–Z Practice & Quiz',
+      titleUr: 'انگریزی حروف تہجی (A-Z) مشق اور کوئز',
+      description: 'Answer a Letter Quiz question correctly inside the Alphabet A–Z module.',
+      descriptionUr: 'A سے Z ماڈیول میں حروف تہجی کا کوئز مکمل کریں۔',
+      points: 15,
+      category: 'Learning',
+      conditions: '1 verified completion per local calendar day',
+      dailyLimit: 1,
+      weeklyLimit: 7,
+      verificationMethod: 'quiz_score',
+      status: 'active',
+      claimStatus: dailyFeatureIds.includes('feature_alphabet') ? 'claimed' : 'available',
+      completedCountToday: dailyFeatureIds.includes('feature_alphabet') ? 1 : 0,
+      completedCountWeek: countByPrefixWeek('feature_alphabet').length + (dailyFeatureIds.includes('feature_alphabet') ? 1 : 0),
+      targetProgress: 1,
+      currentProgress: dailyFeatureIds.includes('feature_alphabet') ? 1 : 0,
+      actionTab: 'learn_alphabet',
+    },
+    {
+      id: 'activity_numbers',
+      title: 'Numbers 1–100 & Math Challenge',
+      titleUr: 'گنتی 1 تا 100 اور ریاضی چیلنج',
+      description: 'Solve a missing-number challenge in the Numbers 1–100 Practice mode.',
+      descriptionUr: 'گنتی 1 تا 100 ماڈیول میں ریاضی کا سوال حل کریں۔',
+      points: 15,
+      category: 'Learning',
+      conditions: '1 verified completion per local calendar day',
+      dailyLimit: 1,
+      weeklyLimit: 7,
+      verificationMethod: 'quiz_score',
+      status: 'active',
+      claimStatus: dailyFeatureIds.includes('feature_numbers') ? 'claimed' : 'available',
+      completedCountToday: dailyFeatureIds.includes('feature_numbers') ? 1 : 0,
+      completedCountWeek: countByPrefixWeek('feature_numbers').length + (dailyFeatureIds.includes('feature_numbers') ? 1 : 0),
+      targetProgress: 1,
+      currentProgress: dailyFeatureIds.includes('feature_numbers') ? 1 : 0,
+      actionTab: 'learn_numbers',
+    },
+    {
+      id: 'activity_bioscience',
+      title: 'Bioscience DNA & Protein Lab',
+      titleUr: 'بائیو سائنس ڈی این اے لیب تجربہ',
+      description: 'Run a DNA to Protein translation experiment in the Bioscience Explorer.',
+      descriptionUr: 'بائیو سائنس لیب میں ڈی این اے سے پروٹین بنانے کا تجربہ کریں۔',
+      points: 20,
+      category: 'Learning',
+      conditions: '1 verified lab run per local calendar day',
+      dailyLimit: 1,
+      weeklyLimit: 7,
+      verificationMethod: 'quiz_score',
+      status: 'active',
+      claimStatus: dailyFeatureIds.includes('feature_bioscience') ? 'claimed' : 'available',
+      completedCountToday: dailyFeatureIds.includes('feature_bioscience') ? 1 : 0,
+      completedCountWeek: countByPrefixWeek('feature_bioscience').length + (dailyFeatureIds.includes('feature_bioscience') ? 1 : 0),
+      targetProgress: 1,
+      currentProgress: dailyFeatureIds.includes('feature_bioscience') ? 1 : 0,
+      actionTab: 'learn_bioscience',
+    },
+    {
+      id: 'activity_offline_study',
+      title: 'Offline Learning Pack Study Lesson',
+      titleUr: 'آف لائن تعلیمی پیک سبق مکمل کریں',
+      description: 'Study any downloaded Offline Learning Pack lesson and answer correctly.',
+      descriptionUr: 'آف لائن تعلیمی پیک سے ایک سبق مکمل کریں۔',
+      points: 15,
+      category: 'Learning',
+      conditions: 'Works offline & syncs when online',
+      dailyLimit: 1,
+      weeklyLimit: 7,
+      verificationMethod: 'quiz_score',
+      status: 'active',
+      claimStatus: dailyFeatureIds.includes('feature_offline_study') ? 'claimed' : 'available',
+      completedCountToday: dailyFeatureIds.includes('feature_offline_study') ? 1 : 0,
+      completedCountWeek: countByPrefixWeek('feature_offline_study').length + (dailyFeatureIds.includes('feature_offline_study') ? 1 : 0),
+      targetProgress: 1,
+      currentProgress: dailyFeatureIds.includes('feature_offline_study') ? 1 : 0,
+      actionTab: 'learn_offline',
+    },
+    {
+      id: 'activity_daily_mission',
+      title: 'Daily Fun Mission (Quiz / Puzzle / Brain)',
+      titleUr: 'روزانہ تفریحی مشن مکمل کریں',
+      description: 'Complete Quick Quiz Battle, Picture Puzzle, or Brain Challenge mission.',
+      descriptionUr: 'کوئز بیٹل، پکچر پزل یا برین چیلنج مکمل کریں۔',
+      points: 25,
+      category: 'JOY EARN ACTIVITY TASKS',
+      conditions: 'Resets daily at local midnight',
+      dailyLimit: 1,
+      weeklyLimit: 7,
+      verificationMethod: 'quiz_score',
+      status: 'active',
+      claimStatus: dailyFeatureIds.includes('feature_daily_mission') ? 'claimed' : 'available',
+      completedCountToday: dailyFeatureIds.includes('feature_daily_mission') ? 1 : 0,
+      completedCountWeek: countByPrefixWeek('daily_mission').length + (dailyFeatureIds.includes('feature_daily_mission') ? 1 : 0),
+      targetProgress: 1,
+      currentProgress: dailyFeatureIds.includes('feature_daily_mission') ? 1 : 0,
+      actionTab: 'daily_mission',
+    },
+    {
+      id: 'activity_vlog_engage',
+      title: 'Like or Comment on a Public Vlog',
+      titleUr: 'پبلک وی لاگ کو لائک یا کمنٹ کریں',
+      description: 'Interact positively with any community vlog in the Watch/Vlog feed.',
+      descriptionUr: 'کسی پبلک وی لاگ کو لائک کریں یا مثبت کمنٹ لکھیں۔',
+      points: 15,
+      category: 'Community',
+      conditions: 'Verified public vlog engagement • Non-cash Activity XP',
+      dailyLimit: 1,
+      weeklyLimit: 7,
+      verificationMethod: 'vlog_upload',
+      status: 'active',
+      claimStatus: dailyFeatureIds.includes('feature_vlog_engage') ? 'claimed' : 'available',
+      completedCountToday: dailyFeatureIds.includes('feature_vlog_engage') ? 1 : 0,
+      completedCountWeek: dailyFeatureIds.includes('feature_vlog_engage') ? 1 : 0,
+      targetProgress: 1,
+      currentProgress: dailyFeatureIds.includes('feature_vlog_engage') ? 1 : 0,
+      actionTab: 'vlogs',
+    },
+    {
+      id: 'activity_garden_care',
+      title: 'Virtual Garden Care',
+      titleUr: 'ورچوئل گارڈن کی دیکھ بھال',
+      description: 'Water a flower or plant a new seed inside Joy Virtual Garden.',
+      descriptionUr: 'اپنے ورچوئل باغ میں پودوں کو پانی دیں یا نیا بیج بوئیں۔',
+      points: 10,
+      category: 'JOY EARN ACTIVITY TASKS',
+      conditions: '1 daily garden care action',
+      dailyLimit: 1,
+      weeklyLimit: 7,
+      verificationMethod: 'daily_checkin',
+      status: 'active',
+      claimStatus: dailyFeatureIds.includes('feature_garden_care') ? 'claimed' : 'available',
+      completedCountToday: dailyFeatureIds.includes('feature_garden_care') ? 1 : 0,
+      completedCountWeek: dailyFeatureIds.includes('feature_garden_care') ? 1 : 0,
+      targetProgress: 1,
+      currentProgress: dailyFeatureIds.includes('feature_garden_care') ? 1 : 0,
+      actionTab: 'garden',
+    },
+    {
+      id: 'activity_fun_zone',
+      title: 'Fun Zone Creative & Phonics Activity',
+      titleUr: 'فن زون تعلیمی و تخلیقی سرگرمی',
+      description: 'Practice phonics cards, animal sounds, or Magic Paint in Fun Zone.',
+      descriptionUr: 'فن زون میں فونکس، جانوروں کی آوازیں یا پینٹنگ سرگرمی کریں۔',
+      points: 10,
+      category: 'Learning',
+      conditions: '1 daily creative activity',
+      dailyLimit: 1,
+      weeklyLimit: 7,
+      verificationMethod: 'daily_checkin',
+      status: 'active',
+      claimStatus: dailyFeatureIds.includes('feature_fun_zone') ? 'claimed' : 'available',
+      completedCountToday: dailyFeatureIds.includes('feature_fun_zone') ? 1 : 0,
+      completedCountWeek: dailyFeatureIds.includes('feature_fun_zone') ? 1 : 0,
+      targetProgress: 1,
+      currentProgress: dailyFeatureIds.includes('feature_fun_zone') ? 1 : 0,
+      actionTab: 'kids',
     },
     {
       id: 'activity_weekly_consistency',
@@ -439,7 +685,7 @@ export function computeDailyStats(params: {
         rewardedAdsToday += 1;
       } else {
         taskEntriesToday += 1;
-        if (/ludo|game|block|cannon|messy/i.test(`${tx.activityRef} ${tx.reason}`)) {
+        if (/ludo|game|block|cannon|messy|garden|puzzle|memory|wheel/i.test(`${tx.activityRef} ${tx.reason}`)) {
           gameRewardsToday += 1;
         }
       }
@@ -522,7 +768,7 @@ export function computeWeeklyStats(params: {
       if (tx.category !== 'verified_rewarded_ad') {
         tasksCompletedThisWeek += 1;
       }
-      if (/ludo|game|block|cannon|messy/i.test(`${tx.activityRef} ${tx.reason}`)) {
+      if (/ludo|game|block|cannon|messy|garden|puzzle|memory|wheel/i.test(`${tx.activityRef} ${tx.reason}`)) {
         gamesRewardedThisWeek += 1;
       }
       if (/vlog/i.test(`${tx.activityRef} ${tx.reason}`)) {
@@ -631,7 +877,7 @@ export function computeLifetimeStats(params: {
       if (tx.category !== 'verified_rewarded_ad') {
         completedTasksTotal += 1;
       }
-      if (/ludo|game|block|cannon|messy/i.test(`${tx.activityRef} ${tx.reason}`)) {
+      if (/ludo|game|block|cannon|messy|garden|puzzle|memory|wheel/i.test(`${tx.activityRef} ${tx.reason}`)) {
         completedGamesTotal += 1;
       }
     }

@@ -1,0 +1,5 @@
+# JoyEarn Authorized Sellers for Apps (app-ads.txt)
+# Replace pub-0000000000000000 with your real Google AdMob Publisher ID
+# (found in AdMob Console -> Account Settings -> Account Information),
+# or set VITE_ADMOB_PUBLISHER_ID / VITE_ADMOB_APP_ID in deployment env.
+google.com, pub-0000000000000000, DIRECT, f08c47fec0942fa0

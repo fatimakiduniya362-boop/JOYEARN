@@ -14,6 +14,7 @@
         "totalEligiblePointsEarned": { "type": "integer", "description": "Cumulative verified Rewarded Ad points earned." },
         "convertedDollarBalance": { "type": "number", "description": "USD converted strictly from verified eligible points at 10,000 = $1.00." },
         "approvedBalanceUSD": { "type": "number", "description": "Server/Admin approved USD payout balance." },
+        "taskPoints": { "type": "integer", "description": "Non-ad verified task, quiz, check-in, and game JoyPoints earned." },
         "activityXp": { "type": "integer", "description": "Non-cash engagement/game/learning XP (0 USD value)." },
         "streakDays": { "type": "integer", "description": "Daily activity streak counter." },
         "todayPoints": { "type": "integer", "description": "Verified eligible points earned today." },
@@ -64,7 +65,8 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128 },
-        "authorName": { "type": "string", "maxLength": 120 },
+        "creatorName": { "type": "string", "maxLength": 120 },
+        "creatorPhotoURL": { "type": "string", "maxLength": 500 },
         "title": { "type": "string", "minLength": 1, "maxLength": 120 },
         "description": { "type": "string", "maxLength": 400 },
         "videoUrl": { "type": "string", "pattern": "^https://.*" },
@@ -72,10 +74,42 @@
         "storagePath": { "type": "string", "maxLength": 300 },
         "category": { "type": "string", "enum": ["cooking", "gardening", "home and family", "health", "nature", "learning", "travel", "funny and wholesome", "other"] },
         "status": { "type": "string", "enum": ["approved", "pending", "rejected"] },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "commentPrivacy": { "type": "string", "enum": ["public", "private"] },
         "reportCount": { "type": "integer" },
-        "likeCount": { "type": "integer" }
+        "likeCount": { "type": "integer" },
+        "commentCount": { "type": "integer" }
       },
       "required": ["uid", "title", "category", "status", "reportCount"]
+    },
+    "VlogComment": {
+      "title": "VlogComment",
+      "description": "User comment on a community vlog with owner-controlled public/private comment visibility.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "vlogId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "authorPhotoURL": { "type": "string", "maxLength": 500 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "reportCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "vlogId", "uid", "authorName", "text", "createdAt"]
+    },
+    "VlogCommentReport": {
+      "title": "VlogCommentReport",
+      "description": "Safety report submitted against an inappropriate vlog comment.",
+      "type": "object",
+      "properties": {
+        "vlogId": { "type": "string", "maxLength": 128 },
+        "commentId": { "type": "string", "maxLength": 128 },
+        "reporterUid": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "enum": ["inappropriate clothing or content", "offensive language", "copyright", "spam", "other"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["vlogId", "commentId", "reporterUid", "reason", "createdAt"]
     },
     "WithdrawalRequest": {
       "title": "WithdrawalRequest",
@@ -127,6 +161,14 @@
     "/vlogs/{vlogId}": {
       "schema": { "$ref": "#/entities/CommunityVlog" },
       "description": "Public approved community vlogs uploaded by users."
+    },
+    "/vlogs/{vlogId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/VlogComment" },
+      "description": "Comments on a vlog with owner-controlled public/private comment privacy."
+    },
+    "/vlog_comment_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/VlogCommentReport" },
+      "description": "Community safety reports for vlog comments."
     },
     "/withdrawals/{withdrawalId}": {
       "schema": { "$ref": "#/entities/WithdrawalRequest" },

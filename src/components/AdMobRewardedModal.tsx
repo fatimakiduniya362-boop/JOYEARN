@@ -40,6 +40,7 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
 }) => {
   const [isLoadingAd, setIsLoadingAd] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [lastOutcomeStatus, setLastOutcomeStatus] = useState<string | null>(null);
   const [verifiedPayload, setVerifiedPayload] = useState<VerifiedRewardedAdCallbackPayload | null>(null);
   const claimedRef = useRef(false);
 
@@ -48,6 +49,7 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
       setIsLoadingAd(false);
       setVerifiedPayload(null);
       setStatusMessage(null);
+      setLastOutcomeStatus(null);
       claimedRef.current = false;
       return;
     }
@@ -58,6 +60,7 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
     soundService.playClick();
     setIsLoadingAd(true);
     setStatusMessage(null);
+    setLastOutcomeStatus(null);
 
     const adNonce = `${placement}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const outcome = await adMobManager.showNativeRewarded(placement, adNonce, {
@@ -82,7 +85,9 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
         adStatus: 'reward_earned',
       });
       setStatusMessage(outcome.message);
+      setLastOutcomeStatus('reward_earned');
     } else {
+      setLastOutcomeStatus(outcome.status);
       setStatusMessage(outcome.message);
     }
   };
@@ -131,10 +136,20 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
 
             <div className="space-y-1">
               <h3 className="font-black text-base text-white">
-                {seniorMode ? 'مکمل اشتہار دیکھیں (+1 اہل پوائنٹ)' : 'Watch Full Ad for +1 Eligible Point'}
+                {format === 'rewarded_interstitial'
+                  ? seniorMode
+                    ? 'اختیاری ریوارڈڈ انٹرسٹیشل (+1 اہل پوائنٹ)'
+                    : 'Optional Rewarded Interstitial (+1 Eligible Point)'
+                  : seniorMode
+                  ? 'مکمل اشتہار دیکھیں (+1 اہل پوائنٹ)'
+                  : 'Watch Full Ad for +1 Eligible Point'}
               </h3>
               <p className="text-xs text-slate-300 leading-relaxed px-2">
-                {seniorMode
+                {format === 'rewarded_interstitial'
+                  ? seniorMode
+                    ? 'آپ اختیاری ریوارڈڈ انٹرسٹیشل اشتہار دیکھ کر +1 اہل پوائنٹ اور +1 اسٹڈی ہنٹ حاصل کر سکتے ہیں، یا بغیر اشتہار جاری رکھیں۔'
+                    : 'Introductory Reward Disclosure: Accept to view a short Rewarded Interstitial ad for +1 Eligible Point (10,000 pts = $1.00 USD) and +1 study hint, or decline to return without an ad.'
+                  : seniorMode
                   ? 'مکمل گوگل ایڈموب ویڈیو دیکھنے پر +1 پوائنٹ ملتا ہے (10,000 پوائنٹس = $1.00 USD)۔'
                   : 'Complete a verified Google AdMob rewarded ad to earn +1 Eligible Point (10,000 pts = $1.00 USD) and unlock +1 study hint.'}
               </p>
@@ -147,36 +162,61 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
               </div>
             )}
 
-              <div className="p-2.5 bg-slate-800/80 border border-slate-700 rounded-xl text-[11px] text-slate-200 flex items-center justify-between">
-                <span className="font-bold">Reward Preview:</span>
-                <span className="font-black text-emerald-400">+1 Eligible Point (10,000 pts = $1)</span>
-              </div>
+            <div className="p-2.5 bg-slate-800/80 border border-slate-700 rounded-xl text-[11px] text-slate-200 flex items-center justify-between">
+              <span className="font-bold">Reward Preview:</span>
+              <span className="font-black text-emerald-400">+1 Eligible Point (10,000 pts = $1)</span>
+            </div>
 
+            <button
+              type="button"
+              onClick={handleStartWatching}
+              disabled={isLoadingAd}
+              className={`w-full py-3 rounded-xl font-black text-xs shadow-lg tap-bounce flex items-center justify-center gap-2 ${
+                isLoadingAd
+                  ? 'bg-slate-800 text-slate-300 cursor-wait'
+                  : 'bg-gradient-to-r from-rose-500 to-pink-500 hover:brightness-110 text-white'
+              }`}
+            >
+              {isLoadingAd ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Play className="w-4 h-4 fill-current" />
+              )}
+              <span>
+                {isLoadingAd
+                  ? seniorMode
+                    ? 'اشتہار لوڈ ہو رہا ہے...'
+                    : 'Loading Google Ad...'
+                  : lastOutcomeStatus === 'unavailable' || lastOutcomeStatus === 'dismissed_no_reward'
+                  ? seniorMode
+                    ? 'دوبارہ کوشش کریں (+1 Pt)'
+                    : 'Retry Ad (+1 Pt)'
+                  : format === 'rewarded_interstitial'
+                  ? seniorMode
+                    ? 'قبول کریں اور اشتہار دیکھیں (+1 Pt)'
+                    : 'Accept & Watch Ad (+1 Pt)'
+                  : seniorMode
+                  ? 'مکمل اشتہار دیکھیں'
+                  : 'Watch Verified Ad (+1 Pt)'}
+              </span>
+            </button>
+
+            {(format === 'rewarded_interstitial' || lastOutcomeStatus === 'unavailable' || lastOutcomeStatus === 'dismissed_no_reward') && (
               <button
                 type="button"
-                onClick={handleStartWatching}
+                onClick={onClose}
                 disabled={isLoadingAd}
-                className={`w-full py-3 rounded-xl font-black text-xs shadow-lg tap-bounce flex items-center justify-center gap-2 ${
-                  isLoadingAd
-                    ? 'bg-slate-800 text-slate-300 cursor-wait'
-                    : 'bg-gradient-to-r from-rose-500 to-pink-500 hover:brightness-110 text-white'
-                }`}
+                className="w-full py-2.5 rounded-xl font-bold text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 tap-bounce disabled:opacity-50"
               >
-                {isLoadingAd ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Play className="w-4 h-4 fill-current" />
-                )}
-                <span>
-                  {isLoadingAd
-                    ? seniorMode
-                      ? 'اشتہار لوڈ ہو رہا ہے...'
-                      : 'Loading Google Ad...'
-                    : seniorMode
-                    ? 'مکمل اشتہار دیکھیں'
-                    : 'Watch Verified Ad (+1 Pt)'}
-                </span>
+                {lastOutcomeStatus
+                  ? seniorMode
+                    ? 'بغیر اشتہار جاری رکھیں'
+                    : 'Continue Without Ad'
+                  : seniorMode
+                  ? 'نہیں، واپس جائیں (Decline)'
+                  : 'Decline / No Thanks'}
               </button>
+            )}
           </div>
         ) : (
           <div className="space-y-4 py-2">

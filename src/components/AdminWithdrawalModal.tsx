@@ -33,7 +33,8 @@ import {
   Target,
   Sliders,
   ShieldAlert,
-  Ban
+  Ban,
+  Users
 } from 'lucide-react';
 import {
   VlogItem,
@@ -53,7 +54,9 @@ import { WithdrawalRequest, SponsorAd, SponsorEnquiry } from '../types';
 import {
   loadAllWithdrawalsForAdmin,
   loadPaginatedWithdrawalsForAdmin,
-  updateWithdrawalStatus
+  updateWithdrawalStatus,
+  loadAdminUserLiabilitySummary,
+  AdminUserLiabilitySummary,
 } from '../services/firestoreService';
 import {
   loadAllSponsorAdsForAdmin,
@@ -161,11 +164,21 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
   const [confirmDeleteVlogId, setConfirmDeleteVlogId] = useState<string | null>(null);
   const [confirmBlockCreatorUid, setConfirmBlockCreatorUid] = useState<string | null>(null);
 
-  // Revenue Target State
+  // Revenue Target & Real Business P&L State
   const [dailyRevTarget, setDailyRevTarget] = useState<number>(100);
   const [estimatedEcpm, setEstimatedEcpm] = useState<number>(2.00);
   const [adsPerUser, setAdsPerUser] = useState<number>(8);
-  const [realDau, setRealDau] = useState<number>(250);
+  const [realDau, setRealDau] = useState<number>(0);
+  const [userSummary, setUserSummary] = useState<AdminUserLiabilitySummary | null>(null);
+  const [loadingUserSummary, setLoadingUserSummary] = useState<boolean>(false);
+  const [monthlyOperatingCostUsd, setMonthlyOperatingCostUsd] = useState<number>(() => {
+    try {
+      const saved = parseFloat(localStorage.getItem('joyearn_admin_operating_costs_usd') || '0');
+      return Number.isFinite(saved) && saved >= 0 ? saved : 0;
+    } catch {
+      return 0;
+    }
+  });
   const [todayImpressions, setTodayImpressions] = useState<TodayAdImpressions>(() => adMobManager.getTodayImpressions());
   const [dynamicConfig, setDynamicConfig] = useState<DynamicAdsConfig>(() => adMobManager.getConfig());
   const [savingDynamicConfig, setSavingDynamicConfig] = useState(false);
@@ -522,6 +535,19 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
     };
   };
 
+  const fetchUserSummary = async () => {
+    setLoadingUserSummary(true);
+    try {
+      const summary = await loadAdminUserLiabilitySummary();
+      setUserSummary(summary);
+      if (summary.source === 'firestore') {
+        setRealDau(summary.activeTodayUsers);
+      }
+    } finally {
+      setLoadingUserSummary(false);
+    }
+  };
+
   useEffect(() => {
     if (isOpen) {
       fetchWithdrawals();
@@ -531,6 +557,7 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
       fetchLaunchDate();
       fetchAdminVideos();
       fetchAdminVlogs();
+      fetchUserSummary();
     }
   }, [isOpen]);
 
@@ -803,6 +830,65 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
     if (adminVideoFilter === 'All') return adminVideos;
     return adminVideos.filter((v) => v.category === adminVideoFilter);
   }, [adminVideos, adminVideoFilter]);
+
+  const financialOverview = useMemo(() => {
+    const manualLoggedRevenueUsd = Object.values(allRevenues).reduce(
+      (sum, val) => sum + (typeof val === 'number' && Number.isFinite(val) ? Math.max(0, val) : 0),
+      0
+    );
+    const totalTodayImps =
+      (todayImpressions.banner || 0) +
+      (todayImpressions.native || 0) +
+      (todayImpressions.interstitial || 0) +
+      (todayImpressions.rewarded || 0) +
+      (todayImpressions.rewarded_interstitial || 0) +
+      (todayImpressions.app_open || 0);
+    const estimatedTodayAdUsd = Number(((totalTodayImps * estimatedEcpm) / 1000).toFixed(4));
+
+    const pendingStatuses = new Set(['Pending', 'Submitted', 'Under review', 'Verified']);
+    let pendingWithdrawalsUsd = 0;
+    let paidWithdrawalsUsd = 0;
+    for (const req of requests) {
+      const amt = typeof req.cashAmount === 'number' && Number.isFinite(req.cashAmount) ? Math.max(0, req.cashAmount) : 0;
+      if (req.status === 'Paid') {
+        paidWithdrawalsUsd += amt;
+      } else if (pendingStatuses.has(req.status)) {
+        pendingWithdrawalsUsd += amt;
+      }
+    }
+
+    const unconvertedEligibleUsd = Number(
+      (((userSummary?.totalEligiblePoints || 0) / (POINTS_PER_DOLLAR || 10000))).toFixed(2)
+    );
+    const convertedUsersUsd = Number(
+      Math.max(userSummary?.totalConvertedUsd || 0, userSummary?.totalApprovedUsd || 0).toFixed(2)
+    );
+    const totalOutstandingLiabilityUsd = Number(
+      (unconvertedEligibleUsd + convertedUsersUsd + pendingWithdrawalsUsd).toFixed(2)
+    );
+    const netBusinessPositionUsd = Number(
+      (
+        manualLoggedRevenueUsd -
+        paidWithdrawalsUsd -
+        pendingWithdrawalsUsd -
+        convertedUsersUsd -
+        monthlyOperatingCostUsd
+      ).toFixed(2)
+    );
+
+    return {
+      admobConfirmedPayoutUsd: 0,
+      manualLoggedRevenueUsd: Number(manualLoggedRevenueUsd.toFixed(2)),
+      estimatedTodayAdUsd,
+      totalTodayImps,
+      unconvertedEligibleUsd,
+      convertedUsersUsd,
+      pendingWithdrawalsUsd: Number(pendingWithdrawalsUsd.toFixed(2)),
+      paidWithdrawalsUsd: Number(paidWithdrawalsUsd.toFixed(2)),
+      totalOutstandingLiabilityUsd,
+      netBusinessPositionUsd,
+    };
+  }, [allRevenues, todayImpressions, estimatedEcpm, requests, userSummary, monthlyOperatingCostUsd]);
 
   if (!isOpen || !isAdmin) return null;
 
@@ -2972,6 +3058,172 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
         {/* REVENUE TARGET TAB */}
         {activeAdminTab === 'revenue_target' && (
           <div className="flex-1 overflow-y-auto p-4 space-y-4">
+            {/* Real Business Revenue, User Liabilities & Net P&L Ledger */}
+            <div className="bg-slate-800/95 border border-emerald-500/40 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
+                    <Users className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="font-black text-sm text-white">Real Business Revenue, User Liabilities &amp; Net P&amp;L</h4>
+                    <p className="text-[11px] text-slate-400">
+                      Live Firestore user balances &amp; withdrawals vs logged revenue ({userSummary?.source === 'firestore' ? 'Firestore Live' : 'Offline / Cached'}).
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void fetchUserSummary()}
+                  disabled={loadingUserSummary}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-bold text-slate-300 hover:text-white flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingUserSummary ? 'animate-spin' : ''}`} />
+                  <span>Sync</span>
+                </button>
+              </div>
+
+              {/* Real User Counts */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="p-3 bg-slate-900 rounded-xl border border-slate-800">
+                  <span className="text-[10px] uppercase font-bold text-slate-400 block">Total Registered Users</span>
+                  <div className="text-lg font-black text-white font-mono mt-0.5">
+                    {(userSummary?.totalUsers ?? 0).toLocaleString()}
+                  </div>
+                  <span className="text-[10px] text-slate-500">Firestore users (up to 500)</span>
+                </div>
+                <div className="p-3 bg-slate-900 rounded-xl border border-slate-800">
+                  <span className="text-[10px] uppercase font-bold text-indigo-400 block">Real Active Today (DAU)</span>
+                  <div className="text-lg font-black text-indigo-300 font-mono mt-0.5">
+                    {(userSummary?.activeTodayUsers ?? 0).toLocaleString()}
+                  </div>
+                  <span className="text-[10px] text-slate-500">Active on local/UTC today</span>
+                </div>
+                <div className="p-3 bg-slate-900 rounded-xl border border-slate-800">
+                  <span className="text-[10px] uppercase font-bold text-emerald-400 block">New Today</span>
+                  <div className="text-lg font-black text-emerald-300 font-mono mt-0.5">
+                    {(userSummary?.newTodayUsers ?? 0).toLocaleString()}
+                  </div>
+                  <span className="text-[10px] text-slate-500">Created &amp; active today</span>
+                </div>
+                <div className="p-3 bg-slate-900 rounded-xl border border-slate-800">
+                  <span className="text-[10px] uppercase font-bold text-sky-400 block">Returning Today</span>
+                  <div className="text-lg font-black text-sky-300 font-mono mt-0.5">
+                    {(userSummary?.returningTodayUsers ?? 0).toLocaleString()}
+                  </div>
+                  <span className="text-[10px] text-slate-500">Prior accounts active today</span>
+                </div>
+              </div>
+
+              {/* Revenue vs Liabilities & Net Position */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                <div className="p-3 bg-slate-900 rounded-xl border border-slate-800">
+                  <span className="text-[10px] uppercase font-bold text-slate-400 block">
+                    AdMob Reporting Confirmed
+                  </span>
+                  <div className="text-base font-black text-slate-200 font-mono mt-0.5">
+                    ${financialOverview.admobConfirmedPayoutUsd.toFixed(2)}
+                  </div>
+                  <span className="text-[10px] text-amber-400">API not linked (check AdMob Console)</span>
+                </div>
+
+                <div className="p-3 bg-slate-900 rounded-xl border border-emerald-500/30">
+                  <span className="text-[10px] uppercase font-bold text-emerald-400 block">
+                    Logged Monthly Net Rev
+                  </span>
+                  <div className="text-base font-black text-emerald-300 font-mono mt-0.5">
+                    ${financialOverview.manualLoggedRevenueUsd.toFixed(2)}
+                  </div>
+                  <span className="text-[10px] text-slate-500">Admin-entered pool revenues</span>
+                </div>
+
+                <div className="p-3 bg-slate-900 rounded-xl border border-amber-500/30">
+                  <span className="text-[10px] uppercase font-bold text-amber-400 block">
+                    Est. Device Ad Value Today
+                  </span>
+                  <div className="text-base font-black text-amber-300 font-mono mt-0.5">
+                    ${financialOverview.estimatedTodayAdUsd.toFixed(4)}
+                  </div>
+                  <span className="text-[10px] text-slate-500">
+                    ESTIMATE ONLY ({financialOverview.totalTodayImps} imps @ ${estimatedEcpm.toFixed(2)})
+                  </span>
+                </div>
+
+                <div className="p-3 bg-slate-900 rounded-xl border border-rose-500/30">
+                  <span className="text-[10px] uppercase font-bold text-rose-400 block">
+                    Unconverted Eligible Liability
+                  </span>
+                  <div className="text-base font-black text-rose-300 font-mono mt-0.5">
+                    ${financialOverview.unconvertedEligibleUsd.toFixed(2)}
+                  </div>
+                  <span className="text-[10px] text-slate-500">
+                    {(userSummary?.totalEligiblePoints ?? 0).toLocaleString()} pts @ 10k = $1
+                  </span>
+                </div>
+
+                <div className="p-3 bg-slate-900 rounded-xl border border-rose-500/30">
+                  <span className="text-[10px] uppercase font-bold text-rose-400 block">
+                    User USD Balances + Pending
+                  </span>
+                  <div className="text-base font-black text-rose-300 font-mono mt-0.5">
+                    ${(financialOverview.convertedUsersUsd + financialOverview.pendingWithdrawalsUsd).toFixed(2)}
+                  </div>
+                  <span className="text-[10px] text-slate-500">
+                    Bal ${financialOverview.convertedUsersUsd.toFixed(2)} + Pend ${financialOverview.pendingWithdrawalsUsd.toFixed(2)}
+                  </span>
+                </div>
+
+                <div className="p-3 bg-slate-900 rounded-xl border border-slate-700">
+                  <span className="text-[10px] uppercase font-bold text-slate-400 block">
+                    Paid Withdrawals / JoyPts
+                  </span>
+                  <div className="text-base font-black text-white font-mono mt-0.5">
+                    ${financialOverview.paidWithdrawalsUsd.toFixed(2)}
+                  </div>
+                  <span className="text-[10px] text-slate-500">
+                    {(userSummary?.totalUserPoints ?? 0).toLocaleString()} total JoyPts
+                  </span>
+                </div>
+              </div>
+
+              {/* Operating Cost Input + Net Business Position */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div className="p-3 bg-slate-900 rounded-xl border border-slate-800 space-y-1">
+                  <label className="text-[11px] font-bold text-slate-400 uppercase block">
+                    Monthly Operating / Hosting Costs ($ USD)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={monthlyOperatingCostUsd}
+                    onChange={(e) => {
+                      const val = Math.max(0, parseFloat(e.target.value) || 0);
+                      setMonthlyOperatingCostUsd(val);
+                      try {
+                        localStorage.setItem('joyearn_admin_operating_costs_usd', String(val));
+                      } catch {}
+                    }}
+                    className="w-full px-3 py-1.5 bg-slate-800 border border-slate-700 rounded-xl text-white font-mono text-xs focus:outline-hidden focus:border-emerald-500"
+                  />
+                  <span className="text-[10px] text-slate-500">Firebase / domain / payout fees (stored locally)</span>
+                </div>
+
+                <div className={`p-3 rounded-xl border ${financialOverview.netBusinessPositionUsd >= 0 ? 'bg-emerald-950/50 border-emerald-500/40' : 'bg-rose-950/50 border-rose-500/40'}`}>
+                  <span className="text-[11px] font-bold uppercase text-slate-300 block">
+                    Net Available Business Position
+                  </span>
+                  <div className={`text-xl font-black font-mono mt-0.5 ${financialOverview.netBusinessPositionUsd >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                    {financialOverview.netBusinessPositionUsd >= 0 ? '' : '-'}$
+                    {Math.abs(financialOverview.netBusinessPositionUsd).toFixed(2)} USD
+                  </div>
+                  <span className="text-[10px] text-slate-400">
+                    Logged Rev − Paid − Pending − User USD Bal − Costs (excludes unconverted pts ${financialOverview.unconvertedEligibleUsd.toFixed(2)})
+                  </span>
+                </div>
+              </div>
+            </div>
+
             {/* Private Real AdMob Revenue & Delivery Analytics */}
             <AdminAdMobAnalyticsPanel />
 
@@ -3226,39 +3478,39 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
                   </label>
                   <input
                     type="number"
-                    min="30"
+                    min="15"
                     max="600"
                     value={dynamicConfig.interstitialCooldownSeconds}
                     onChange={(e) =>
                       setDynamicConfig((prev) => ({
                         ...prev,
-                        interstitialCooldownSeconds: Math.max(30, parseInt(e.target.value, 10) || 30),
+                        interstitialCooldownSeconds: Math.max(15, parseInt(e.target.value, 10) || 45),
                       }))
                     }
                     className="w-full px-3 py-1.5 bg-slate-800 border border-slate-700 rounded-xl text-white font-mono text-xs focus:outline-hidden focus:border-amber-500"
                   />
-                  <span className="text-[10px] text-slate-400">Default: 90 seconds</span>
+                  <span className="text-[10px] text-slate-400">Default: 45 seconds</span>
                 </div>
 
                 {/* Max Daily Fullscreen */}
                 <div className="p-3 bg-slate-900 rounded-xl border border-slate-800 space-y-1">
                   <label className="text-xs font-black text-white block">
-                    Max Fullscreen Ads Per Day
+                    Max Interstitial Ads Per Day
                   </label>
                   <input
                     type="number"
                     min="1"
-                    max="50"
+                    max="100"
                     value={dynamicConfig.maxFullscreenAdsPerDay}
                     onChange={(e) =>
                       setDynamicConfig((prev) => ({
                         ...prev,
-                        maxFullscreenAdsPerDay: Math.max(1, parseInt(e.target.value, 10) || 1),
+                        maxFullscreenAdsPerDay: Math.max(1, parseInt(e.target.value, 10) || 30),
                       }))
                     }
                     className="w-full px-3 py-1.5 bg-slate-800 border border-slate-700 rounded-xl text-white font-mono text-xs focus:outline-hidden focus:border-amber-500"
                   />
-                  <span className="text-[10px] text-slate-400">Default: 12 ads/day</span>
+                  <span className="text-[10px] text-slate-400">Default: 30 ads/day</span>
                 </div>
 
                 {/* Native Ad Spacing */}

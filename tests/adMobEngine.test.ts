@@ -349,6 +349,9 @@ async function runTests() {
 
   // 16. Workflow Busy Suppression (camera, upload, wallet, checkout block App Open & Interstitial)
   adMobManager.clearAllWorkflowBusy();
+  (adMobManager as any).lastFullscreenTimestamp = 0;
+  (adMobManager as any).lastAppOpenTimestamp = 0;
+  (adMobManager as any).lastInterstitialTimestamp = 0;
   saveDynamicAdsConfig({ adsEnabled: true, adAfterFeature: true, interstitialCooldownSeconds: 0, maxFullscreenAdsPerDay: 20 });
   for (const reason of ['camera', 'upload', 'wallet', 'checkout'] as const) {
     adMobManager.setWorkflowBusy(reason, true);
@@ -508,9 +511,213 @@ async function runTests() {
   assert.ok(bridgeSrc.includes('settled'), 'AndroidAdMobBridge must settle rewarded callbacks after full-screen close');
   assert.ok(mainActivitySrc.includes('onPause()') && mainActivitySrc.includes('pauseBanners()'), 'MainActivity must pause banners onPause');
 
+  // 20. Per-Format Cap Isolation (35 Rewarded Ads NEVER block Interstitial or App Open)
+  memoryStorage.clear();
   adMobManager.resetAllBackoffs();
-  saveDynamicAdsConfig({ interstitialCooldownSeconds: 90 });
+  adMobManager.clearAllWorkflowBusy();
+  saveDynamicAdsConfig({
+    adsEnabled: true,
+    adAfterFeature: true,
+    interstitialCooldownSeconds: 45,
+    maxFullscreenAdsPerDay: 30,
+    maxRewardedAdsPerDay: 50,
+    appOpenCooldownSeconds: 300,
+  });
+  (adMobManager as any).lastInterstitialTimestamp = 0;
+  (adMobManager as any).lastAppOpenTimestamp = 0;
+  (adMobManager as any).lastFullscreenTimestamp = 0;
+  for (let i = 0; i < 35; i++) {
+    adMobManager.recordRewardedShown();
+  }
+  assert.equal(adMobManager.getTodayRewardedCount(), 35);
+  assert.equal(adMobManager.getTodayInterstitialCount(), 0, 'Rewarded Ads must NOT consume Interstitial daily count');
+  assert.equal(adMobManager.canShowRewardedAd(), true, 'Rewarded daily cap of 50 must still allow ads at 35');
+  // Simulate 11s elapsed beyond ANTI_STACK_GAP_MS
+  (adMobManager as any).lastFullscreenTimestamp = Date.now() - 11_000;
+  assert.equal(
+    adMobManager.canShowInterstitial('learner@example.com'),
+    true,
+    '35 Rewarded Ads must NOT block eligible Interstitial once 10s anti-stack gap clears'
+  );
+  assert.equal(
+    adMobManager.canShowAppOpenAd('learner@example.com'),
+    true,
+    '35 Rewarded Ads must NOT block App Open Ad once 10s anti-stack gap clears'
+  );
+
+  // 21. Bridge Coverage for App Open, Banner Sync, and Native Ad Assets + UI Placements
+  let appOpenCalls = 0;
+  let bannerShowCalls = 0;
+  let bannerHideCalls = 0;
+  let nativeAssetCalls = 0;
+  w.AndroidAdMob = {
+    showAppOpenAd: (cbName: string) => {
+      appOpenCalls++;
+      w[cbName]({ shown: true });
+      return true;
+    },
+    showBanner: (_placement: string) => {
+      bannerShowCalls++;
+    },
+    hideBanner: () => {
+      bannerHideCalls++;
+    },
+    requestNativeAd: (cbName: string) => {
+      nativeAssetCalls++;
+      w[cbName]({
+        loaded: true,
+        headline: 'Verified Study Partner',
+        body: 'Free family learning resources.',
+        advertiser: 'JoyEarn Partner',
+        callToAction: 'Learn More',
+      });
+    },
+  };
+
+  const aoOutcome = await adMobManager.showNativeAppOpen('learner@example.com');
+  assert.equal(aoOutcome.shown, true, 'App Open bridge helper must deliver and settle cleanly');
+  assert.equal(appOpenCalls, 1);
+  assert.equal(adMobManager.syncNativeBannerSlot(true, 'wallet'), true);
+  assert.equal(adMobManager.syncNativeBannerSlot(false, 'wallet'), true);
+  assert.equal(bannerShowCalls, 1);
+  assert.equal(bannerHideCalls, 1);
+  const nativeRes = await adMobManager.requestNativeAdAsset();
+  assert.equal(nativeRes.loaded, true);
+  assert.equal(nativeRes.headline, 'Verified Study Partner');
+  assert.equal(nativeAssetCalls, 1);
+  delete w.AndroidAdMob;
+
+  // Verify UI component ad placements & Rewarded Interstitial disclosure & 5s Wallet debounce
+  const adBannerSrc = fs.readFileSync(path.join(root, 'src/components/AdBannerSlot.tsx'), 'utf8');
+  const rewModalSrc = fs.readFileSync(path.join(root, 'src/components/AdMobRewardedModal.tsx'), 'utf8');
+  const walletPageSrc = fs.readFileSync(path.join(root, 'src/components/WalletPage.tsx'), 'utf8');
+  const walletModalSrc = fs.readFileSync(path.join(root, 'src/components/WalletModal.tsx'), 'utf8');
+  const watchPageSrc = fs.readFileSync(path.join(root, 'src/components/WatchPage.tsx'), 'utf8');
+  const tasksPageSrc = fs.readFileSync(path.join(root, 'src/components/TasksPage.tsx'), 'utf8');
+  const appTsxSrc = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+
+  assert.ok(adBannerSrc.includes('registerBannerMount') && adBannerSrc.includes('requestNativeAdAsset'));
+  assert.ok(rewModalSrc.includes('Accept & Watch Ad') && rewModalSrc.includes('Decline'));
+  assert.ok(walletPageSrc.includes('REWARDED_VIDEO_COOLDOWN_SECONDS = 5') && walletPageSrc.includes('placement="wallet"'));
+  assert.ok(walletModalSrc.includes('REWARDED_VIDEO_COOLDOWN_SECONDS = 5'));
+  assert.ok(watchPageSrc.includes('placement="vlogs"') && watchPageSrc.includes('native_card'));
+  assert.ok(learnPageSrc.includes('placement="learn"') && learnPageSrc.includes('native_card'));
+  assert.ok(tasksPageSrc.includes('placement="tasks"') && tasksPageSrc.includes('onOpenRewardedAd'));
+  assert.ok(appTsxSrc.includes('placement="home"') && appTsxSrc.includes('showTasksRewardedModal'));
+
+  // 22. Android Native Pending-Show Wait Queues, Cold-Start App Open, Banner/Native Recovery & Embedded WebView Host
+  assert.ok(controllerSrc.includes('PendingInterstitialRequest') && controllerSrc.includes('PendingPerkRequest'));
+  assert.ok(controllerSrc.includes('INITIAL_APP_OPEN_WINDOW_MS') && controllerSrc.includes('onLaunchActivityCreated'));
+  assert.ok(controllerSrc.includes('reloadActiveBannerIfNeeded') && controllerSrc.includes('reloadActiveNativeIfNeeded'));
+  const appJavaSrc = fs.readFileSync(
+    path.join(root, 'android-studio-project/app/src/main/java/com/joyearn/rewards/learning/JoyEarnApplication.java'),
+    'utf8'
+  );
+  assert.ok(!appJavaSrc.includes('hasCompletedInitialLaunch'), 'JoyEarnApplication must not double-skip initial App Open');
+  assert.ok(bridgeSrc.includes('showAppOpenAd') && bridgeSrc.includes('showBanner') && bridgeSrc.includes('requestNativeAd'));
+  assert.ok(
+    fs.existsSync(
+      path.join(root, 'android-studio-project/app/src/main/java/com/joyearn/rewards/learning/JoyEarnWebViewActivity.java')
+    ),
+    'JoyEarnWebViewActivity must exist'
+  );
+  assert.ok(
+    fs.existsSync(
+      path.join(root, 'android-studio-project/app/src/main/res/layout/activity_joyearn_webview.xml')
+    ),
+    'activity_joyearn_webview.xml layout must exist'
+  );
+  assert.ok(manifestSrc.includes('.JoyEarnWebViewActivity'), 'AndroidManifest must register JoyEarnWebViewActivity');
+
+  // 23. Zero-Ads / Low-Ads Root-Cause Repairs Verification
+  assert.ok(
+    mainActivitySrc.includes('extends JoyEarnWebViewActivity') && !mainActivitySrc.includes('LauncherActivity'),
+    'MainActivity must extend JoyEarnWebViewActivity instead of Chrome TWA LauncherActivity'
+  );
+  assert.ok(
+    controllerSrc.includes('retryConsentIfNeeded') &&
+      controllerSrc.includes('openAdInspector') &&
+      controllerSrc.includes('recordResponseInfo') &&
+      controllerSrc.includes('nativeLoadedAtMs') &&
+      controllerSrc.includes('settlePendingNativeCallbacks'),
+    'JoyEarnAdsController must include UMP retry recovery, Ad Inspector, Mediation ResponseInfo telemetry, and Native TTL/callback settling'
+  );
+  assert.ok(
+    bridgeSrc.includes('openAdInspector') && bridgeSrc.includes('retryConsentAndPreload'),
+    'AndroidAdMobBridge must expose openAdInspector and retryConsentAndPreload'
+  );
+  const webViewActivitySrc = fs.readFileSync(
+    path.join(root, 'android-studio-project/app/src/main/java/com/joyearn/rewards/learning/JoyEarnWebViewActivity.java'),
+    'utf8'
+  );
+  assert.ok(
+    webViewActivitySrc.includes('CookieManager') &&
+      webViewActivitySrc.includes('file:///android_asset/www/index.html') &&
+      webViewActivitySrc.includes('attachBannerWhenContainerReady'),
+    'JoyEarnWebViewActivity must configure CookieManager, offline asset fallback, and post-layout banner sizing'
+  );
+
+  // Reference-counted banner mount lifecycle
+  let refShowCount = 0;
+  let refHideCount = 0;
+  let inspectorOpened = false;
+  let consentRetryCalled = false;
+  w.AndroidAdMob = {
+    showBanner: () => {
+      refShowCount++;
+    },
+    hideBanner: () => {
+      refHideCount++;
+    },
+    retryConsentAndPreload: () => {
+      consentRetryCalled = true;
+    },
+    openAdInspector: (cbName: string) => {
+      inspectorOpened = true;
+      w[cbName]({ opened: true });
+    },
+  };
+  adMobManager.registerBannerMount('home_slot', 'home');
+  adMobManager.registerBannerMount('ludo_slot', 'games');
+  assert.equal(adMobManager.getActiveBannerMountCount(), 2);
+  adMobManager.unregisterBannerMount('ludo_slot', 'games');
+  assert.equal(adMobManager.getActiveBannerMountCount(), 1);
+  assert.equal(refHideCount, 0, 'Unmounting child modal banner must NOT hide active home banner');
+  adMobManager.unregisterBannerMount('home_slot', 'home');
+  assert.equal(adMobManager.getActiveBannerMountCount(), 0);
+  assert.equal(refHideCount, 1, 'Unmounting last banner slot must hide native banner');
+  assert.ok(refShowCount >= 2);
+  assert.equal(adMobManager.retryNativeConsentAndPreload(), true);
+  assert.equal(consentRetryCalled, true);
+  const inspectorRes = await adMobManager.openNativeAdInspector();
+  assert.equal(inspectorRes.opened, true);
+  assert.equal(inspectorOpened, true);
+  delete w.AndroidAdMob;
+
+  // Component placements & error/auth fixes
+  const interModalSrc = fs.readFileSync(path.join(root, 'src/components/AdMobInterstitialModal.tsx'), 'utf8');
+  const miniGamesSrc = fs.readFileSync(path.join(root, 'src/components/MiniGames.tsx'), 'utf8');
+  const ludoSrc = fs.readFileSync(path.join(root, 'src/components/LudoGame.tsx'), 'utf8');
+  const missionsSrc = fs.readFileSync(path.join(root, 'src/components/DailyMissionsModal.tsx'), 'utf8');
+  const googleAuthSrc = fs.readFileSync(path.join(root, 'src/services/googleAuth.ts'), 'utf8');
+
+  assert.ok(interModalSrc.includes('nativeHandled'), 'AdMobInterstitialModal must respect nativeHandled without double-logging fake preview error');
+  assert.ok(miniGamesSrc.includes('placement="games"') && miniGamesSrc.includes('showNativeInterstitial'));
+  assert.ok(ludoSrc.includes('placement="games"') && ludoSrc.includes('showNativeInterstitial'));
+  assert.ok(learnPageSrc.includes('onQuizCompleted') && learnPageSrc.includes('showNativeInterstitial'));
+  assert.ok(watchPageSrc.includes("shouldTriggerAdAfterFeature('watch'") && watchPageSrc.includes('showNativeInterstitial'));
+  assert.ok(missionsSrc.includes('onTaskCompletedMonetization') && missionsSrc.includes('placement="tasks"'));
+  assert.ok(googleAuthSrc.includes('auth/operation-not-supported-in-this-environment'));
+  assert.ok(fs.existsSync(path.join(root, 'public/app-ads.txt')), 'public/app-ads.txt template must exist');
+
+  adMobManager.resetAllBackoffs();
+  saveDynamicAdsConfig({ interstitialCooldownSeconds: 45 });
   console.log('ALL JOYEARN FINAL ADMOB AUDIT & ANDROID INTEGRITY TESTS PASSED');
 }
 
-void runTests();
+void runTests()
+  .then(() => process.exit(0))
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });

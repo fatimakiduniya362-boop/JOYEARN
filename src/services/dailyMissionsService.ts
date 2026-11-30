@@ -11,6 +11,7 @@
 
 import { recordPermanentRewardTransaction } from './firestoreService';
 import { recordWeeklyChallengeActivity } from './engagementService';
+import { getLocalDateKey } from './learningStreakService';
 
 export type DailyMissionId = 'quick_quiz' | 'picture_puzzle' | 'brain_challenge';
 export type BrainDifficulty = 'easy' | 'medium' | 'hard';
@@ -153,7 +154,7 @@ export interface AchievementBadge {
 }
 
 function getTodayStr(): string {
-  return new Date().toISOString().slice(0, 10);
+  return getLocalDateKey();
 }
 
 function getDaySeed(dateStr = getTodayStr()): number {

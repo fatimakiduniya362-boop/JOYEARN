@@ -46,8 +46,8 @@ export const AdMobInterstitialModal: React.FC<AdMobInterstitialModalProps> = ({
       const nativeRes = await adMobManager.showNativeInterstitial(userEmail);
       if (cancelled) return;
 
-      if (nativeRes.nativeHandled && nativeRes.shown) {
-        // Real Google AdMob interstitial already displayed & dismissed natively
+      if (nativeRes.nativeHandled) {
+        // Real Google AdMob interstitial already handled natively (shown or recorded real SDK error)
         setNativeActive(true);
         if (!closedRef.current) {
           closedRef.current = true;

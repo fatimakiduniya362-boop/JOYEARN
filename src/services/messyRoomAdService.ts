@@ -18,7 +18,8 @@ export type MessyRewardedPlacement =
   | 'free_hint'
   | 'extra_slot'
   | 'continue_failed_level'
-  | 'bonus_coins';
+  | 'bonus_coins'
+  | 'daily_calendar_reward';
 
 export interface MessyRewardedAdResult {
   status: 'reward_earned' | 'dismissed_no_reward' | 'unavailable' | 'duplicate_blocked';

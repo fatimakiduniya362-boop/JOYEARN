@@ -3,9 +3,15 @@ package com.joyearn.rewards.learning;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
-import com.google.androidbrowserhelper.trusted.LauncherActivity;
 
-public class MainActivity extends LauncherActivity {
+/**
+ * Primary launcher activity for JoyEarn.
+ * Extends JoyEarnWebViewActivity so the Android AdMob SDK, UMP consent, Adaptive Banner,
+ * Native Advanced, Interstitial, Rewarded, Rewarded Interstitial, and App Open ads execute
+ * natively on real user devices instead of launching an external Chrome TWA tab where AdMob
+ * bridges are unavailable.
+ */
+public class MainActivity extends JoyEarnWebViewActivity {
 
     private static final int REQUEST_NATIVE_CAMERA = 1042;
     private Uri lastCapturedMediaUri;
@@ -13,40 +19,27 @@ public class MainActivity extends LauncherActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-
-        // Request Google UMP consent and initialize Google Mobile Ads SDK safely once consent permits
-        JoyEarnAdsController.getInstance().gatherConsentAndInitialize(this, (canRequestAds, errorMessage) -> {
-            if (canRequestAds && !isFinishing() && !isDestroyed()) {
-                JoyEarnAdsController.getInstance().preloadAllFormats(getApplicationContext());
-            }
-        });
-
-        // Handle explicit native deep links cleanly (camera or UMP privacy options)
-        handleDeepLinkIntent(getIntent());
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        handleDeepLinkIntent(intent);
-    }
-
-    private void handleDeepLinkIntent(Intent intent) {
         Uri data = intent != null ? intent.getData() : null;
-        if (data != null && "camera".equalsIgnoreCase(data.getHost())) {
-            openNativeCamera();
-        } else if (data != null && "privacy-options".equalsIgnoreCase(data.getHost())) {
-            JoyEarnAdsController.getInstance().showPrivacyOptionsForm(this);
+        if (data != null && "joyearn".equalsIgnoreCase(data.getScheme())) {
+            handleDeepLinkUri(data);
+        } else if (data != null && webView != null) {
+            webView.loadUrl(data.toString());
         }
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        JoyEarnAdsController.getInstance().resumeBanners();
-        if (JoyEarnAdsController.getInstance().canRequestAds()) {
-            JoyEarnAdsController.getInstance().preloadAllFormats(getApplicationContext());
+    protected void handleDeepLinkUri(Uri data) {
+        if (data == null) return;
+        if ("camera".equalsIgnoreCase(data.getHost())) {
+            openNativeCamera();
+        } else {
+            super.handleDeepLinkUri(data);
         }
     }
 
@@ -83,8 +76,7 @@ public class MainActivity extends LauncherActivity {
         return lastCapturedMediaUri;
     }
 
-    @Override
     protected Uri getLaunchingUrl() {
-        return Uri.parse("https://ais-pre-yu4imjtkrbbrtd3hcg63dd-498458785197.asia-east1.run.app");
+        return Uri.parse(APP_ORIGIN);
     }
 }

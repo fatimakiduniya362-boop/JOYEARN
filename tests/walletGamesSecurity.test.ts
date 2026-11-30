@@ -238,4 +238,9 @@ async function runTests() {
   console.log('ALL JOYEARN WALLET, SECURITY & REAL GAME ENGINE TESTS PASSED');
 }
 
-void runTests();
+void runTests()
+  .then(() => process.exit(0))
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });

@@ -63,6 +63,7 @@ export const AdminAdMobAnalyticsPanel: React.FC = () => {
   );
   const [appAdsCheck, setAppAdsCheck] = useState<AppAdsTxtCheckResult | null>(null);
   const [checkingAppAds, setCheckingAppAds] = useState(false);
+  const [inspectorStatus, setInspectorStatus] = useState<string | null>(null);
 
   const handleRefresh = () => {
     adMobManager.initializeAdMob();
@@ -71,9 +72,16 @@ export const AdminAdMobAnalyticsPanel: React.FC = () => {
   };
 
   const handlePreloadSlots = () => {
-    adMobManager.resetAllBackoffs();
-    adMobManager.preloadAllFormats();
+    adMobManager.retryNativeConsentAndPreload();
+    adMobManager.syncNativeDiagnostics();
     setReport(adMobManager.getAnalyticsReport());
+  };
+
+  const handleOpenAdInspector = async () => {
+    setInspectorStatus('Opening Ad Inspector...');
+    const res = await adMobManager.openNativeAdInspector();
+    setInspectorStatus(res.opened ? 'Ad Inspector closed.' : res.error || 'Unavailable in browser preview.');
+    handleRefresh();
   };
 
   const handleCheckAppAds = async () => {
@@ -127,14 +135,22 @@ export const AdminAdMobAnalyticsPanel: React.FC = () => {
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleOpenAdInspector()}
+            className="px-2.5 py-1.5 rounded-xl bg-amber-600/90 hover:bg-amber-500 border border-amber-400/50 text-xs font-bold flex items-center gap-1.5"
+          >
+            <Activity className="w-3.5 h-3.5" />
+            <span>Ad Inspector</span>
+          </button>
           <button
             type="button"
             onClick={handlePreloadSlots}
             className="px-2.5 py-1.5 rounded-xl bg-indigo-600/90 hover:bg-indigo-500 border border-indigo-400/50 text-xs font-bold flex items-center gap-1.5"
           >
             <Zap className="w-3.5 h-3.5" />
-            <span>Preload Slots</span>
+            <span>Retry UMP &amp; Preload</span>
           </button>
           <button
             type="button"
@@ -147,8 +163,14 @@ export const AdminAdMobAnalyticsPanel: React.FC = () => {
         </div>
       </div>
 
+      {inspectorStatus && (
+        <div className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-amber-200">
+          {inspectorStatus}
+        </div>
+      )}
+
       {/* Environment & Compatibility Diagnostics */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+      <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-[11px]">
         <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5">
           <p className="text-slate-400 font-semibold">SDK Status</p>
           <p className="font-black text-amber-300 mt-0.5 truncate">{report.sdkStatus}</p>
@@ -180,7 +202,13 @@ export const AdminAdMobAnalyticsPanel: React.FC = () => {
             <Globe className="w-3 h-3" /> UMP / Region
           </p>
           <p className="font-black text-slate-200 mt-0.5 truncate">
-            {report.consentStatus} • {report.regionLocale}
+            {report.umpStatus && report.umpStatus !== 'unknown' ? report.umpStatus : report.consentStatus} • {report.regionLocale}
+          </p>
+        </div>
+        <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5">
+          <p className="text-slate-400 font-semibold">Adapters Ready</p>
+          <p className="font-black text-emerald-300 mt-0.5 truncate">
+            {report.mediationAdapterCount ? `${report.mediationAdaptersReady || 0}/${report.mediationAdapterCount}` : 'SDK pending'}
           </p>
         </div>
       </div>
@@ -343,6 +371,7 @@ export const AdminAdMobAnalyticsPanel: React.FC = () => {
                 <th className="py-1 pr-2 font-bold">Format</th>
                 <th className="py-1 px-2 font-bold">Unit (Redacted)</th>
                 <th className="py-1 px-2 font-bold">Load / Show</th>
+                <th className="py-1 px-2 font-bold">Ad Source / Mediation</th>
                 <th className="py-1 px-2 font-bold">Reward / SSV</th>
                 <th className="py-1 px-2 font-bold">Retry</th>
                 <th className="py-1 pl-2 font-bold">Last Activity</th>
@@ -359,6 +388,15 @@ export const AdminAdMobAnalyticsPanel: React.FC = () => {
                       <span className="text-sky-300">{slot?.loadStatus || 'idle'}</span>
                       {' / '}
                       <span className="text-emerald-300">{slot?.showStatus || 'idle'}</span>
+                    </td>
+                    <td className="py-1 px-2 text-slate-300">
+                      <div className="truncate max-w-[180px]" title={slot?.mediationSummary || ''}>
+                        {slot?.adSourceName || 'AdMob Default'}
+                        {slot?.loadLatencyMs ? ` (${slot.loadLatencyMs}ms)` : ''}
+                      </div>
+                      {slot?.mediationSummary && (
+                        <div className="text-[9px] text-slate-500 truncate max-w-[180px]">{slot.mediationSummary}</div>
+                      )}
                     </td>
                     <td className="py-1 px-2 text-amber-200">{slot?.rewardVerificationStatus || 'n/a'}</td>
                     <td className="py-1 px-2 tabular-nums">
@@ -382,6 +420,17 @@ export const AdminAdMobAnalyticsPanel: React.FC = () => {
             </tbody>
           </table>
         </div>
+      </details>
+
+      {/* AdMob Console vs Code Boundary */}
+      <details className="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5 text-[11px]">
+        <summary className="cursor-pointer font-bold text-slate-300 select-none">
+          AdMob Console vs App Code Checks (Why Real Devices Can Still Return NO_FILL)
+        </summary>
+        <ul className="mt-2 space-y-1 text-[10.5px] text-slate-300 list-disc list-inside">
+          <li><strong>Code fixes active:</strong> Embedded Android WebView host (<code>MainActivity extends JoyEarnWebViewActivity</code>), UMP auto-retry, banner ref-counting, 6 formats, and natural-break triggers.</li>
+          <li><strong>AdMob Console / Account checks (outside code):</strong> Verify zero Policy Center ad-serving limits, complete app review + Play Store link, verify PIN/payment details, set eCPM floors to All Prices / Google-optimized, and replace placeholder Publisher ID in <code>app-ads.txt</code>.</li>
+        </ul>
       </details>
 
       {/* Active Unit IDs Audit */}

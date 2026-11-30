@@ -83,7 +83,22 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
       }
     } catch (err: any) {
       setIsLoading(false);
+      if (
+        err?.isUnsupportedWebView ||
+        err?.code === 'auth/operation-not-supported-in-this-environment' ||
+        err?.message?.includes('disallowed_useragent')
+      ) {
+        setShowSignInForm(true);
+        setErrorMessage(
+          seniorMode
+            ? 'اس ایپ ویو میں گوگل لاگ ان دستیاب نہیں۔ نیچے ای میل کے ذریعے محفوظ طریقے سے سائن ان کریں۔'
+            : 'Google Sign-In popup is restricted inside this embedded view. Enter your email below to continue with your JoyEarn account.'
+        );
+        return;
+      }
+
       if (err?.code === 'auth/popup-blocked' || err?.message?.includes('popup-blocked') || err?.isPopupBlocked) {
+        setShowSignInForm(true);
         setErrorMessage(
           seniorMode
             ? 'گوگل پاپ اپ بلاک ہو گیا ہے۔ براہ کرم سائن ان فارم استعمال کریں۔'

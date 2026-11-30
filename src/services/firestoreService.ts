@@ -28,12 +28,13 @@ import {
   writeBatch,
   Firestore
 } from 'firebase/firestore';
-import { getApps, initializeApp, getApp } from 'firebase/app';
 import { getStorage, FirebaseStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { firebaseApp, auth } from './googleAuth';
 import { WithdrawalRequest, WithdrawalStatus } from '../types';
 import { getConfiguredPointsPerDollar, WELCOME_BONUS_POINTS } from '../config/paymentConfig';
 import { calculatePayoutFee } from './monthlyPoolService';
+import { getLocalDateKey, getLocalMonthKey } from './learningStreakService';
 import { safeLog } from '../utils/safeLogger';
 
 export enum OperationType {
@@ -50,8 +51,17 @@ export interface FirestoreErrorInfo {
   operationType: OperationType;
   path: string | null;
   authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
     hasUser: boolean;
     providerCount: number;
+    providerInfo?: Array<{
+      providerId?: string | null;
+      email?: string | null;
+    }>;
   };
 }
 
@@ -61,13 +71,24 @@ export function handleFirestoreError(
   path: string | null
 ): never {
   const errMsg = error instanceof Error ? error.message : String(error);
+  const currentUser = auth.currentUser;
   const info: FirestoreErrorInfo = {
-    error: errMsg.slice(0, 220),
+    error: errMsg.slice(0, 260),
     operationType,
     path,
     authInfo: {
-      hasUser: typeof window !== 'undefined' && Boolean(localStorage.getItem('joyearn_stable_device_uid')),
-      providerCount: 1,
+      userId: currentUser?.uid ?? null,
+      email: currentUser?.email ?? null,
+      emailVerified: currentUser?.emailVerified ?? null,
+      isAnonymous: currentUser?.isAnonymous ?? null,
+      tenantId: currentUser?.tenantId ?? null,
+      hasUser: Boolean(currentUser) || (typeof window !== 'undefined' && Boolean(localStorage.getItem('joyearn_stable_device_uid'))),
+      providerCount: currentUser?.providerData?.length ?? (typeof window !== 'undefined' && localStorage.getItem('joyearn_stable_device_uid') ? 1 : 0),
+      providerInfo:
+        currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
     },
   };
   safeLog('Security', 'error', `Firestore ${operationType} failed on ${path || 'unknown'}`, {
@@ -159,28 +180,54 @@ let storageInstance: FirebaseStorage | null = null;
 let connectionTestRun = false;
 
 function getOrInitFirebaseApp() {
-  return getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+  return firebaseApp;
+}
+
+export function getConfiguredDatabaseId(): string | undefined {
+  const configured = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
+  if (typeof configured === 'string' && configured.trim().length > 0) {
+    return configured.trim();
+  }
+  return undefined;
+}
+
+function isAuthenticatedFirestoreUser(userId?: string | null): boolean {
+  if (!userId || userId === 'guest' || userId === 'device_user') {
+    return false;
+  }
+  return auth.currentUser?.uid === userId;
 }
 
 export function getFirestoreDB(): Firestore | null {
   if (firestoreInstance) return firestoreInstance;
   try {
     const app = getOrInitFirebaseApp();
+    const databaseId = getConfiguredDatabaseId();
+    const hasIndexedDB = typeof window !== 'undefined' && typeof indexedDB !== 'undefined';
+
     try {
       // Auto-detect long polling prevents WebChannel offline errors inside iframes,
       // Android WebViews, and restrictive mobile networks while keeping persistent cache.
-      firestoreInstance = initializeFirestore(app, {
-        experimentalAutoDetectLongPolling: true,
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
-      });
+      const settings = hasIndexedDB
+        ? {
+            experimentalAutoDetectLongPolling: true,
+            localCache: persistentLocalCache({
+              tabManager: persistentMultipleTabManager(),
+            }),
+          }
+        : {
+            experimentalAutoDetectLongPolling: true,
+          };
+
+      firestoreInstance = databaseId
+        ? initializeFirestore(app, settings, databaseId)
+        : initializeFirestore(app, settings);
     } catch {
       // If Firestore was already initialized in this JS context, reuse existing instance
-      firestoreInstance = getFirestore(app);
+      firestoreInstance = databaseId ? getFirestore(app, databaseId) : getFirestore(app);
     }
 
-    if (!connectionTestRun) {
+    if (!connectionTestRun && typeof window !== 'undefined') {
       connectionTestRun = true;
       void testFirestoreConnection();
     }
@@ -206,14 +253,18 @@ export function getFirebaseStorage(): FirebaseStorage | null {
 /**
  * Verifies real server connectivity to Firestore using getDocFromServer.
  */
-export async function testFirestoreConnection(): Promise<{ online: boolean; reason?: string }> {
+export async function testFirestoreConnection(): Promise<{
+  online: boolean;
+  reason?: string;
+  code?: string;
+}> {
   connectionTestRun = true;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { online: false, reason: 'Device is offline.' };
+    return { online: false, code: 'device-offline', reason: 'Device is offline.' };
   }
   const db = firestoreInstance || getFirestoreDB();
   if (!db) {
-    return { online: false, reason: 'Firestore is not initialized.' };
+    return { online: false, code: 'not-initialized', reason: 'Firestore is not initialized.' };
   }
   try {
     await Promise.race([
@@ -224,15 +275,28 @@ export async function testFirestoreConnection(): Promise<{ online: boolean; reas
     ]);
     return { online: true };
   } catch (error: any) {
+    const code = String(error?.code || '');
     const msg = error instanceof Error ? error.message : String(error);
-    if (error?.code === 'permission-denied' || error?.code === 'not-found') {
-      return { online: true };
+    if (code === 'permission-denied' || msg.includes('Permission denied on the service')) {
+      const reason = msg.includes('Permission denied on the service')
+        ? `Cloud Firestore API/database is unavailable or disabled on project "${firebaseConfig.projectId}" (PERMISSION_DENIED on firestore.googleapis.com).`
+        : msg;
+      safeLog('Security', 'warn', 'Firestore server check denied by service or rules', {
+        code: code || 'permission-denied',
+        projectId: firebaseConfig.projectId,
+        databaseId: getConfiguredDatabaseId() || '(default)',
+      });
+      return { online: false, code: code || 'permission-denied', reason };
     }
-    if (msg.includes('the client is offline') || error?.code === 'unavailable' || msg === 'connectivity_timeout') {
-      safeLog('Security', 'info', 'Firestore connectivity check deferred; using offline cache until cloud channel is reachable');
-      return { online: false, reason: msg };
+    if (code === 'not-found') {
+      const reason = `Firestore database "${getConfiguredDatabaseId() || '(default)'}" was not found for project "${firebaseConfig.projectId}".`;
+      return { online: false, code: 'not-found', reason };
     }
-    return { online: false, reason: msg };
+    if (msg.includes('the client is offline') || code === 'unavailable' || msg === 'connectivity_timeout') {
+      safeLog('Security', 'info', 'Firestore connectivity check offline/unavailable; using local cache until cloud channel is reachable');
+      return { online: false, code: code || 'unavailable', reason: msg };
+    }
+    return { online: false, code: code || 'unknown', reason: msg };
   }
 }
 
@@ -273,7 +337,7 @@ export function isQuotaOrResourceExhausted(err: any): boolean {
  * Tracks daily Firestore write quota per user to remain strictly on free tier
  */
 export function getDailyWriteCount(userId: string): number {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getLocalDateKey();
   const key = `joyearn_writes_${userId || 'guest'}_${today}`;
   try {
     return parseInt(localStorage.getItem(key) || '0', 10);
@@ -283,7 +347,7 @@ export function getDailyWriteCount(userId: string): number {
 }
 
 export function incrementDailyWriteCount(userId: string): number {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getLocalDateKey();
   const key = `joyearn_writes_${userId || 'guest'}_${today}`;
   try {
     const current = parseInt(localStorage.getItem(key) || '0', 10);
@@ -354,7 +418,13 @@ export async function flushOfflineWriteQueue(): Promise<{ synced: number; remain
         if (ok) synced++;
         else remaining.push(item);
       } else if (item.type === 'recordTask' && item.payload?.userId && item.payload?.taskId) {
-        const taskRecordId = `${item.payload.dateStr}_${item.payload.taskId}`;
+        if (!isAuthenticatedFirestoreUser(item.payload.userId)) {
+          if (item.payload.userId !== 'guest' && item.payload.userId !== 'device_user') {
+            remaining.push(item);
+          }
+          continue;
+        }
+        const taskRecordId = `${item.payload.taskId}_${item.payload.dateStr}`;
         const taskRef = doc(db, 'users', item.payload.userId, 'completed_tasks', taskRecordId);
         await setDoc(taskRef, {
           userId: item.payload.userId,
@@ -362,6 +432,27 @@ export async function flushOfflineWriteQueue(): Promise<{ synced: number; remain
           date: item.payload.dateStr,
           completedAt: new Date(item.timestamp || Date.now()).toISOString(),
         });
+        synced++;
+      } else if (item.type === 'recordDailySummary' && item.payload?.userId && item.payload?.dateStr) {
+        if (!isAuthenticatedFirestoreUser(item.payload.userId)) {
+          if (item.payload.userId !== 'guest' && item.payload.userId !== 'device_user') {
+            remaining.push(item);
+          }
+          continue;
+        }
+        const summaryDocRef = doc(db, 'users', item.payload.userId, 'daily_summaries', item.payload.dateStr);
+        await setDoc(
+          summaryDocRef,
+          {
+            userId: item.payload.userId,
+            date: item.payload.dateStr,
+            completedTasks: Array.isArray(item.payload.completedTasks) ? item.payload.completedTasks : [],
+            is100Percent: Boolean(item.payload.is100Percent),
+            points: typeof item.payload.points === 'number' ? item.payload.points : 0,
+            updatedAt: new Date(item.timestamp || Date.now()).toISOString(),
+          },
+          { merge: true }
+        );
         synced++;
       } else if (item.type === 'claimWelcomeBonus' && item.payload?.uid) {
         await claimWelcomeBonusInFirestore(item.payload.uid, item.payload.email || null, item.payload.displayName || null);
@@ -819,7 +910,7 @@ export async function submitWithdrawalRequestToCloud(
 ): Promise<WithdrawalRequest> {
   const userUid = request.userUid || 'device_user';
   const now = new Date();
-  const currentMonth = now.toISOString().slice(0, 7);
+  const currentMonth = getLocalMonthKey(now);
   const newId = 'wd_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
 
   // 1. Check if user already has an active request in progress
@@ -1432,8 +1523,9 @@ export async function recordTaskCompletionInFirestore(
   taskId: string,
   dateStr: string
 ): Promise<boolean> {
+  const effectiveUserId = userId || 'guest';
   const recordId = `${taskId}_${dateStr}`;
-  const localKey = `joyearn_tasks_${userId}_${dateStr}`;
+  const localKey = `joyearn_tasks_${effectiveUserId}_${dateStr}`;
 
   // 1. Update local storage mirror immediately
   try {
@@ -1444,7 +1536,11 @@ export async function recordTaskCompletionInFirestore(
     }
   } catch {}
 
-  if (!userId || !canPerformFirestoreWrite(userId)) {
+  if (!userId || userId === 'guest' || userId === 'device_user') {
+    return true;
+  }
+
+  if (!canPerformFirestoreWrite(userId) || !isAuthenticatedFirestoreUser(userId)) {
     queueWriteLocally({ type: 'recordTask', payload: { userId, taskId, dateStr }, timestamp: Date.now() });
     return true;
   }
@@ -1464,9 +1560,9 @@ export async function recordTaskCompletionInFirestore(
     } catch (err) {
       if (isQuotaOrResourceExhausted(err)) {
         notifyServerBusy();
-        queueWriteLocally({ type: 'recordTask', payload: { userId, taskId, dateStr }, timestamp: Date.now() });
       }
-      console.warn('Firestore daily task record error, preserved locally:', err);
+      queueWriteLocally({ type: 'recordTask', payload: { userId, taskId, dateStr }, timestamp: Date.now() });
+      console.warn('Firestore daily task record error, queued for sync and preserved locally:', err);
     }
   }
   return true;
@@ -1477,11 +1573,126 @@ export interface UserDailySummary {
   completedTasks: string[];
   is100Percent: boolean;
   points: number;
+  synced?: boolean;
+}
+
+export interface MonthlySummariesResult {
+  qualifyingDates: string[];
+  qualifyingPoints: number;
+  totalCommunityPoints: number;
+  source: 'firestore' | 'local_cache';
+  synced: boolean;
+  errorReason?: string;
 }
 
 /**
- * Records daily 100% summary in Firestore when all 5 tasks are completed,
- * using a single batched write for the user summary and monthly pool.
+ * Reads locally persisted daily summaries and any previously cached monthly summary
+ * without discarding or resetting existing user progress.
+ */
+function readLocalMonthlySummariesFallback(
+  userId: string,
+  monthYearStr: string
+): {
+  qualifyingDates: string[];
+  qualifyingPoints: number;
+  totalCommunityPoints: number;
+} {
+  const effectiveUid = userId || 'guest';
+  const dateMap = new Map<string, number>();
+  let cachedCommunityPoints = 0;
+
+  try {
+    const cachedRaw = localStorage.getItem(`joyearn_monthly_summaries_${effectiveUid}_${monthYearStr}`);
+    if (cachedRaw) {
+      const cached = JSON.parse(cachedRaw);
+      if (Array.isArray(cached?.qualifyingDates)) {
+        for (const d of cached.qualifyingDates) {
+          if (typeof d === 'string' && d.startsWith(monthYearStr)) {
+            dateMap.set(d, 0);
+          }
+        }
+      }
+      if (typeof cached?.qualifyingPoints === 'number' && cached.qualifyingPoints > 0 && dateMap.size === 1) {
+        const onlyDate = Array.from(dateMap.keys())[0];
+        dateMap.set(onlyDate, cached.qualifyingPoints);
+      }
+      if (typeof cached?.totalCommunityPoints === 'number' && cached.totalCommunityPoints > 0) {
+        cachedCommunityPoints = cached.totalCommunityPoints;
+      }
+    }
+  } catch {}
+
+  try {
+    const localSummariesRaw = localStorage.getItem(`joyearn_daily_summaries_${effectiveUid}`);
+    if (localSummariesRaw) {
+      const summaries = JSON.parse(localSummariesRaw) as Record<string, UserDailySummary>;
+      for (const [dateKey, entry] of Object.entries(summaries || {})) {
+        const dateStr = entry?.date || dateKey;
+        if (dateStr.startsWith(monthYearStr) && entry?.is100Percent) {
+          const pts = typeof entry.points === 'number' && Number.isFinite(entry.points) ? Math.max(0, entry.points) : 0;
+          dateMap.set(dateStr, Math.max(dateMap.get(dateStr) || 0, pts));
+        }
+      }
+    }
+  } catch {}
+
+  // Also include any pending offline daily summary writes so local progress is never lost
+  try {
+    const queue = JSON.parse(localStorage.getItem('joyearn_pending_write_queue') || '[]');
+    if (Array.isArray(queue)) {
+      for (const item of queue) {
+        if (
+          item?.type === 'recordDailySummary' &&
+          item?.payload?.userId === effectiveUid &&
+          typeof item?.payload?.dateStr === 'string' &&
+          item.payload.dateStr.startsWith(monthYearStr) &&
+          item.payload.is100Percent
+        ) {
+          const pts = typeof item.payload.points === 'number' ? Math.max(0, item.payload.points) : 0;
+          dateMap.set(item.payload.dateStr, Math.max(dateMap.get(item.payload.dateStr) || 0, pts));
+        }
+      }
+    }
+  } catch {}
+
+  // Also check cached monthly_pools mirror if present
+  try {
+    const poolRaw = localStorage.getItem(`joyearn_monthly_pool_${monthYearStr}`);
+    if (poolRaw) {
+      const pool = JSON.parse(poolRaw);
+      if (typeof pool?.totalQualifyingPoints === 'number' && pool.totalQualifyingPoints > 0) {
+        cachedCommunityPoints = Math.max(cachedCommunityPoints, pool.totalQualifyingPoints);
+      }
+    }
+  } catch {}
+
+  const qualifyingDates = Array.from(dateMap.keys()).sort();
+  let qualifyingPoints = 0;
+  for (const pts of dateMap.values()) {
+    qualifyingPoints += pts;
+  }
+
+  // Preserve previously cached qualifyingPoints total if individual day points weren't stored in old cache
+  try {
+    const cachedRaw = localStorage.getItem(`joyearn_monthly_summaries_${effectiveUid}_${monthYearStr}`);
+    if (cachedRaw) {
+      const cached = JSON.parse(cachedRaw);
+      if (typeof cached?.qualifyingPoints === 'number' && cached.qualifyingPoints > qualifyingPoints) {
+        qualifyingPoints = cached.qualifyingPoints;
+      }
+    }
+  } catch {}
+
+  return {
+    qualifyingDates,
+    qualifyingPoints,
+    totalCommunityPoints: Math.max(qualifyingPoints, cachedCommunityPoints),
+  };
+}
+
+/**
+ * Records daily 100% summary in Firestore when all 5 tasks are completed.
+ * Writes strictly to /users/{userId}/daily_summaries/{dateStr} (never admin-only /monthly_pools).
  */
 export async function recordDailySummaryInFirestore(
   userId: string,
@@ -1490,24 +1701,30 @@ export async function recordDailySummaryInFirestore(
   is100Percent: boolean,
   points: number
 ): Promise<boolean> {
-  const localSummariesKey = `joyearn_daily_summaries_${userId}`;
-  const monthYear = dateStr.slice(0, 7);
+  const effectiveUserId = userId || 'guest';
+  const localSummariesKey = `joyearn_daily_summaries_${effectiveUserId}`;
 
-  // Update local summaries mirror
+  // Update local summaries mirror without downgrading an already-100% day
   try {
     const summaries: Record<string, UserDailySummary> = JSON.parse(
       localStorage.getItem(localSummariesKey) || '{}'
     );
+    const prev = summaries[dateStr];
     summaries[dateStr] = {
       date: dateStr,
-      completedTasks,
-      is100Percent,
-      points,
+      completedTasks: Array.from(new Set([...(prev?.completedTasks || []), ...completedTasks])),
+      is100Percent: Boolean(prev?.is100Percent || is100Percent),
+      points: Math.max(prev?.points || 0, points || 0),
+      synced: false,
     };
     localStorage.setItem(localSummariesKey, JSON.stringify(summaries));
   } catch {}
 
-  if (!userId || !canPerformFirestoreWrite(userId)) {
+  if (!userId || userId === 'guest' || userId === 'device_user') {
+    return true;
+  }
+
+  if (!canPerformFirestoreWrite(userId) || !isAuthenticatedFirestoreUser(userId)) {
     queueWriteLocally({
       type: 'recordDailySummary',
       payload: { userId, dateStr, completedTasks, is100Percent, points },
@@ -1519,10 +1736,8 @@ export async function recordDailySummaryInFirestore(
   const db = getFirestoreDB();
   if (db) {
     try {
-      const batch = writeBatch(db);
-
       const summaryDocRef = doc(db, 'users', userId, 'daily_summaries', dateStr);
-      batch.set(
+      await setDoc(
         summaryDocRef,
         {
           userId,
@@ -1534,109 +1749,214 @@ export async function recordDailySummaryInFirestore(
         },
         { merge: true }
       );
-
-      if (is100Percent) {
-        const poolDocRef = doc(db, 'monthly_pools', monthYear);
-        batch.set(
-          poolDocRef,
-          {
-            monthYear,
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
+      try {
+        const summaries: Record<string, UserDailySummary> = JSON.parse(
+          localStorage.getItem(localSummariesKey) || '{}'
         );
-      }
-
-      await batch.commit();
+        if (summaries[dateStr]) {
+          summaries[dateStr].synced = true;
+          localStorage.setItem(localSummariesKey, JSON.stringify(summaries));
+        }
+      } catch {}
       incrementDailyWriteCount(userId);
       return true;
     } catch (err) {
       if (isQuotaOrResourceExhausted(err)) {
         notifyServerBusy();
-        queueWriteLocally({
-          type: 'recordDailySummary',
-          payload: { userId, dateStr, completedTasks, is100Percent, points },
-          timestamp: Date.now(),
-        });
       }
-      console.warn('Firestore daily summary error, stored locally:', err);
+      queueWriteLocally({
+        type: 'recordDailySummary',
+        payload: { userId, dateStr, completedTasks, is100Percent, points },
+        timestamp: Date.now(),
+      });
+      console.warn('Firestore daily summary sync queued, stored locally:', err);
     }
   }
   return true;
 }
 
 /**
- * Loads monthly completed 100% days with 1-hour cache TTL
+ * Loads monthly completed 100% days with 1-hour cache TTL.
+ * Preserves local daily summaries when offline/unavailable and explicitly reports
+ * whether data came from Firestore or local cache.
  */
 export async function loadUserMonthlySummaries(
   userId: string,
   monthYearStr: string,
   forceRefresh = false
-): Promise<{
-  qualifyingDates: string[];
-  qualifyingPoints: number;
-  totalCommunityPoints: number;
-}> {
-  let qualifyingDates: string[] = [];
-  let qualifyingPoints = 0;
-  let totalCommunityPoints = 18500;
-
-  const cacheKey = `joyearn_monthly_summaries_${userId}_${monthYearStr}`;
-  const timeKey = `joyearn_monthly_summaries_time_${userId}_${monthYearStr}`;
+): Promise<MonthlySummariesResult> {
+  const effectiveUserId = userId || 'guest';
+  const cacheKey = `joyearn_monthly_summaries_${effectiveUserId}_${monthYearStr}`;
+  const timeKey = `joyearn_monthly_summaries_time_${effectiveUserId}_${monthYearStr}`;
   const now = Date.now();
+  const localFallback = readLocalMonthlySummariesFallback(effectiveUserId, monthYearStr);
 
-  // 1. Read from local cache if within 1-hour TTL
+  // 1. Read from local cache if within 1-hour TTL AND previously verified from Firestore
   if (!forceRefresh) {
     try {
       const lastTime = parseInt(localStorage.getItem(timeKey) || '0', 10);
       if (now - lastTime < POOL_CONFIG_CACHE_TTL) {
-        const cached = localStorage.getItem(cacheKey);
-        if (cached) return JSON.parse(cached);
+        const cachedRaw = localStorage.getItem(cacheKey);
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw);
+          if (cached?.source === 'firestore') {
+            const mergedDates = Array.from(
+              new Set([
+                ...(Array.isArray(cached.qualifyingDates) ? cached.qualifyingDates : []),
+                ...localFallback.qualifyingDates,
+              ])
+            ).sort();
+            const mergedPoints = Math.max(cached.qualifyingPoints || 0, localFallback.qualifyingPoints);
+            return {
+              qualifyingDates: mergedDates,
+              qualifyingPoints: mergedPoints,
+              totalCommunityPoints: Math.max(
+                mergedPoints,
+                cached.totalCommunityPoints || 0,
+                localFallback.totalCommunityPoints
+              ),
+              source: 'firestore',
+              synced: true,
+            };
+          }
+        }
       }
     } catch {}
   }
 
-  // 2. Fetch from Firestore if needed
-  const db = getFirestoreDB();
-  if (db && userId) {
-    try {
-      const colRef = collection(db, 'users', userId, 'daily_summaries');
-      const q = query(colRef, where('is100Percent', '==', true));
-      const snap = await getDocs(q);
-      snap.forEach((d) => {
-        const data = d.data();
-        if (data.date && data.date.startsWith(monthYearStr)) {
-          qualifyingDates.push(data.date);
-          qualifyingPoints += typeof data.points === 'number' ? data.points : 0;
-        }
-      });
+  // Avoid throwing "Failed to get document because the client is offline" when browser is offline
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      ...localFallback,
+      source: 'local_cache',
+      synced: false,
+      errorReason: 'Device is offline; showing cached local summaries until connection resumes.',
+    };
+  }
 
-      const poolSnap = await getDoc(doc(db, 'monthly_pools', monthYearStr));
-      if (poolSnap.exists()) {
-        const poolData = poolSnap.data();
-        if (typeof poolData.totalQualifyingPoints === 'number') {
-          totalCommunityPoints = poolData.totalQualifyingPoints;
+  // If user is guest or Firebase Auth session isn't active for this uid yet, return local cache honestly
+  const canReadUserSummaries = isAuthenticatedFirestoreUser(userId);
+  const db = getFirestoreDB();
+
+  if (db) {
+    try {
+      const withTimeout = <T,>(promise: Promise<T>, label: string): Promise<T> =>
+        Promise.race([
+          promise,
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error(`${label}_timeout`)), 7000)
+          ),
+        ]);
+
+      const serverDatePoints = new Map<string, number>();
+      let reachedCloud = false;
+      let partialErrorReason: string | undefined;
+
+      if (canReadUserSummaries) {
+        const colRef = collection(db, 'users', userId, 'daily_summaries');
+        const q = query(colRef, where('is100Percent', '==', true));
+        const snap = await withTimeout(getDocs(q), 'monthly_summaries_query');
+        reachedCloud = true;
+        snap.forEach((d) => {
+          const data = d.data();
+          if (data.date && String(data.date).startsWith(monthYearStr)) {
+            const pts = typeof data.points === 'number' && Number.isFinite(data.points) ? Math.max(0, data.points) : 0;
+            serverDatePoints.set(String(data.date), pts);
+          }
+        });
+      }
+
+      let totalCommunityPoints = localFallback.totalCommunityPoints;
+      const poolRef = doc(db, 'monthly_pools', monthYearStr);
+      try {
+        const poolSnap = await withTimeout(getDocFromServer(poolRef), 'monthly_pools_fetch');
+        reachedCloud = true;
+        if (poolSnap.exists()) {
+          const poolData = poolSnap.data();
+          if (typeof poolData.totalQualifyingPoints === 'number') {
+            totalCommunityPoints = poolData.totalQualifyingPoints;
+          }
+        }
+      } catch (poolErr: any) {
+        const code = String(poolErr?.code || '');
+        const msg = String(poolErr?.message || poolErr || '');
+        const isOfflineOrTimeout =
+          code === 'unavailable' ||
+          msg.toLowerCase().includes('offline') ||
+          msg.includes('_timeout');
+        if (isOfflineOrTimeout) {
+          partialErrorReason = 'Firestore network unreachable; using cached monthly pool summary.';
+          try {
+            const cachedPoolSnap = await getDoc(poolRef);
+            if (cachedPoolSnap.exists()) {
+              const poolData = cachedPoolSnap.data();
+              if (typeof poolData.totalQualifyingPoints === 'number') {
+                totalCommunityPoints = poolData.totalQualifyingPoints;
+              }
+            }
+          } catch {}
+        } else {
+          throw poolErr;
         }
       }
 
-      const result = {
-        qualifyingDates: Array.from(new Set(qualifyingDates)),
-        qualifyingPoints,
-        totalCommunityPoints: Math.max(qualifyingPoints, totalCommunityPoints),
+      // Merge any unsynced local 100% completions without overwriting server data
+      const localSummariesRaw = localStorage.getItem(`joyearn_daily_summaries_${effectiveUserId}`);
+      if (localSummariesRaw) {
+        try {
+          const localMap = JSON.parse(localSummariesRaw) as Record<string, UserDailySummary>;
+          for (const [dateKey, entry] of Object.entries(localMap || {})) {
+            const dStr = entry?.date || dateKey;
+            if (dStr.startsWith(monthYearStr) && entry?.is100Percent && !serverDatePoints.has(dStr)) {
+              serverDatePoints.set(dStr, typeof entry.points === 'number' ? Math.max(0, entry.points) : 0);
+            }
+          }
+        } catch {}
+      }
+
+      const qualifyingDates = Array.from(serverDatePoints.keys()).sort();
+      let qualifyingPoints = 0;
+      for (const pts of serverDatePoints.values()) {
+        qualifyingPoints += pts;
+      }
+
+      const isSynced = Boolean(canReadUserSummaries && reachedCloud);
+      const result: MonthlySummariesResult = {
+        qualifyingDates,
+        qualifyingPoints: Math.max(qualifyingPoints, localFallback.qualifyingPoints),
+        totalCommunityPoints: Math.max(qualifyingPoints, localFallback.qualifyingPoints, totalCommunityPoints),
+        source: isSynced ? 'firestore' : 'local_cache',
+        synced: isSynced,
+        errorReason: isSynced
+          ? partialErrorReason
+          : partialErrorReason || 'Sign in to sync personal monthly summaries with Firestore.',
       };
-      localStorage.setItem(cacheKey, JSON.stringify(result));
-      localStorage.setItem(timeKey, String(now));
+
+      try {
+        localStorage.setItem(cacheKey, JSON.stringify(result));
+        if (isSynced) {
+          localStorage.setItem(timeKey, String(now));
+        }
+      } catch {}
       return result;
-    } catch (err) {
+    } catch (err: any) {
       if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
-      console.warn('Error reading monthly summaries from Firestore, using local data:', err);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      safeLog('Firestore', 'warn', `Monthly summaries using cached local data (${errMsg})`);
+      return {
+        ...localFallback,
+        source: 'local_cache',
+        synced: false,
+        errorReason: errMsg,
+      };
     }
   }
 
   return {
-    qualifyingDates,
-    qualifyingPoints,
-    totalCommunityPoints: Math.max(qualifyingPoints, totalCommunityPoints),
+    ...localFallback,
+    source: 'local_cache',
+    synced: false,
+    errorReason: 'Firestore client unavailable; showing cached local data.',
   };
 }
 
@@ -1690,6 +2010,99 @@ export async function recordAdRewardVerificationInFirestore(params: {
       recorded: false,
       error: err?.message || 'Failed to record ad reward verification',
     };
+  }
+}
+
+export interface AdminUserLiabilitySummary {
+  totalUsers: number;
+  activeTodayUsers: number;
+  newTodayUsers: number;
+  returningTodayUsers: number;
+  totalUserPoints: number;
+  totalEligiblePoints: number;
+  totalConvertedUsd: number;
+  totalApprovedUsd: number;
+  source: 'firestore' | 'fallback';
+}
+
+/**
+ * Loads an aggregated summary of real user counts (DAU, new vs returning) and
+ * outstanding user liabilities (eligiblePoints, converted USD, JoyPoints) from Firestore.
+ */
+export async function loadAdminUserLiabilitySummary(): Promise<AdminUserLiabilitySummary> {
+  const empty: AdminUserLiabilitySummary = {
+    totalUsers: 0,
+    activeTodayUsers: 0,
+    newTodayUsers: 0,
+    returningTodayUsers: 0,
+    totalUserPoints: 0,
+    totalEligiblePoints: 0,
+    totalConvertedUsd: 0,
+    totalApprovedUsd: 0,
+    source: 'fallback',
+  };
+
+  const db = getFirestoreDB();
+  if (!db) return empty;
+
+  try {
+    const now = new Date();
+    const localToday = getLocalDateKey(now);
+    const todayIso = localToday;
+    const q = query(collection(db, 'users'), limit(500));
+    const snap = await getDocs(q);
+
+    let totalUsers = 0;
+    let activeTodayUsers = 0;
+    let newTodayUsers = 0;
+    let returningTodayUsers = 0;
+    let totalUserPoints = 0;
+    let totalEligiblePoints = 0;
+    let totalConvertedUsd = 0;
+    let totalApprovedUsd = 0;
+
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() || {};
+      totalUsers += 1;
+
+      const pts = typeof data.points === 'number' && Number.isFinite(data.points) ? Math.max(0, data.points) : 0;
+      const elig = typeof data.eligiblePoints === 'number' && Number.isFinite(data.eligiblePoints) ? Math.max(0, data.eligiblePoints) : 0;
+      const convUsd = typeof data.convertedDollarBalance === 'number' && Number.isFinite(data.convertedDollarBalance) ? Math.max(0, data.convertedDollarBalance) : 0;
+      const apprUsd = typeof data.approvedBalanceUSD === 'number' && Number.isFinite(data.approvedBalanceUSD) ? Math.max(0, data.approvedBalanceUSD) : 0;
+
+      totalUserPoints += pts;
+      totalEligiblePoints += elig;
+      totalConvertedUsd += convUsd;
+      totalApprovedUsd += apprUsd;
+
+      const lastActive = typeof data.lastActiveDate === 'string' ? data.lastActiveDate.slice(0, 10) : '';
+      const createdDate = typeof data.createdAt === 'string' ? data.createdAt.slice(0, 10) : '';
+      const isActiveToday = lastActive === localToday || lastActive === todayIso;
+      if (isActiveToday) {
+        activeTodayUsers += 1;
+        if (createdDate && (createdDate === localToday || createdDate === todayIso)) {
+          newTodayUsers += 1;
+        } else {
+          returningTodayUsers += 1;
+        }
+      }
+    });
+
+    return {
+      totalUsers,
+      activeTodayUsers,
+      newTodayUsers,
+      returningTodayUsers,
+      totalUserPoints,
+      totalEligiblePoints,
+      totalConvertedUsd: Number(totalConvertedUsd.toFixed(2)),
+      totalApprovedUsd: Number(totalApprovedUsd.toFixed(2)),
+      source: 'firestore',
+    };
+  } catch (err) {
+    if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
+    safeLog('Security', 'warn', 'Unable to load admin user liability summary from Firestore');
+    return empty;
   }
 }
 

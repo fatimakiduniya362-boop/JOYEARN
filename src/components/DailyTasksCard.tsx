@@ -67,6 +67,8 @@ export const DailyTasksCard: React.FC<DailyTasksCardProps> = ({
   const [qualifyingDates, setQualifyingDates] = useState<string[]>([]);
   const [qualifyingPoints, setQualifyingPoints] = useState<number>(0);
   const [totalCommunityPoints, setTotalCommunityPoints] = useState<number>(0);
+  const [summarySynced, setSummarySynced] = useState<boolean>(false);
+  const [summarySource, setSummarySource] = useState<'firestore' | 'local_cache'>('local_cache');
 
   const completedCount = completedTaskIds.length;
   const percentage = Math.round((completedCount / 5) * 100);
@@ -87,6 +89,8 @@ export const DailyTasksCard: React.FC<DailyTasksCardProps> = ({
         setQualifyingDates(dates);
         setQualifyingPoints(points);
         setTotalCommunityPoints(Math.max(points, data.totalCommunityPoints));
+        setSummarySynced(Boolean(data.synced));
+        setSummarySource(data.source);
       }
     };
 
@@ -314,12 +318,24 @@ export const DailyTasksCard: React.FC<DailyTasksCardProps> = ({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   {/* Fixed MIN_ACTIVE_DAYS Badge */}
                   <div className="flex items-center gap-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1 shadow-2xs text-[10px]">
                     <span className="text-slate-500 dark:text-slate-400 font-bold">Requirement:</span>
                     <span className="font-black text-indigo-600 dark:text-indigo-400">{MIN_ACTIVE_DAYS} Days</span>
                   </div>
+
+                  <span
+                    className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${
+                      summarySource === 'firestore' && summarySynced
+                        ? 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800'
+                        : 'bg-slate-100 text-slate-600 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                    }`}
+                  >
+                    {summarySource === 'firestore' && summarySynced
+                      ? 'Cloud Synced'
+                      : 'Cached Local Data'}
+                  </span>
 
                   <span
                     className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${

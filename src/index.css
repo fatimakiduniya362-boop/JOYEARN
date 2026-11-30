@@ -81,6 +81,152 @@
   .animate-badge-pop {
     animation: badge-pop 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
   }
+
+  @keyframes maze-key-glow {
+    0%, 100% { transform: scale(1) rotate(0deg); opacity: 0.72; }
+    50% { transform: scale(1.16) rotate(12deg); opacity: 1; }
+  }
+
+  @keyframes maze-chest-glow {
+    0%, 100% { transform: translateY(0px) scale(1); opacity: 0.85; }
+    50% { transform: translateY(-2px) scale(1.05); opacity: 1; }
+  }
+
+  @keyframes maze-torch-pulse {
+    0%, 100% { transform: scale(1); opacity: 0.55; }
+    50% { transform: scale(1.18); opacity: 0.9; }
+  }
+
+  @keyframes maze-sparkle-drift {
+    0% { transform: translate3d(0px, 6px, 0) scale(0.75); opacity: 0; }
+    35% { opacity: 0.95; }
+    100% { transform: translate3d(4px, -22px, 0) scale(1.1); opacity: 0; }
+  }
+
+  @keyframes maze-crystal-shimmer {
+    0%, 100% { transform: scale(1); opacity: 0.35; }
+    50% { transform: scale(1.12); opacity: 0.75; }
+  }
+
+  @keyframes maze-cta-pulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.022); }
+  }
+
+  .animate-maze-key-glow {
+    animation: maze-key-glow 2.8s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-maze-chest-glow {
+    animation: maze-chest-glow 2.6s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-maze-torch {
+    animation: maze-torch-pulse 2.2s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-maze-sparkle {
+    animation: maze-sparkle-drift 3.6s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-maze-crystal {
+    animation: maze-crystal-shimmer 3.2s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-maze-cta-pulse {
+    animation: maze-cta-pulse 2.6s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  @keyframes maze-player-ring {
+    0%, 100% { transform: scale(0.95); opacity: 0.72; }
+    50% { transform: scale(1.08); opacity: 1; }
+  }
+
+  @keyframes maze-explorer-hop {
+    0% { transform: translateY(0) scale(1); }
+    45% { transform: translateY(-4px) scale(1.09); }
+    100% { transform: translateY(0) scale(1); }
+  }
+
+  @keyframes maze-coin-float {
+    0%, 100% { transform: translateY(0px) scale(1); }
+    50% { transform: translateY(-2.5px) scale(1.06); }
+  }
+
+  @keyframes maze-gem-pulse {
+    0%, 100% { transform: scale(1) rotate(0deg); opacity: 0.92; }
+    50% { transform: scale(1.12) rotate(4deg); opacity: 1; }
+  }
+
+  @keyframes maze-door-unlock {
+    0% { transform: scale(0.92); opacity: 0.7; }
+    55% { transform: scale(1.14); opacity: 1; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+
+  @keyframes maze-chest-open {
+    0% { transform: scale(1) rotate(0deg); }
+    35% { transform: scale(1.18) rotate(-5deg); }
+    70% { transform: scale(1.12) rotate(5deg); }
+    100% { transform: scale(1) rotate(0deg); }
+  }
+
+  @keyframes maze-hint-pulse {
+    0%, 100% { transform: scale(0.96); opacity: 0.75; }
+    50% { transform: scale(1.06); opacity: 1; }
+  }
+
+  @keyframes maze-counter-bump {
+    0% { transform: scale(1); }
+    45% { transform: scale(1.18); }
+    100% { transform: scale(1); }
+  }
+
+  .animate-maze-player-ring {
+    animation: maze-player-ring 1.8s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-maze-explorer-hop {
+    animation: maze-explorer-hop 0.19s cubic-bezier(0.22, 1, 0.36, 1) both;
+    will-change: transform;
+  }
+
+  .animate-maze-coin-float {
+    animation: maze-coin-float 2.2s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .animate-maze-gem-pulse {
+    animation: maze-gem-pulse 2.4s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-maze-door-unlock {
+    animation: maze-door-unlock 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+    will-change: transform, opacity;
+  }
+
+  .animate-maze-chest-open {
+    animation: maze-chest-open 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+    will-change: transform;
+  }
+
+  .animate-maze-hint-pulse {
+    animation: maze-hint-pulse 1.1s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-maze-counter-bump {
+    animation: maze-counter-bump 0.25s cubic-bezier(0.22, 1, 0.36, 1) both;
+    will-change: transform;
+  }
 }
 
 html, body {

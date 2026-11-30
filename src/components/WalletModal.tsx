@@ -47,7 +47,7 @@ export {
   DAILY_MAX_POINTS,
   MANDATORY_REWARDS_NOTICE,
 };
-export const REWARDED_VIDEO_COOLDOWN_SECONDS = 120;
+export const REWARDED_VIDEO_COOLDOWN_SECONDS = 5;
 
 interface WalletModalProps {
   points: number;

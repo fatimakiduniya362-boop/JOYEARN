@@ -17,8 +17,8 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import { crashlytics } from './crashlytics';
 
 // Initialize Firebase App once
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-export const auth = getAuth(app);
+export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+export const auth = getAuth(firebaseApp);
 
 // Configure persistent authentication storage across sessions
 // User stays signed in until explicit logout or account deletion
@@ -169,12 +169,27 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
       crashlytics.setUserId(result.user.uid);
       return { user: result.user, accessToken: cachedAccessToken };
     } catch (popupError: any) {
+      const msg = String(popupError?.message || '');
+      const code = String(popupError?.code || '');
+      if (
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        msg.includes('disallowed_useragent') ||
+        msg.includes('operation-not-supported-in-this-environment')
+      ) {
+        const webViewErr: any = new Error(
+          'Google OAuth popups are restricted in this embedded Android WebView. Use Email Sign-In below to continue safely.'
+        );
+        webViewErr.code = 'auth/operation-not-supported-in-this-environment';
+        webViewErr.isUnsupportedWebView = true;
+        throw webViewErr;
+      }
+
       // If popup is blocked or unavailable in iframe/sandbox, fall back to redirect
       if (
-        popupError?.code === 'auth/popup-blocked' ||
-        popupError?.code === 'auth/cancelled-popup-request' ||
-        popupError?.message?.includes('popup') ||
-        popupError?.message?.includes('blocked')
+        code === 'auth/popup-blocked' ||
+        code === 'auth/cancelled-popup-request' ||
+        msg.includes('popup') ||
+        msg.includes('blocked')
       ) {
         console.warn('Popup blocked or failed, falling back to signInWithRedirect:', popupError);
         crashlytics.log('Falling back to signInWithRedirect');

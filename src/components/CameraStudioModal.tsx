@@ -94,6 +94,7 @@ interface CameraStudioModalProps {
       duration: string;
       thumbnailUrl?: string;
       videoBlob?: Blob;
+      commentPrivacy?: 'public' | 'private';
     },
     onProgress?: (percent: number) => void
   ) => Promise<{ success: boolean; error?: string }> | void;
@@ -207,6 +208,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   // Clean TikTok/YouTube-style Publish Form State
   const [videoTitle, setVideoTitle] = useState('');
   const [videoDescription, setVideoDescription] = useState('');
+  const [commentPrivacy, setCommentPrivacy] = useState<'public' | 'private'>('public');
   const [hasClaimedPoints, setHasClaimedPoints] = useState(false);
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
   const [isPublishing, setIsPublishing] = useState(false);
@@ -1643,6 +1645,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
           duration: secs > 0 ? `${secs}s` : 'Recorded',
           thumbnailUrl: recordedThumbnailUrl || undefined,
           videoBlob: recordedBlob || undefined,
+          commentPrivacy,
         },
         (pct) => setUploadProgress(pct)
       );
@@ -1667,6 +1670,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         setRecordedThumbnailUrl('');
         setVideoTitle('');
         setVideoDescription('');
+        setCommentPrivacy('public');
         setSelectedMediaMeta(null);
         onClose();
       }, 1400);
@@ -2783,6 +2787,35 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                     placeholder="Short description (optional)..."
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-slate-200 font-medium outline-hidden focus:border-[#ec0078]"
                   />
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <span className="text-[11px] font-bold text-slate-400">Comments:</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isPublishing}
+                        onClick={() => setCommentPrivacy('public')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                          commentPrivacy === 'public'
+                            ? 'bg-[#ec0078] border-[#ec0078] text-white'
+                            : 'bg-slate-950 border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        Public Comments
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isPublishing}
+                        onClick={() => setCommentPrivacy('private')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                          commentPrivacy === 'private'
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                            : 'bg-slate-950 border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        Private (Only Me)
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
                 {isPublishing && (

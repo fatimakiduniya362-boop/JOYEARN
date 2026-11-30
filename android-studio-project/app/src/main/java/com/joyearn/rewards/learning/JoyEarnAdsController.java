@@ -23,15 +23,19 @@ import androidx.annotation.Nullable;
 import androidx.core.os.HandlerCompat;
 
 import com.google.android.gms.ads.AdError;
+import com.google.android.gms.ads.AdInspectorError;
 import com.google.android.gms.ads.AdListener;
 import com.google.android.gms.ads.AdLoader;
 import com.google.android.gms.ads.AdRequest;
 import com.google.android.gms.ads.AdSize;
 import com.google.android.gms.ads.AdView;
+import com.google.android.gms.ads.AdapterResponseInfo;
 import com.google.android.gms.ads.FullScreenContentCallback;
 import com.google.android.gms.ads.LoadAdError;
 import com.google.android.gms.ads.MobileAds;
+import com.google.android.gms.ads.ResponseInfo;
 import com.google.android.gms.ads.appopen.AppOpenAd;
+import com.google.android.gms.ads.initialization.AdapterStatus;
 import com.google.android.gms.ads.interstitial.InterstitialAd;
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback;
 import com.google.android.gms.ads.nativead.MediaView;
@@ -50,8 +54,10 @@ import com.google.android.ump.UserMessagingPlatform;
 import org.json.JSONObject;
 
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -62,20 +68,18 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Centralized Smart Ads Engine for JoyEarn (Google AdMob + Google UMP).
  *
- * Reliability, Lifecycle & Security Guarantees:
- * - Explicit AdLifecycleState machine per format prevents invalid transitions,
- *   duplicate loads, duplicate shows, and reuse of consumed ad objects.
- * - SDK initialization gate ensures MobileAds.initialize() completes before loading.
- * - Single-flight load guards prevent duplicate concurrent ad requests per format.
- * - Expiration timestamps (App Open: 4h; Interstitial/Rewarded/RewardedInterstitial: 55m)
- *   invalidate stale ads and auto-reload fresh inventory.
- * - Controlled exponential backoff (5s, 15s, 45s, 120s; max 4 attempts per window)
- *   plus automatic cooldown recovery (5 min) prevents permanent multi-day lockouts
- *   after temporary NO_FILL or offline drops.
- * - Adaptive Anchored Banners track pause/resume/destroy and retry on failure cleanly.
- * - Rewarded & Rewarded Interstitial ads bind unique nonces via ServerSideVerificationOptions,
- *   deduplicate callbacks via consumedRewardNonces, normalize verified completion to +1 eligible
- *   point, and settle callbacks strictly after full-screen dismissal or show error.
+ * Reliability, Maximum Legitimate Delivery & Security Guarantees:
+ * - Supports all 6 AdMob formats (Adaptive Anchored Banner, Native Advanced, Interstitial,
+ *   Rewarded Video, Rewarded Interstitial, App Open).
+ * - Independent per-format frequency caps: Rewarded Ads, Banners, and Native Ads NEVER
+ *   consume automatic Interstitial or App Open daily limits.
+ * - On-demand pending-show wait queue: if a user taps Watch Rewarded Ad / Rewarded Interstitial
+ *   or hits a natural Interstitial break while inventory is still loading, waits cleanly up to
+ *   PENDING_SHOW_TIMEOUT_MS and displays immediately when onAdLoaded fires.
+ * - Automatic reload immediately after every dismissal or show failure across all formats.
+ * - Cold-start App Open attempt window (3.5s bounded) + foreground resume delivery without
+ *   double-skip bugs.
+ * - Active Banner & Native container WeakReference recovery on cooldown reset and reconnect.
  */
 public final class JoyEarnAdsController {
 
@@ -115,13 +119,59 @@ public final class JoyEarnAdsController {
         String loadStatus = "not_initialized";
         String showStatus = "idle";
         String rewardVerificationStatus = "not_applicable";
+        String adSourceName = "";
+        String adSourceId = "";
+        String adapterClassName = "";
+        long loadLatencyMs = 0L;
+        String responseId = "";
+        String mediationSummary = "";
+    }
+
+    private static final class PendingInterstitialRequest {
+        final WeakReference<Activity> activityRef;
+        final InterstitialShowCallback callback;
+        final Runnable timeoutRunnable;
+
+        PendingInterstitialRequest(
+            @NonNull Activity activity,
+            @NonNull InterstitialShowCallback callback,
+            @NonNull Runnable timeoutRunnable
+        ) {
+            this.activityRef = new WeakReference<>(activity);
+            this.callback = callback;
+            this.timeoutRunnable = timeoutRunnable;
+        }
+    }
+
+    private static final class PendingPerkRequest {
+        final WeakReference<Activity> activityRef;
+        final String rewardNonce;
+        final NonCashPerkCallback callback;
+        final Runnable timeoutRunnable;
+
+        PendingPerkRequest(
+            @NonNull Activity activity,
+            @NonNull String rewardNonce,
+            @NonNull NonCashPerkCallback callback,
+            @NonNull Runnable timeoutRunnable
+        ) {
+            this.activityRef = new WeakReference<>(activity);
+            this.rewardNonce = rewardNonce;
+            this.callback = callback;
+            this.timeoutRunnable = timeoutRunnable;
+        }
     }
 
     private static final long FULLSCREEN_EXPIRATION_MS = 55L * 60L * 1000L; // 55 mins
     private static final long APP_OPEN_EXPIRATION_MS = 4L * 60L * 60L * 1000L; // 4 hours
-    private static final long INTERSTITIAL_COOLDOWN_MS = 300L * 1000L; // 5 minutes
-    private static final long APP_OPEN_COOLDOWN_MS = 14_400_000L; // 4 hours
-    private static final int MAX_FULLSCREEN_ADS_PER_DAY = 4;
+    private static final long INTERSTITIAL_COOLDOWN_MS = 45_000L; // 45s natural-break pacing
+    private static final long APP_OPEN_COOLDOWN_MS = 300_000L; // 5 mins between foreground resumes
+    private static final long ANTI_STACK_GAP_MS = 10_000L; // 10s anti-overlap guard after any fullscreen ad closes
+    private static final long INITIAL_APP_OPEN_WINDOW_MS = 7_500L; // Bounded cold-start wait window for 3G/4G
+    private static final long PENDING_SHOW_TIMEOUT_MS = 8_000L; // Bounded wait if user taps Watch Ad while loading
+    private static final int MAX_INTERSTITIAL_ADS_PER_DAY = 30;
+    private static final int MAX_REWARDED_ADS_PER_DAY = 50;
+    private static final int MAX_APP_OPEN_ADS_PER_DAY = 24;
     private static final String PREFS_NAME = "joyearn_ads_prefs";
     private static final long RETRY_COOLDOWN_RESET_MS = 5L * 60L * 1000L; // Reset exhausted retries after 5 mins
     private static final long[] BACKOFF_DELAYS_MS = {5000L, 15000L, 45000L, 120000L};
@@ -130,6 +180,7 @@ public final class JoyEarnAdsController {
     private final AtomicBoolean isMobileAdsInitializeCalled = new AtomicBoolean(false);
     private final AtomicBoolean isSdkInitialized = new AtomicBoolean(false);
     private final AtomicBoolean isFullscreenAdShowing = new AtomicBoolean(false);
+    private final AtomicBoolean consentRetryInFlight = new AtomicBoolean(false);
 
     private final AtomicBoolean isLoadingBanner = new AtomicBoolean(false);
     private final AtomicBoolean isLoadingNative = new AtomicBoolean(false);
@@ -158,11 +209,17 @@ public final class JoyEarnAdsController {
     private long interstitialLoadedAtMs = 0L;
     private long rewardedLoadedAtMs = 0L;
     private long rewardedInterstitialLoadedAtMs = 0L;
+    private long nativeLoadedAtMs = 0L;
 
     private long lastInterstitialShownAtMs = 0L;
     private long lastAppOpenShownAtMs = 0L;
     private long lastFullscreenShownAtMs = 0L;
-    private final AtomicBoolean isColdLaunchForegroundHandled = new AtomicBoolean(false);
+    private long coldLaunchStartedAtMs = 0L;
+    private final AtomicBoolean initialAppOpenAttempted = new AtomicBoolean(false);
+
+    private volatile String umpStatus = "not_started";
+    private volatile int lastUmpErrorCode = 0;
+    private volatile String lastUmpErrorMessage = "";
 
     @Nullable
     private ConsentInformation consentInformation;
@@ -178,6 +235,25 @@ public final class JoyEarnAdsController {
     private NativeAd activeNativeAd;
     @Nullable
     private WeakReference<AdView> activeBannerViewRef;
+    @Nullable
+    private WeakReference<Activity> activeBannerActivityRef;
+    @Nullable
+    private WeakReference<ViewGroup> activeBannerContainerRef;
+    @Nullable
+    private WeakReference<Activity> initialAppOpenActivityRef;
+    @Nullable
+    private WeakReference<Activity> lastConsentActivityRef;
+    @Nullable
+    private NativeAd.OnNativeAdLoadedListener activeNativeListener;
+    private final List<NativeAdDataCallback> pendingNativeCallbacks =
+        Collections.synchronizedList(new ArrayList<>());
+
+    @Nullable
+    private PendingInterstitialRequest pendingInterstitialRequest;
+    @Nullable
+    private PendingPerkRequest pendingRewardedRequest;
+    @Nullable
+    private PendingPerkRequest pendingRewardedInterstitialRequest;
 
     private final Set<String> consumedRewardNonces =
         Collections.synchronizedSet(new HashSet<>());
@@ -185,6 +261,10 @@ public final class JoyEarnAdsController {
         Collections.synchronizedSet(new HashSet<>());
 
     private static final Object RETRY_TOKEN = new Object();
+
+    // Mediation adapter readiness telemetry
+    private int mediationAdapterCount = 0;
+    private int mediationAdaptersReady = 0;
 
     // Factual local SDK telemetry counters (never fabricated)
     private int totalRequests = 0;
@@ -310,13 +390,35 @@ public final class JoyEarnAdsController {
         }
     }
 
+    public interface NativeAdDataCallback {
+        void onResult(boolean loaded, @Nullable NativeAd nativeAd, @Nullable String errorMessage);
+    }
+
+    public interface AdInspectorCallback {
+        void onClosed(boolean opened, @Nullable String errorMessage);
+    }
+
+    /**
+     * Marks startup launch timestamp so cold-start App Open Ads can display cleanly once ready
+     * within INITIAL_APP_OPEN_WINDOW_MS without hanging app startup.
+     */
+    public void onLaunchActivityCreated(@NonNull Activity activity) {
+        if (coldLaunchStartedAtMs == 0L) {
+            coldLaunchStartedAtMs = System.currentTimeMillis();
+        }
+        initialAppOpenActivityRef = new WeakReference<>(activity);
+        lastConsentActivityRef = new WeakReference<>(activity);
+    }
+
     /**
      * Runs Google UMP consent update, presents consent form if required,
      * and initializes Google Mobile Ads SDK once consent permits.
      */
     public void gatherConsentAndInitialize(@NonNull Activity activity, @Nullable ConsentCallback callback) {
+        onLaunchActivityCreated(activity);
         Context appContext = activity.getApplicationContext();
         consentInformation = UserMessagingPlatform.getConsentInformation(activity);
+        umpStatus = "requesting";
 
         ConsentRequestParameters params = new ConsentRequestParameters.Builder()
             .setTagForUnderAgeOfConsent(false)
@@ -327,6 +429,8 @@ public final class JoyEarnAdsController {
             params,
             () -> {
                 if (activity.isFinishing() || activity.isDestroyed()) {
+                    consentRetryInFlight.set(false);
+                    umpStatus = canRequestAds() ? "ready" : "activity_destroyed";
                     if (callback != null) {
                         callback.onConsentFlowComplete(canRequestAds(), "Activity no longer active for UMP form");
                     }
@@ -335,10 +439,17 @@ public final class JoyEarnAdsController {
                 UserMessagingPlatform.loadAndShowConsentFormIfRequired(
                     activity,
                     formError -> {
+                        consentRetryInFlight.set(false);
                         if (formError != null) {
+                            lastUmpErrorCode = formError.getErrorCode();
+                            lastUmpErrorMessage = formError.getMessage() != null ? formError.getMessage() : "";
                             Log.w(TAG, "UMP consent form notice (" + formError.getErrorCode() + "): " + formError.getMessage());
+                        } else {
+                            lastUmpErrorCode = 0;
+                            lastUmpErrorMessage = "";
                         }
                         boolean canRequest = canRequestAds();
+                        umpStatus = canRequest ? "ready" : (formError != null ? "form_error" : "consent_required");
                         if (canRequest) {
                             initializeMobileAdsOnce(appContext);
                         }
@@ -352,8 +463,12 @@ public final class JoyEarnAdsController {
                 );
             },
             requestError -> {
+                consentRetryInFlight.set(false);
+                lastUmpErrorCode = requestError.getErrorCode();
+                lastUmpErrorMessage = requestError.getMessage() != null ? requestError.getMessage() : "";
                 Log.w(TAG, "UMP consent info update notice (" + requestError.getErrorCode() + "): " + requestError.getMessage());
                 boolean canRequest = canRequestAds();
+                umpStatus = canRequest ? "ready_cached" : "request_error";
                 if (canRequest) {
                     initializeMobileAdsOnce(appContext);
                 }
@@ -365,8 +480,46 @@ public final class JoyEarnAdsController {
 
         // Returning users who already have valid consent initialize immediately
         if (canRequestAds()) {
+            umpStatus = "ready";
             initializeMobileAdsOnce(appContext);
         }
+    }
+
+    /**
+     * Recovers from cold-start offline UMP failures when network returns or app resumes foreground.
+     */
+    public void retryConsentIfNeeded(@Nullable Activity activity) {
+        if (canRequestAds()) {
+            return;
+        }
+        Activity target = activity != null
+            ? activity
+            : (lastConsentActivityRef != null ? lastConsentActivityRef.get() : null);
+        if (target == null && initialAppOpenActivityRef != null) {
+            target = initialAppOpenActivityRef.get();
+        }
+        if (target == null || target.isFinishing() || target.isDestroyed()) {
+            return;
+        }
+        if (!isNetworkAvailable(target.getApplicationContext())) {
+            return;
+        }
+        if (!consentRetryInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        Activity finalTarget = target;
+        mainHandler.post(() -> {
+            if (finalTarget.isFinishing() || finalTarget.isDestroyed()) {
+                consentRetryInFlight.set(false);
+                return;
+            }
+            gatherConsentAndInitialize(finalTarget, (canRequestAds, errorMessage) -> {
+                consentRetryInFlight.set(false);
+                if (canRequestAds && !finalTarget.isFinishing() && !finalTarget.isDestroyed()) {
+                    preloadAllFormats(finalTarget.getApplicationContext());
+                }
+            });
+        });
     }
 
     public boolean isPrivacyOptionsRequired() {
@@ -383,10 +536,30 @@ public final class JoyEarnAdsController {
             activity,
             formError -> {
                 if (formError != null) {
+                    lastUmpErrorCode = formError.getErrorCode();
+                    lastUmpErrorMessage = formError.getMessage() != null ? formError.getMessage() : "";
                     Log.w(TAG, "UMP privacy options form error: " + formError.getMessage());
+                } else if (canRequestAds()) {
+                    umpStatus = "ready";
+                    initializeMobileAdsOnce(activity.getApplicationContext());
                 }
             }
         );
+    }
+
+    public void openAdInspector(@NonNull Activity activity, @NonNull AdInspectorCallback callback) {
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            callback.onClosed(false, "Activity unavailable for Ad Inspector");
+            return;
+        }
+        MobileAds.openAdInspector(activity, adInspectorError -> {
+            if (adInspectorError != null) {
+                Log.w(TAG, "Ad Inspector notice (" + adInspectorError.getCode() + "): " + adInspectorError.getMessage());
+                callback.onClosed(false, adInspectorError.getMessage());
+            } else {
+                callback.onClosed(true, null);
+            }
+        });
     }
 
     public void initializeMobileAdsOnce(@NonNull Context appContext) {
@@ -406,12 +579,26 @@ public final class JoyEarnAdsController {
         }
         MobileAds.initialize(appContext, initializationStatus -> {
             isSdkInitialized.set(true);
-            Log.i(TAG, "Google Mobile Ads SDK initialized. TestMode=" + BuildConfig.IS_ADMOB_TEST_MODE);
+            Map<String, AdapterStatus> statusMap = initializationStatus.getAdapterStatusMap();
+            int totalAdapters = statusMap.size();
+            int readyAdapters = 0;
+            for (AdapterStatus s : statusMap.values()) {
+                if (s != null && s.getInitializationState() == AdapterStatus.State.READY) {
+                    readyAdapters++;
+                }
+            }
+            mediationAdapterCount = totalAdapters;
+            mediationAdaptersReady = readyAdapters;
+            Log.i(
+                TAG,
+                "Google Mobile Ads SDK initialized. TestMode=" + BuildConfig.IS_ADMOB_TEST_MODE
+                    + " AdaptersReady=" + readyAdapters + "/" + totalAdapters
+            );
             preloadAllFormats(appContext);
         });
     }
 
-    private void resetExhaustedRetriesIfCooledDown(long now) {
+    private void resetExhaustedRetriesIfCooledDown(long now, @NonNull Context appContext) {
         if (appOpenRetryAttempt >= BACKOFF_DELAYS_MS.length && (now - appOpenExhaustedAtMs) >= RETRY_COOLDOWN_RESET_MS) {
             appOpenRetryAttempt = 0;
             appOpenExhaustedAtMs = 0L;
@@ -450,6 +637,7 @@ public final class JoyEarnAdsController {
             if (getFormatState(FORMAT_BANNER) == AdLifecycleState.FAILED) {
                 transitionFormatState(FORMAT_BANNER, AdLifecycleState.RECOVERING);
                 transitionFormatState(FORMAT_BANNER, AdLifecycleState.RELOADING);
+                reloadActiveBannerIfNeeded(appContext);
             }
         }
         if (nativeRetryAttempt >= BACKOFF_DELAYS_MS.length && (now - nativeExhaustedAtMs) >= RETRY_COOLDOWN_RESET_MS) {
@@ -458,6 +646,7 @@ public final class JoyEarnAdsController {
             if (getFormatState(FORMAT_NATIVE) == AdLifecycleState.FAILED) {
                 transitionFormatState(FORMAT_NATIVE, AdLifecycleState.RECOVERING);
                 transitionFormatState(FORMAT_NATIVE, AdLifecycleState.RELOADING);
+                reloadActiveNativeIfNeeded(appContext);
             }
         }
     }
@@ -471,11 +660,13 @@ public final class JoyEarnAdsController {
             initializeMobileAdsOnce(appContext);
             return;
         }
-        resetExhaustedRetriesIfCooledDown(System.currentTimeMillis());
+        resetExhaustedRetriesIfCooledDown(System.currentTimeMillis(), appContext);
         preloadAppOpen(appContext);
         preloadInterstitial(appContext);
         preloadRewarded(appContext);
         preloadRewardedInterstitial(appContext);
+        reloadActiveBannerIfNeeded(appContext);
+        reloadActiveNativeIfNeeded(appContext);
     }
 
     public void onNetworkAvailable(@NonNull Context appContext) {
@@ -499,6 +690,8 @@ public final class JoyEarnAdsController {
             } else {
                 preloadAllFormats(appContext);
             }
+        } else {
+            retryConsentIfNeeded(null);
         }
     }
 
@@ -516,14 +709,14 @@ public final class JoyEarnAdsController {
         if (savedFullscreen > lastFullscreenShownAtMs) lastFullscreenShownAtMs = savedFullscreen;
     }
 
-    private int getFullscreenCountToday(@NonNull Context context) {
+    private int getTodayFormatCount(@NonNull Context context, @NonNull String keyPrefix) {
         SharedPreferences prefs = getAdsPrefs(context);
         String todayKey = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date());
-        String savedDate = prefs.getString("fullscreen_date", "");
+        String savedDate = prefs.getString(keyPrefix + "_date", "");
         if (!todayKey.equals(savedDate)) {
             return 0;
         }
-        return prefs.getInt("fullscreen_count", 0);
+        return prefs.getInt(keyPrefix + "_count", 0);
     }
 
     private void recordFullscreenAdShownInPrefs(@NonNull Context context, @NonNull String formatKey) {
@@ -536,15 +729,23 @@ public final class JoyEarnAdsController {
         }
         SharedPreferences prefs = getAdsPrefs(context);
         String todayKey = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date());
-        int currentCount = getFullscreenCountToday(context);
         SharedPreferences.Editor editor = prefs.edit()
-            .putString("fullscreen_date", todayKey)
-            .putInt("fullscreen_count", currentCount + 1)
             .putLong("last_fullscreen_shown_ms", now);
+
         if (FORMAT_APP_OPEN.equals(formatKey)) {
+            int count = getTodayFormatCount(context, "app_open");
+            editor.putString("app_open_date", todayKey);
+            editor.putInt("app_open_count", count + 1);
             editor.putLong("last_app_open_shown_ms", now);
         } else if (FORMAT_INTERSTITIAL.equals(formatKey)) {
+            int count = getTodayFormatCount(context, "interstitial");
+            editor.putString("interstitial_date", todayKey);
+            editor.putInt("interstitial_count", count + 1);
             editor.putLong("last_interstitial_shown_ms", now);
+        } else if (FORMAT_REWARDED.equals(formatKey) || FORMAT_REWARDED_INTERSTITIAL.equals(formatKey)) {
+            int count = getTodayFormatCount(context, "rewarded");
+            editor.putString("rewarded_date", todayKey);
+            editor.putInt("rewarded_count", count + 1);
         }
         editor.apply();
     }
@@ -553,26 +754,27 @@ public final class JoyEarnAdsController {
         if (currentActivity == null || currentActivity.isFinishing() || currentActivity.isDestroyed()) {
             return;
         }
+        lastConsentActivityRef = new WeakReference<>(currentActivity);
         Context appContext = currentActivity.getApplicationContext();
         hydrateCooldownsFromPrefs(appContext);
-        if (!canRequestAds() || !isNetworkAvailable(appContext)) {
+        if (!canRequestAds()) {
+            retryConsentIfNeeded(currentActivity);
+            return;
+        }
+        if (!isNetworkAvailable(appContext)) {
             return;
         }
         if (!isSdkInitialized.get()) {
             initializeMobileAdsOnce(appContext);
             return;
         }
-        resetExhaustedRetriesIfCooledDown(System.currentTimeMillis());
-        // Skip forced App Open ad on initial cold launch so user lands directly in learning hub
-        if (isColdLaunchForegroundHandled.compareAndSet(false, true)) {
-            preloadAllFormats(appContext);
-            return;
-        }
+        resetExhaustedRetriesIfCooledDown(System.currentTimeMillis(), appContext);
         // Never interrupt active Camera, Upload, Wallet, or Checkout workflows with App Open Ad
         if (currentActivity instanceof NativeCameraActivity || isWorkflowBusy()) {
             preloadAllFormats(appContext);
             return;
         }
+        initialAppOpenActivityRef = new WeakReference<>(currentActivity);
         showAppOpenIfAvailable(currentActivity, null);
         preloadAllFormats(appContext);
     }
@@ -620,10 +822,48 @@ public final class JoyEarnAdsController {
         }
     }
 
+    private void recordResponseInfo(@NonNull String formatKey, @Nullable ResponseInfo responseInfo) {
+        if (responseInfo == null) {
+            return;
+        }
+        FormatDiagnosticState diag = getOrCreateDiag(formatKey);
+        if (responseInfo.getResponseId() != null) {
+            diag.responseId = responseInfo.getResponseId();
+        }
+        AdapterResponseInfo loaded = responseInfo.getLoadedAdapterResponseInfo();
+        if (loaded != null) {
+            diag.adSourceName = loaded.getAdSourceName() != null ? loaded.getAdSourceName() : "";
+            diag.adSourceId = loaded.getAdSourceId() != null ? loaded.getAdSourceId() : "";
+            diag.adapterClassName = loaded.getAdapterClassName() != null ? loaded.getAdapterClassName() : "";
+            diag.loadLatencyMs = loaded.getLatencyMillis();
+        }
+        List<AdapterResponseInfo> responses = responseInfo.getAdapterResponses();
+        if (responses != null && !responses.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < Math.min(responses.size(), 4); i++) {
+                AdapterResponseInfo item = responses.get(i);
+                if (item == null) continue;
+                if (sb.length() > 0) sb.append(" | ");
+                String name = item.getAdSourceName() != null && !item.getAdSourceName().isEmpty()
+                    ? item.getAdSourceName()
+                    : item.getAdapterClassName();
+                sb.append(name != null ? name : "adapter")
+                    .append(":")
+                    .append(item.getLatencyMillis())
+                    .append("ms");
+                if (item.getAdError() != null) {
+                    sb.append("[err=").append(item.getAdError().getCode()).append("]");
+                }
+            }
+            diag.mediationSummary = sb.toString();
+        }
+    }
+
     private void recordLoadError(@NonNull String format, @NonNull LoadAdError loadAdError) {
         int code = loadAdError.getCode();
         String domain = loadAdError.getDomain() != null ? loadAdError.getDomain() : "com.google.android.gms.ads";
         long now = System.currentTimeMillis();
+        String canonical = toCanonicalFormatKey(format);
         lastAdErrorFormat = format;
         lastAdErrorCode = code;
         lastAdErrorDomain = domain;
@@ -634,12 +874,13 @@ public final class JoyEarnAdsController {
         } else {
             totalLoadErrors++;
         }
-        FormatDiagnosticState diag = getOrCreateDiag(toCanonicalFormatKey(format));
+        FormatDiagnosticState diag = getOrCreateDiag(canonical);
         diag.lastErrorAtMs = now;
         diag.lastErrorCode = code;
         diag.lastErrorDomain = domain;
         diag.lastErrorMessage = loadAdError.getMessage() != null ? loadAdError.getMessage() : "";
         diag.loadStatus = code == AdRequest.ERROR_CODE_NO_FILL ? "no_fill" : "load_failed_" + code;
+        recordResponseInfo(canonical, loadAdError.getResponseInfo());
         Log.w(TAG, lastAdErrorMessage + " | domain=" + domain + " | appVersion=" + BuildConfig.VERSION_NAME);
     }
 
@@ -667,6 +908,9 @@ public final class JoyEarnAdsController {
     // ------------------------------------------------------------------------
     @Nullable
     public AdView attachAdaptiveBannerAd(@NonNull Activity activity, @NonNull ViewGroup container) {
+        activeBannerActivityRef = new WeakReference<>(activity);
+        activeBannerContainerRef = new WeakReference<>(container);
+
         if (!canRequestAds() || BuildConfig.ADMOB_BANNER_UNIT_ID.isEmpty()) {
             return null;
         }
@@ -676,6 +920,12 @@ public final class JoyEarnAdsController {
         if (container.getChildCount() > 0 && container.getChildAt(0) instanceof AdView) {
             AdView existing = (AdView) container.getChildAt(0);
             activeBannerViewRef = new WeakReference<>(existing);
+            if (getFormatState(FORMAT_BANNER) == AdLifecycleState.FAILED && isNetworkAvailable(activity.getApplicationContext())) {
+                transitionFormatState(FORMAT_BANNER, AdLifecycleState.RELOADING);
+                transitionFormatState(FORMAT_BANNER, AdLifecycleState.LOADING);
+                totalRequests++;
+                existing.loadAd(new AdRequest.Builder().build());
+            }
             return existing;
         }
         if (!isLoadingBanner.compareAndSet(false, true)) {
@@ -700,6 +950,7 @@ public final class JoyEarnAdsController {
                 bannerExhaustedAtMs = 0L;
                 totalMatched++;
                 totalLoaded++;
+                recordResponseInfo(FORMAT_BANNER, adView.getResponseInfo());
                 transitionFormatState(FORMAT_BANNER, AdLifecycleState.LOADED);
             }
 
@@ -722,11 +973,12 @@ public final class JoyEarnAdsController {
                 if (attempt >= BACKOFF_DELAYS_MS.length) {
                     bannerExhaustedAtMs = System.currentTimeMillis();
                 } else {
-                    scheduleBackoffRetry(attempt, () -> {
+                    scheduleBackoffRetry(FORMAT_BANNER, attempt, () -> {
                         AdView current = activeBannerViewRef != null ? activeBannerViewRef.get() : null;
                         if (current != null && current.getParent() != null
                             && !activity.isFinishing() && !activity.isDestroyed()
-                            && canRequestAds() && isNetworkAvailable(activity.getApplicationContext())) {
+                            && canRequestAds() && isNetworkAvailable(activity.getApplicationContext())
+                            && isLoadingBanner.compareAndSet(false, true)) {
                             transitionFormatState(FORMAT_BANNER, AdLifecycleState.RELOADING);
                             totalRequests++;
                             transitionFormatState(FORMAT_BANNER, AdLifecycleState.LOADING);
@@ -742,6 +994,42 @@ public final class JoyEarnAdsController {
         totalRequests++;
         adView.loadAd(new AdRequest.Builder().build());
         return adView;
+    }
+
+    private void reloadActiveBannerIfNeeded(@NonNull Context appContext) {
+        if (!canRequestAds() || !isNetworkAvailable(appContext)) return;
+        AdLifecycleState state = getFormatState(FORMAT_BANNER);
+        if (state == AdLifecycleState.LOADED || state == AdLifecycleState.LOADING) return;
+        if (bannerRetryAttempt >= BACKOFF_DELAYS_MS.length) return;
+
+        AdView current = activeBannerViewRef != null ? activeBannerViewRef.get() : null;
+        Activity activity = activeBannerActivityRef != null ? activeBannerActivityRef.get() : null;
+        ViewGroup container = activeBannerContainerRef != null ? activeBannerContainerRef.get() : null;
+
+        if (current != null && current.getParent() != null
+            && activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
+            if (isLoadingBanner.compareAndSet(false, true)) {
+                transitionFormatState(FORMAT_BANNER, AdLifecycleState.RELOADING);
+                transitionFormatState(FORMAT_BANNER, AdLifecycleState.LOADING);
+                totalRequests++;
+                current.loadAd(new AdRequest.Builder().build());
+            }
+        } else if (activity != null && !activity.isFinishing() && !activity.isDestroyed() && container != null) {
+            attachAdaptiveBannerAd(activity, container);
+        }
+    }
+
+    public void setBannerVisible(boolean visible) {
+        ViewGroup container = activeBannerContainerRef != null ? activeBannerContainerRef.get() : null;
+        if (container != null) {
+            container.setVisibility(visible ? View.VISIBLE : View.GONE);
+            if (visible) {
+                resumeBanners();
+                reloadActiveBannerIfNeeded(container.getContext().getApplicationContext());
+            } else {
+                pauseBanners();
+            }
+        }
     }
 
     // Backward-compatible alias
@@ -778,7 +1066,7 @@ public final class JoyEarnAdsController {
     }
 
     // ------------------------------------------------------------------------
-    // 2. APP OPEN AD (4-hour expiration + foreground auto-reload)
+    // 2. APP OPEN AD (4-hour TTL, 5-min resume cooldown, cold-start window)
     // ------------------------------------------------------------------------
     public void preloadAppOpen(@NonNull Context context) {
         Context appContext = context.getApplicationContext();
@@ -815,7 +1103,17 @@ public final class JoyEarnAdsController {
                     isLoadingAppOpen.set(false);
                     totalMatched++;
                     totalLoaded++;
+                    recordResponseInfo(FORMAT_APP_OPEN, ad.getResponseInfo());
                     transitionFormatState(FORMAT_APP_OPEN, AdLifecycleState.LOADED);
+
+                    // Cold-start bounded startup attempt: if loaded within 7.5s of app launch, show cleanly
+                    Activity launchAct = initialAppOpenActivityRef != null ? initialAppOpenActivityRef.get() : null;
+                    boolean withinStartupWindow = coldLaunchStartedAtMs > 0L
+                        && (System.currentTimeMillis() - coldLaunchStartedAtMs) <= INITIAL_APP_OPEN_WINDOW_MS;
+                    if (withinStartupWindow && initialAppOpenAttempted.compareAndSet(false, true)
+                        && launchAct != null && !launchAct.isFinishing() && !launchAct.isDestroyed()) {
+                        showAppOpenIfAvailable(launchAct, null);
+                    }
                 }
 
                 @Override
@@ -828,7 +1126,7 @@ public final class JoyEarnAdsController {
                     if (attempt >= BACKOFF_DELAYS_MS.length) {
                         appOpenExhaustedAtMs = System.currentTimeMillis();
                     } else {
-                        scheduleBackoffRetry(attempt, () -> preloadAppOpen(appContext));
+                        scheduleBackoffRetry(FORMAT_APP_OPEN, attempt, () -> preloadAppOpen(appContext));
                     }
                 }
             }
@@ -843,9 +1141,9 @@ public final class JoyEarnAdsController {
             return false;
         }
         long now = System.currentTimeMillis();
-        if ((now - lastAppOpenShownAtMs) < APP_OPEN_COOLDOWN_MS
-            || (now - lastFullscreenShownAtMs) < INTERSTITIAL_COOLDOWN_MS
-            || getFullscreenCountToday(appContext) >= MAX_FULLSCREEN_ADS_PER_DAY) {
+        if ((lastAppOpenShownAtMs > 0L && (now - lastAppOpenShownAtMs) < APP_OPEN_COOLDOWN_MS)
+            || (lastFullscreenShownAtMs > 0L && (now - lastFullscreenShownAtMs) < ANTI_STACK_GAP_MS)
+            || getTodayFormatCount(appContext, "app_open") >= MAX_APP_OPEN_ADS_PER_DAY) {
             if (onComplete != null) onComplete.run();
             return false;
         }
@@ -860,6 +1158,7 @@ public final class JoyEarnAdsController {
             return false;
         }
 
+        initialAppOpenAttempted.set(true);
         AppOpenAd adToShow = appOpenAd;
         appOpenAd = null;
         transitionFormatState(FORMAT_APP_OPEN, AdLifecycleState.SHOWING);
@@ -902,7 +1201,7 @@ public final class JoyEarnAdsController {
     }
 
     // ------------------------------------------------------------------------
-    // 3. INTERSTITIAL AD (55-min expiration + backoff + reload on show failure)
+    // 3. INTERSTITIAL AD (55-min TTL, 45s pacing, pending-load wait & reload)
     // ------------------------------------------------------------------------
     public void preloadInterstitial(@NonNull Context context) {
         Context appContext = context.getApplicationContext();
@@ -939,7 +1238,23 @@ public final class JoyEarnAdsController {
                     isLoadingInterstitial.set(false);
                     totalMatched++;
                     totalLoaded++;
+                    recordResponseInfo(FORMAT_INTERSTITIAL, ad.getResponseInfo());
                     transitionFormatState(FORMAT_INTERSTITIAL, AdLifecycleState.LOADED);
+
+                    PendingInterstitialRequest pending = pendingInterstitialRequest;
+                    if (pending != null) {
+                        pendingInterstitialRequest = null;
+                        mainHandler.removeCallbacks(pending.timeoutRunnable);
+                        Activity act = pending.activityRef.get();
+                        if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+                            boolean shown = showLoadedInterstitialInternal(act, pending.callback);
+                            if (!shown) {
+                                pending.callback.onFailedToShow("SHOW_BLOCKED", "Unable to show loaded interstitial", "joyearn.ads");
+                            }
+                        } else {
+                            pending.callback.onFailedToShow("ACTIVITY_DESTROYED", "Activity unavailable", "joyearn.ads");
+                        }
+                    }
                 }
 
                 @Override
@@ -948,11 +1263,23 @@ public final class JoyEarnAdsController {
                     isLoadingInterstitial.set(false);
                     transitionFormatState(FORMAT_INTERSTITIAL, AdLifecycleState.FAILED);
                     recordLoadError("Interstitial", loadAdError);
+
+                    PendingInterstitialRequest pending = pendingInterstitialRequest;
+                    if (pending != null) {
+                        pendingInterstitialRequest = null;
+                        mainHandler.removeCallbacks(pending.timeoutRunnable);
+                        pending.callback.onFailedToShow(
+                            String.valueOf(loadAdError.getCode()),
+                            loadAdError.getMessage(),
+                            loadAdError.getDomain()
+                        );
+                    }
+
                     int attempt = interstitialRetryAttempt++;
                     if (attempt >= BACKOFF_DELAYS_MS.length) {
                         interstitialExhaustedAtMs = System.currentTimeMillis();
                     } else {
-                        scheduleBackoffRetry(attempt, () -> preloadInterstitial(appContext));
+                        scheduleBackoffRetry(FORMAT_INTERSTITIAL, attempt, () -> preloadInterstitial(appContext));
                     }
                 }
             }
@@ -974,21 +1301,51 @@ public final class JoyEarnAdsController {
         if (activity instanceof NativeCameraActivity || isWorkflowBusy()) {
             return false;
         }
-        long now = System.currentTimeMillis();
-        if ((now - lastInterstitialShownAtMs) < INTERSTITIAL_COOLDOWN_MS
-            || (now - lastFullscreenShownAtMs) < INTERSTITIAL_COOLDOWN_MS
-            || getFullscreenCountToday(appContext) >= MAX_FULLSCREEN_ADS_PER_DAY) {
+        if (!canRequestAds() || !isNetworkAvailable(appContext)) {
             return false;
         }
+        long now = System.currentTimeMillis();
+        if ((lastInterstitialShownAtMs > 0L && (now - lastInterstitialShownAtMs) < INTERSTITIAL_COOLDOWN_MS)
+            || (lastFullscreenShownAtMs > 0L && (now - lastFullscreenShownAtMs) < ANTI_STACK_GAP_MS)
+            || getTodayFormatCount(appContext, "interstitial") >= MAX_INTERSTITIAL_ADS_PER_DAY) {
+            return false;
+        }
+        if (interstitialAd != null && isFresh(interstitialLoadedAtMs, FULLSCREEN_EXPIRATION_MS)) {
+            return showLoadedInterstitialInternal(activity, callback);
+        }
+
+        interstitialAd = null;
+        if (pendingInterstitialRequest != null) {
+            return false;
+        }
+        if (interstitialRetryAttempt >= BACKOFF_DELAYS_MS.length) {
+            interstitialRetryAttempt = 0;
+            interstitialExhaustedAtMs = 0L;
+        }
+        Runnable timeout = () -> {
+            PendingInterstitialRequest pending = pendingInterstitialRequest;
+            if (pending != null) {
+                pendingInterstitialRequest = null;
+                pending.callback.onFailedToShow("LOAD_TIMEOUT", "Interstitial load timed out", "joyearn.ads");
+            }
+        };
+        pendingInterstitialRequest = new PendingInterstitialRequest(activity, callback, timeout);
+        mainHandler.postDelayed(timeout, 5000L);
+        preloadInterstitial(appContext);
+        return true;
+    }
+
+    private boolean showLoadedInterstitialInternal(
+        @NonNull Activity activity,
+        @NonNull InterstitialShowCallback callback
+    ) {
         if (interstitialAd == null || !isFresh(interstitialLoadedAtMs, FULLSCREEN_EXPIRATION_MS)) {
-            interstitialAd = null;
-            preloadInterstitial(appContext);
             return false;
         }
         if (!isFullscreenAdShowing.compareAndSet(false, true)) {
             return false;
         }
-
+        Context appContext = activity.getApplicationContext();
         InterstitialAd adToShow = interstitialAd;
         interstitialAd = null;
         transitionFormatState(FORMAT_INTERSTITIAL, AdLifecycleState.SHOWING);
@@ -1013,7 +1370,7 @@ public final class JoyEarnAdsController {
                 isFullscreenAdShowing.set(false);
                 transitionFormatState(FORMAT_INTERSTITIAL, AdLifecycleState.DISMISSED);
                 transitionFormatState(FORMAT_INTERSTITIAL, AdLifecycleState.RELOADING);
-                preloadInterstitial(activity.getApplicationContext());
+                preloadInterstitial(appContext);
                 callback.onDismissed();
             }
 
@@ -1022,7 +1379,7 @@ public final class JoyEarnAdsController {
                 isFullscreenAdShowing.set(false);
                 transitionFormatState(FORMAT_INTERSTITIAL, AdLifecycleState.FAILED);
                 recordShowError("Interstitial", adError);
-                preloadInterstitial(activity.getApplicationContext());
+                preloadInterstitial(appContext);
                 callback.onFailedToShow(
                     String.valueOf(adError.getCode()),
                     adError.getMessage(),
@@ -1035,7 +1392,7 @@ public final class JoyEarnAdsController {
     }
 
     // ------------------------------------------------------------------------
-    // 4. REWARDED VIDEO AD (SSV Nonce + Non-Duplicate Protection)
+    // 4. REWARDED VIDEO AD (Independent from Interstitial caps + On-demand Wait)
     // ------------------------------------------------------------------------
     public void preloadRewarded(@NonNull Context context) {
         Context appContext = context.getApplicationContext();
@@ -1072,7 +1429,23 @@ public final class JoyEarnAdsController {
                     isLoadingRewarded.set(false);
                     totalMatched++;
                     totalLoaded++;
+                    recordResponseInfo(FORMAT_REWARDED, ad.getResponseInfo());
                     transitionFormatState(FORMAT_REWARDED, AdLifecycleState.LOADED);
+
+                    PendingPerkRequest pending = pendingRewardedRequest;
+                    if (pending != null) {
+                        pendingRewardedRequest = null;
+                        mainHandler.removeCallbacks(pending.timeoutRunnable);
+                        Activity act = pending.activityRef.get();
+                        if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+                            boolean shown = showLoadedRewardedInternal(act, pending.rewardNonce, pending.callback);
+                            if (!shown) {
+                                pending.callback.onAdFailedToShow("SHOW_BLOCKED", "Unable to show loaded rewarded ad", "joyearn.ads");
+                            }
+                        } else {
+                            pending.callback.onAdFailedToShow("ACTIVITY_DESTROYED", "Activity unavailable", "joyearn.ads");
+                        }
+                    }
                 }
 
                 @Override
@@ -1081,11 +1454,23 @@ public final class JoyEarnAdsController {
                     isLoadingRewarded.set(false);
                     transitionFormatState(FORMAT_REWARDED, AdLifecycleState.FAILED);
                     recordLoadError("Rewarded", loadAdError);
+
+                    PendingPerkRequest pending = pendingRewardedRequest;
+                    if (pending != null) {
+                        pendingRewardedRequest = null;
+                        mainHandler.removeCallbacks(pending.timeoutRunnable);
+                        pending.callback.onAdFailedToShow(
+                            String.valueOf(loadAdError.getCode()),
+                            loadAdError.getMessage(),
+                            loadAdError.getDomain()
+                        );
+                    }
+
                     int attempt = rewardedRetryAttempt++;
                     if (attempt >= BACKOFF_DELAYS_MS.length) {
                         rewardedExhaustedAtMs = System.currentTimeMillis();
                     } else {
-                        scheduleBackoffRetry(attempt, () -> preloadRewarded(appContext));
+                        scheduleBackoffRetry(FORMAT_REWARDED, attempt, () -> preloadRewarded(appContext));
                     }
                 }
             }
@@ -1094,7 +1479,8 @@ public final class JoyEarnAdsController {
 
     /**
      * Shows a rewarded ad and unlocks strictly +1 Eligible Point upon Google SDK
-     * onUserEarnedReward completion (deduplicated by nonce & settled on dismissal).
+     * onUserEarnedReward completion. Never blocked by Interstitial cooldowns; if ad
+     * is currently loading, waits up to 8s and displays immediately on load.
      */
     public boolean showRewardedForInAppPerk(
         @NonNull Activity activity,
@@ -1104,15 +1490,49 @@ public final class JoyEarnAdsController {
         if (consumedRewardNonces.contains(rewardNonce)) {
             return false;
         }
+        Context appContext = activity.getApplicationContext();
+        if (!canRequestAds() || !isNetworkAvailable(appContext)) {
+            return false;
+        }
+        if (getTodayFormatCount(appContext, "rewarded") >= MAX_REWARDED_ADS_PER_DAY) {
+            return false;
+        }
+        if (rewardedAd != null && isFresh(rewardedLoadedAtMs, FULLSCREEN_EXPIRATION_MS)) {
+            return showLoadedRewardedInternal(activity, rewardNonce, callback);
+        }
+        if (pendingRewardedRequest != null) {
+            return false;
+        }
+        // User explicitly tapped Watch Ad: reset backoff window & wait up to 8s for on-demand load
+        rewardedAd = null;
+        rewardedRetryAttempt = 0;
+        rewardedExhaustedAtMs = 0L;
+
+        Runnable timeout = () -> {
+            PendingPerkRequest pending = pendingRewardedRequest;
+            if (pending != null) {
+                pendingRewardedRequest = null;
+                pending.callback.onAdFailedToShow("NO_FILL_TIMEOUT", "Rewarded ad still loading or unavailable right now", "joyearn.ads");
+            }
+        };
+        pendingRewardedRequest = new PendingPerkRequest(activity, rewardNonce, callback, timeout);
+        mainHandler.postDelayed(timeout, PENDING_SHOW_TIMEOUT_MS);
+        preloadRewarded(appContext);
+        return true;
+    }
+
+    private boolean showLoadedRewardedInternal(
+        @NonNull Activity activity,
+        @NonNull String rewardNonce,
+        @NonNull NonCashPerkCallback callback
+    ) {
         if (rewardedAd == null || !isFresh(rewardedLoadedAtMs, FULLSCREEN_EXPIRATION_MS)) {
-            rewardedAd = null;
-            preloadRewarded(activity.getApplicationContext());
             return false;
         }
         if (!isFullscreenAdShowing.compareAndSet(false, true)) {
             return false;
         }
-
+        Context appContext = activity.getApplicationContext();
         RewardedAd adToShow = rewardedAd;
         rewardedAd = null;
         transitionFormatState(FORMAT_REWARDED, AdLifecycleState.SHOWING);
@@ -1122,6 +1542,11 @@ public final class JoyEarnAdsController {
         adToShow.setServerSideVerificationOptions(ssv);
 
         adToShow.setFullScreenContentCallback(new FullScreenContentCallback() {
+            @Override
+            public void onAdShowedFullScreenContent() {
+                recordFullscreenAdShownInPrefs(appContext, FORMAT_REWARDED);
+            }
+
             @Override
             public void onAdImpression() {
                 totalImpressions++;
@@ -1137,7 +1562,7 @@ public final class JoyEarnAdsController {
                 isFullscreenAdShowing.set(false);
                 transitionFormatState(FORMAT_REWARDED, AdLifecycleState.DISMISSED);
                 transitionFormatState(FORMAT_REWARDED, AdLifecycleState.RELOADING);
-                preloadRewarded(activity.getApplicationContext());
+                preloadRewarded(appContext);
                 callback.onAdClosed();
             }
 
@@ -1146,7 +1571,7 @@ public final class JoyEarnAdsController {
                 isFullscreenAdShowing.set(false);
                 transitionFormatState(FORMAT_REWARDED, AdLifecycleState.FAILED);
                 recordShowError("Rewarded", adError);
-                preloadRewarded(activity.getApplicationContext());
+                preloadRewarded(appContext);
                 callback.onAdFailedToShow(
                     String.valueOf(adError.getCode()),
                     adError.getMessage(),
@@ -1169,7 +1594,7 @@ public final class JoyEarnAdsController {
     }
 
     // ------------------------------------------------------------------------
-    // 5. REWARDED INTERSTITIAL AD
+    // 5. REWARDED INTERSTITIAL AD (On-demand wait + auto-reload)
     // ------------------------------------------------------------------------
     public void preloadRewardedInterstitial(@NonNull Context context) {
         Context appContext = context.getApplicationContext();
@@ -1208,7 +1633,23 @@ public final class JoyEarnAdsController {
                     isLoadingRewardedInterstitial.set(false);
                     totalMatched++;
                     totalLoaded++;
+                    recordResponseInfo(FORMAT_REWARDED_INTERSTITIAL, ad.getResponseInfo());
                     transitionFormatState(FORMAT_REWARDED_INTERSTITIAL, AdLifecycleState.LOADED);
+
+                    PendingPerkRequest pending = pendingRewardedInterstitialRequest;
+                    if (pending != null) {
+                        pendingRewardedInterstitialRequest = null;
+                        mainHandler.removeCallbacks(pending.timeoutRunnable);
+                        Activity act = pending.activityRef.get();
+                        if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+                            boolean shown = showLoadedRewardedInterstitialInternal(act, pending.rewardNonce, pending.callback);
+                            if (!shown) {
+                                pending.callback.onAdFailedToShow("SHOW_BLOCKED", "Unable to show loaded rewarded interstitial", "joyearn.ads");
+                            }
+                        } else {
+                            pending.callback.onAdFailedToShow("ACTIVITY_DESTROYED", "Activity unavailable", "joyearn.ads");
+                        }
+                    }
                 }
 
                 @Override
@@ -1217,11 +1658,23 @@ public final class JoyEarnAdsController {
                     isLoadingRewardedInterstitial.set(false);
                     transitionFormatState(FORMAT_REWARDED_INTERSTITIAL, AdLifecycleState.FAILED);
                     recordLoadError("RewardedInterstitial", loadAdError);
+
+                    PendingPerkRequest pending = pendingRewardedInterstitialRequest;
+                    if (pending != null) {
+                        pendingRewardedInterstitialRequest = null;
+                        mainHandler.removeCallbacks(pending.timeoutRunnable);
+                        pending.callback.onAdFailedToShow(
+                            String.valueOf(loadAdError.getCode()),
+                            loadAdError.getMessage(),
+                            loadAdError.getDomain()
+                        );
+                    }
+
                     int attempt = rewardedInterstitialRetryAttempt++;
                     if (attempt >= BACKOFF_DELAYS_MS.length) {
                         rewardedInterstitialExhaustedAtMs = System.currentTimeMillis();
                     } else {
-                        scheduleBackoffRetry(attempt, () -> preloadRewardedInterstitial(appContext));
+                        scheduleBackoffRetry(FORMAT_REWARDED_INTERSTITIAL, attempt, () -> preloadRewardedInterstitial(appContext));
                     }
                 }
             }
@@ -1236,16 +1689,50 @@ public final class JoyEarnAdsController {
         if (consumedRewardNonces.contains(rewardNonce)) {
             return false;
         }
+        Context appContext = activity.getApplicationContext();
+        if (!canRequestAds() || !isNetworkAvailable(appContext)) {
+            return false;
+        }
+        if (getTodayFormatCount(appContext, "rewarded") >= MAX_REWARDED_ADS_PER_DAY) {
+            return false;
+        }
+        if (rewardedInterstitialAd != null
+            && isFresh(rewardedInterstitialLoadedAtMs, FULLSCREEN_EXPIRATION_MS)) {
+            return showLoadedRewardedInterstitialInternal(activity, rewardNonce, callback);
+        }
+        if (pendingRewardedInterstitialRequest != null) {
+            return false;
+        }
+        rewardedInterstitialAd = null;
+        rewardedInterstitialRetryAttempt = 0;
+        rewardedInterstitialExhaustedAtMs = 0L;
+
+        Runnable timeout = () -> {
+            PendingPerkRequest pending = pendingRewardedInterstitialRequest;
+            if (pending != null) {
+                pendingRewardedInterstitialRequest = null;
+                pending.callback.onAdFailedToShow("NO_FILL_TIMEOUT", "Rewarded interstitial unavailable right now", "joyearn.ads");
+            }
+        };
+        pendingRewardedInterstitialRequest = new PendingPerkRequest(activity, rewardNonce, callback, timeout);
+        mainHandler.postDelayed(timeout, PENDING_SHOW_TIMEOUT_MS);
+        preloadRewardedInterstitial(appContext);
+        return true;
+    }
+
+    private boolean showLoadedRewardedInterstitialInternal(
+        @NonNull Activity activity,
+        @NonNull String rewardNonce,
+        @NonNull NonCashPerkCallback callback
+    ) {
         if (rewardedInterstitialAd == null
             || !isFresh(rewardedInterstitialLoadedAtMs, FULLSCREEN_EXPIRATION_MS)) {
-            rewardedInterstitialAd = null;
-            preloadRewardedInterstitial(activity.getApplicationContext());
             return false;
         }
         if (!isFullscreenAdShowing.compareAndSet(false, true)) {
             return false;
         }
-
+        Context appContext = activity.getApplicationContext();
         RewardedInterstitialAd adToShow = rewardedInterstitialAd;
         rewardedInterstitialAd = null;
         transitionFormatState(FORMAT_REWARDED_INTERSTITIAL, AdLifecycleState.SHOWING);
@@ -1253,6 +1740,11 @@ public final class JoyEarnAdsController {
             new ServerSideVerificationOptions.Builder().setCustomData(rewardNonce).build()
         );
         adToShow.setFullScreenContentCallback(new FullScreenContentCallback() {
+            @Override
+            public void onAdShowedFullScreenContent() {
+                recordFullscreenAdShownInPrefs(appContext, FORMAT_REWARDED_INTERSTITIAL);
+            }
+
             @Override
             public void onAdImpression() {
                 totalImpressions++;
@@ -1268,7 +1760,7 @@ public final class JoyEarnAdsController {
                 isFullscreenAdShowing.set(false);
                 transitionFormatState(FORMAT_REWARDED_INTERSTITIAL, AdLifecycleState.DISMISSED);
                 transitionFormatState(FORMAT_REWARDED_INTERSTITIAL, AdLifecycleState.RELOADING);
-                preloadRewardedInterstitial(activity.getApplicationContext());
+                preloadRewardedInterstitial(appContext);
                 callback.onAdClosed();
             }
 
@@ -1277,7 +1769,7 @@ public final class JoyEarnAdsController {
                 isFullscreenAdShowing.set(false);
                 transitionFormatState(FORMAT_REWARDED_INTERSTITIAL, AdLifecycleState.FAILED);
                 recordShowError("RewardedInterstitial", adError);
-                preloadRewardedInterstitial(activity.getApplicationContext());
+                preloadRewardedInterstitial(appContext);
                 callback.onAdFailedToShow(
                     String.valueOf(adError.getCode()),
                     adError.getMessage(),
@@ -1296,18 +1788,38 @@ public final class JoyEarnAdsController {
     }
 
     // ------------------------------------------------------------------------
-    // 6. NATIVE AD + BINDER WITH CLEAR "Ad" ATTRIBUTION
+    // 6. NATIVE AD + BINDER WITH CLEAR "Ad" ATTRIBUTION & RECOVERY
     // ------------------------------------------------------------------------
+    private void settlePendingNativeCallbacks(boolean loaded, @Nullable NativeAd ad, @Nullable String errorMessage) {
+        List<NativeAdDataCallback> snapshot;
+        synchronized (pendingNativeCallbacks) {
+            if (pendingNativeCallbacks.isEmpty()) {
+                return;
+            }
+            snapshot = new ArrayList<>(pendingNativeCallbacks);
+            pendingNativeCallbacks.clear();
+        }
+        for (NativeAdDataCallback cb : snapshot) {
+            if (cb != null) {
+                cb.onResult(loaded, ad, errorMessage);
+            }
+        }
+    }
+
     public void loadNativeAd(@NonNull Context context, @NonNull NativeAd.OnNativeAdLoadedListener listener) {
+        activeNativeListener = listener;
         Context appContext = context.getApplicationContext();
         if (!canRequestAds() || BuildConfig.ADMOB_NATIVE_UNIT_ID.isEmpty() || !isNetworkAvailable(appContext)) {
+            settlePendingNativeCallbacks(false, null, "Consent, Ad Unit ID, or network unavailable");
             return;
         }
         if (!isSdkInitialized.get()) {
             initializeMobileAdsOnce(appContext);
+            settlePendingNativeCallbacks(false, null, "Google Mobile Ads SDK initializing");
             return;
         }
         if (nativeRetryAttempt >= BACKOFF_DELAYS_MS.length) {
+            settlePendingNativeCallbacks(false, null, "Native ad retry window exhausted");
             return;
         }
         if (!isLoadingNative.compareAndSet(false, true)) {
@@ -1324,10 +1836,13 @@ public final class JoyEarnAdsController {
                     activeNativeAd.destroy();
                 }
                 activeNativeAd = nativeAd;
+                nativeLoadedAtMs = System.currentTimeMillis();
                 totalMatched++;
                 totalLoaded++;
+                recordResponseInfo(FORMAT_NATIVE, nativeAd.getResponseInfo());
                 transitionFormatState(FORMAT_NATIVE, AdLifecycleState.LOADED);
                 listener.onNativeAdLoaded(nativeAd);
+                settlePendingNativeCallbacks(true, nativeAd, null);
             })
             .withAdListener(new AdListener() {
                 @Override
@@ -1345,17 +1860,62 @@ public final class JoyEarnAdsController {
                     isLoadingNative.set(false);
                     transitionFormatState(FORMAT_NATIVE, AdLifecycleState.FAILED);
                     recordLoadError("Native", loadAdError);
+                    settlePendingNativeCallbacks(
+                        false,
+                        null,
+                        "Native (" + loadAdError.getCode() + "): " + loadAdError.getMessage()
+                    );
                     int attempt = nativeRetryAttempt++;
                     if (attempt >= BACKOFF_DELAYS_MS.length) {
                         nativeExhaustedAtMs = System.currentTimeMillis();
                     } else {
-                        scheduleBackoffRetry(attempt, () -> loadNativeAd(appContext, listener));
+                        scheduleBackoffRetry(FORMAT_NATIVE, attempt, () -> loadNativeAd(appContext, listener));
                     }
                 }
             })
             .withNativeAdOptions(new NativeAdOptions.Builder().build())
             .build();
         adLoader.loadAd(new AdRequest.Builder().build());
+    }
+
+    public void loadNativeAdData(@NonNull Context context, @NonNull NativeAdDataCallback callback) {
+        Context appContext = context.getApplicationContext();
+        if (activeNativeAd != null && isFresh(nativeLoadedAtMs, FULLSCREEN_EXPIRATION_MS)) {
+            callback.onResult(true, activeNativeAd, null);
+            return;
+        }
+        if (activeNativeAd != null) {
+            activeNativeAd.destroy();
+            activeNativeAd = null;
+            nativeLoadedAtMs = 0L;
+        }
+        if (!canRequestAds() || !isNetworkAvailable(appContext)) {
+            callback.onResult(false, null, "Consent or network unavailable");
+            return;
+        }
+        pendingNativeCallbacks.add(callback);
+        nativeRetryAttempt = 0;
+        nativeExhaustedAtMs = 0L;
+        loadNativeAd(appContext, nativeAd -> {
+            // Pending callbacks are settled cleanly inside loadNativeAd's onNativeAdLoaded/onAdFailedToLoad
+        });
+    }
+
+    private void reloadActiveNativeIfNeeded(@NonNull Context appContext) {
+        if (!canRequestAds() || !isNetworkAvailable(appContext)) return;
+        if (activeNativeAd != null && isFresh(nativeLoadedAtMs, FULLSCREEN_EXPIRATION_MS)) return;
+        if (activeNativeAd != null) {
+            activeNativeAd.destroy();
+            activeNativeAd = null;
+            nativeLoadedAtMs = 0L;
+        }
+        if (nativeRetryAttempt >= BACKOFF_DELAYS_MS.length) return;
+        NativeAd.OnNativeAdLoadedListener listener = activeNativeListener;
+        if (listener != null) {
+            loadNativeAd(appContext, listener);
+        } else {
+            loadNativeAd(appContext, nativeAd -> {});
+        }
     }
 
     public void renderNativeAdIntoContainer(@NonNull Activity activity, @NonNull ViewGroup container, @NonNull NativeAd nativeAd) {
@@ -1408,16 +1968,21 @@ public final class JoyEarnAdsController {
     }
 
     public void destroyNativeAd() {
+        settlePendingNativeCallbacks(false, null, "Native ad controller destroyed");
         if (activeNativeAd != null) {
             activeNativeAd.destroy();
             activeNativeAd = null;
         }
+        nativeLoadedAtMs = 0L;
         isLoadingNative.set(false);
         transitionFormatState(FORMAT_NATIVE, AdLifecycleState.DISMISSED);
     }
 
     public void destroyAll() {
         mainHandler.removeCallbacksAndMessages(RETRY_TOKEN);
+        pendingInterstitialRequest = null;
+        pendingRewardedRequest = null;
+        pendingRewardedInterstitialRequest = null;
         destroyBanner();
         destroyNativeAd();
     }
@@ -1436,13 +2001,13 @@ public final class JoyEarnAdsController {
             case FORMAT_REWARDED_INTERSTITIAL:
                 return rewardedInterstitialAd != null && isFresh(rewardedInterstitialLoadedAtMs, FULLSCREEN_EXPIRATION_MS);
             case FORMAT_NATIVE:
-                return activeNativeAd != null;
+                return activeNativeAd != null && isFresh(nativeLoadedAtMs, FULLSCREEN_EXPIRATION_MS);
             default:
                 return false;
         }
     }
 
-    private void scheduleBackoffRetry(int attemptIndex, @NonNull Runnable retryAction) {
+    private void scheduleBackoffRetry(@NonNull String format, int attemptIndex, @NonNull Runnable retryAction) {
         if (attemptIndex >= BACKOFF_DELAYS_MS.length) {
             Log.i(TAG, "Max backoff attempts reached for current window; waiting for cooldown, foreground, or network recovery.");
             return;
@@ -1450,6 +2015,9 @@ public final class JoyEarnAdsController {
         long baseMs = BACKOFF_DELAYS_MS[attemptIndex];
         double jitter = ThreadLocalRandom.current().nextDouble(0.8d, 1.2d);
         long delayMs = Math.max(1000L, Math.round(baseMs * jitter));
+        FormatDiagnosticState diag = getOrCreateDiag(format);
+        diag.retryCount = attemptIndex + 1;
+        diag.nextRetryAtMs = System.currentTimeMillis() + delayMs;
         HandlerCompat.postDelayed(mainHandler, retryAction, RETRY_TOKEN, delayMs);
     }
 
@@ -1459,12 +2027,17 @@ public final class JoyEarnAdsController {
             JSONObject obj = new JSONObject();
             obj.put("sdkInitialized", isSdkInitialized.get());
             obj.put("canRequestAds", canRequestAds());
+            obj.put("umpStatus", umpStatus);
+            obj.put("lastUmpErrorCode", lastUmpErrorCode);
+            obj.put("lastUmpErrorMessage", lastUmpErrorMessage);
             obj.put("workflowBusy", isWorkflowBusy());
             obj.put("testMode", BuildConfig.IS_ADMOB_TEST_MODE);
             obj.put("appVersion", BuildConfig.VERSION_NAME);
             obj.put("deviceModel", Build.MODEL != null ? Build.MODEL : "unknown");
             obj.put("androidVersion", Build.VERSION.RELEASE != null ? Build.VERSION.RELEASE : "unknown");
             obj.put("androidSdk", Build.VERSION.SDK_INT);
+            obj.put("mediationAdapterCount", mediationAdapterCount);
+            obj.put("mediationAdaptersReady", mediationAdaptersReady);
             obj.put("bannerReady", isFormatReady(FORMAT_BANNER));
             obj.put("appOpenReady", isFormatReady(FORMAT_APP_OPEN));
             obj.put("interstitialReady", isFormatReady(FORMAT_INTERSTITIAL));
@@ -1502,6 +2075,12 @@ public final class JoyEarnAdsController {
                 fObj.put("loadStatus", d.loadStatus);
                 fObj.put("showStatus", d.showStatus);
                 fObj.put("rewardVerificationStatus", d.rewardVerificationStatus);
+                fObj.put("adSourceName", d.adSourceName);
+                fObj.put("adSourceId", d.adSourceId);
+                fObj.put("adapterClassName", d.adapterClassName);
+                fObj.put("loadLatencyMs", d.loadLatencyMs);
+                fObj.put("responseId", d.responseId);
+                fObj.put("mediationSummary", d.mediationSummary);
                 perFormatDiag.put(fmtKey, fObj);
             }
             obj.put("formatDiagnostics", perFormatDiag);

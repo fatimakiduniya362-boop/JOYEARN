@@ -19,10 +19,17 @@ import {
   Trash2,
   Clapperboard,
   Heart,
+  MessageCircle,
+  Lock,
+  Globe,
+  Send,
+  Loader2,
 } from 'lucide-react';
 import { AppUser, VideoContent } from '../types';
 import {
   VlogItem,
+  ReelComment,
+  VlogCommentsFetchResult,
   VlogCategory,
   VLOG_CATEGORIES,
   VLOG_REPORT_REASONS,
@@ -38,6 +45,11 @@ import {
   checkVlogContentSafety,
   toggleVlogLike,
   getUserLikedVlogIds,
+  getVlogComments,
+  addVlogComment,
+  deleteVlogComment,
+  reportVlogComment,
+  updateVlogCommentPrivacy,
 } from '../services/vlogService';
 import { generateVideoThumbnail, getVideoMetadata } from '../services/videoStorageService';
 import { CommunitySafetyModal } from './CommunitySafetyModal';
@@ -63,7 +75,7 @@ interface VlogsSectionProps {
   onOpenAuth?: () => void;
   initialTab?: 'videos' | 'vlogs';
   videos?: VideoContent[];
-  onEarnPoints?: (points: number, reason: string) => void;
+  onEarnPoints?: (points: number, reason: string) => void | Promise<unknown>;
   onToggleOffline?: (videoId: string) => void;
   watchedVideoIds?: string[];
   onCompleteVideo?: (videoId: string) => void;
@@ -72,6 +84,7 @@ interface VlogsSectionProps {
   onOpenNotifications?: () => void;
   onOpenProfile?: () => void;
   unreadNotificationCount?: number;
+  hasAdFree?: boolean;
 }
 
 export const VlogsSection: React.FC<VlogsSectionProps> = ({
@@ -92,6 +105,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
   onOpenNotifications,
   onOpenProfile,
   unreadNotificationCount = 0,
+  hasAdFree = false,
 }) => {
   const { success, warning } = useHaptics();
 
@@ -130,6 +144,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
   const [vlogTitle, setVlogTitle] = useState('');
   const [vlogDesc, setVlogDesc] = useState('');
   const [vlogCat, setVlogCat] = useState<VlogCategory>('other');
+  const [shareCommentPrivacy, setShareCommentPrivacy] = useState<'public' | 'private'>('public');
   const [hasPermission, setHasPermission] = useState(true);
   const [showMoreOptions, setShowMoreOptions] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -153,6 +168,17 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
   const [blockedCreatorMessage, setBlockedCreatorMessage] = useState<string | null>(null);
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
   const [likingId, setLikingId] = useState<string | null>(null);
+
+  // Comments Drawer & Privacy State
+  const [commentVlog, setCommentVlog] = useState<VlogItem | null>(null);
+  const [commentsList, setCommentsList] = useState<ReelComment[]>([]);
+  const [commentsMeta, setCommentsMeta] = useState<VlogCommentsFetchResult | null>(null);
+  const [loadingComments, setLoadingComments] = useState(false);
+  const [commentInput, setCommentInput] = useState('');
+  const [commentError, setCommentError] = useState<string | null>(null);
+  const [submittingComment, setSubmittingComment] = useState(false);
+  const [updatingPrivacyId, setUpdatingPrivacyId] = useState<string | null>(null);
+  const [actionToast, setActionToast] = useState<string | null>(null);
 
   // Load feed on open or tab change
   const loadFeed = async (forceRefresh = false) => {
@@ -201,6 +227,158 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
       }
     } finally {
       setLikingId(null);
+    }
+  };
+
+  const showToast = (msg: string) => {
+    setActionToast(msg);
+    window.setTimeout(() => {
+      setActionToast((curr) => (curr === msg ? null : curr));
+    }, 2600);
+  };
+
+  const openCommentsDrawer = async (vlog: VlogItem) => {
+    soundService.playClick();
+    setCommentVlog(vlog);
+    setCommentInput('');
+    setCommentError(null);
+    setCommentsList([]);
+    setCommentsMeta(null);
+    setLoadingComments(true);
+    try {
+      const res = await getVlogComments(vlog.id, currentUser?.uid, vlog);
+      setCommentsMeta(res);
+      setCommentsList(res.comments);
+    } finally {
+      setLoadingComments(false);
+    }
+  };
+
+  const handleSubmitVlogComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!commentVlog || submittingComment) return;
+    if (!currentUser?.uid || currentUser.uid === 'guest') {
+      setCommentError('Please sign in with Google to comment.');
+      onOpenAuth?.();
+      return;
+    }
+    setSubmittingComment(true);
+    setCommentError(null);
+    try {
+      const res = await addVlogComment({
+        vlogId: commentVlog.id,
+        uid: currentUser.uid,
+        authorName: currentUser.displayName || 'Community Learner',
+        authorPhotoURL: currentUser.photoURL || '',
+        text: commentInput,
+        vlogHint: commentVlog,
+      });
+      if (!res.success || !res.comment) {
+        warning();
+        setCommentError(res.error || 'Could not post comment.');
+        return;
+      }
+      success();
+      setCommentInput('');
+      const updatedCount =
+        typeof res.commentCount === 'number' ? res.commentCount : commentsList.length + 1;
+      setCommentsList((prev) => [res.comment!, ...prev]);
+      setCommentsMeta((prev) => (prev ? { ...prev, totalCount: updatedCount } : prev));
+      setVlogs((prev) =>
+        prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
+      );
+      setMyVlogs((prev) =>
+        prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
+      );
+      setCommentVlog((curr) => (curr ? { ...curr, commentCount: updatedCount } : curr));
+    } finally {
+      setSubmittingComment(false);
+    }
+  };
+
+  const handleDeleteVlogComment = async (comment: ReelComment) => {
+    if (!commentVlog || !currentUser?.uid || currentUser.uid === 'guest') return;
+    soundService.playClick();
+    const res = await deleteVlogComment({
+      vlogId: commentVlog.id,
+      commentId: comment.id,
+      requesterUid: currentUser.uid,
+    });
+    if (!res.success) {
+      warning();
+      setCommentError(res.error || 'Could not delete comment.');
+      return;
+    }
+    const updatedCount =
+      typeof res.commentCount === 'number' ? res.commentCount : Math.max(0, commentsList.length - 1);
+    setCommentsList((prev) => prev.filter((c) => c.id !== comment.id));
+    setCommentsMeta((prev) => (prev ? { ...prev, totalCount: updatedCount } : prev));
+    setVlogs((prev) =>
+      prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
+    );
+    setMyVlogs((prev) =>
+      prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
+    );
+    showToast('Comment deleted.');
+  };
+
+  const handleReportVlogComment = async (comment: ReelComment) => {
+    if (!commentVlog || !currentUser?.uid || currentUser.uid === 'guest') {
+      onOpenAuth?.();
+      return;
+    }
+    soundService.playClick();
+    const res = await reportVlogComment({
+      vlogId: commentVlog.id,
+      commentId: comment.id,
+      reporterUid: currentUser.uid,
+      reason: 'offensive language',
+    });
+    if (res.autoHidden) {
+      setCommentsList((prev) => prev.filter((c) => c.id !== comment.id));
+      showToast('Comment hidden after multiple safety reports.');
+    } else {
+      showToast('Comment reported for safety review.');
+    }
+  };
+
+  const handleToggleVlogCommentPrivacy = async (
+    vlog: VlogItem,
+    nextPrivacy: 'public' | 'private'
+  ) => {
+    if (!currentUser?.uid || currentUser.uid === 'guest' || updatingPrivacyId === vlog.id) return;
+    if (vlog.uid !== currentUser.uid) return;
+    soundService.playClick();
+    setUpdatingPrivacyId(vlog.id);
+    try {
+      const res = await updateVlogCommentPrivacy({
+        vlogId: vlog.id,
+        ownerUid: currentUser.uid,
+        commentPrivacy: nextPrivacy,
+      });
+      if (!res.success) {
+        warning();
+        showToast(res.error || 'Could not update comment privacy.');
+        return;
+      }
+      success();
+      setVlogs((prev) =>
+        prev.map((v) => (v.id === vlog.id ? { ...v, commentPrivacy: nextPrivacy } : v))
+      );
+      setMyVlogs((prev) =>
+        prev.map((v) => (v.id === vlog.id ? { ...v, commentPrivacy: nextPrivacy } : v))
+      );
+      setCommentVlog((curr) =>
+        curr && curr.id === vlog.id ? { ...curr, commentPrivacy: nextPrivacy } : curr
+      );
+      setCommentsMeta((curr) => (curr ? { ...curr, privacy: nextPrivacy } : curr));
+      showToast(
+        nextPrivacy === 'private'
+          ? 'Comments set to Private (Only you can read comments; vlog stays Public).'
+          : 'Comments set to Public.'
+      );
+    } finally {
+      setUpdatingPrivacyId(null);
     }
   };
 
@@ -454,6 +632,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
       const res = await submitVlog({
         uid: currentUser.uid,
         creatorName: currentUser.displayName || 'Community Learner',
+        creatorPhotoURL: currentUser.photoURL || '',
         title: vlogTitle,
         description: vlogDesc,
         category: vlogCat,
@@ -464,6 +643,8 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
         duration: videoDuration || undefined,
         isShort: isShortVideo,
         fileSizeMb: videoSizeMb || undefined,
+        visibility: 'public',
+        commentPrivacy: shareCommentPrivacy,
         onUploadProgress: (pct) => setUploadProgress(Math.min(100, Math.max(0, Math.round(pct)))),
       });
 
@@ -475,9 +656,10 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
         setYoutubeUrl('');
         setVlogTitle('');
         setVlogDesc('');
+        setShareCommentPrivacy('public');
         handleClearNativeVideo();
         setHasPermission(true);
-        await loadMySubmittedVlogs();
+        await Promise.all([loadFeed(true), loadMySubmittedVlogs()]);
         setTimeout(() => {
           setSubmitSuccess(null);
           setActiveTab('myVlogs');
@@ -553,6 +735,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
           onOpenLiveCamera={onOpenLiveCamera}
           onOpenAuth={onOpenAuth}
           refreshTrigger={refreshTrigger}
+          hasAdFree={hasAdFree}
           onOpenCommunityUpload={() => {
             setMainSection('vlogs');
             setActiveTab('share');
@@ -674,6 +857,12 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
           <div className="bg-amber-950/90 border-b border-amber-800 px-4 py-2 text-xs text-amber-200 flex items-center gap-2 shrink-0 animate-fadeIn">
             <Ban className="w-4 h-4 text-amber-400 shrink-0" />
             <span>{blockedCreatorMessage}</span>
+          </div>
+        )}
+        {actionToast && (
+          <div className="bg-emerald-950/95 border-b border-emerald-700/70 px-4 py-2 text-xs text-emerald-200 flex items-center gap-2 shrink-0 animate-fadeIn">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{actionToast}</span>
           </div>
         )}
 
@@ -984,8 +1173,8 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                                 </span>
                               </div>
 
-                              {/* Actions: Real Synchronized Like + Reel + Report + Block */}
-                              <div className="flex items-center gap-2 shrink-0">
+                              {/* Actions: Real Synchronized Like + Comments + Owner Privacy + Reel + Report + Block */}
+                              <div className="flex items-center gap-1.5 flex-wrap justify-end shrink-0">
                                 <motion.button
                                   type="button"
                                   disabled={likingId === vlog.id}
@@ -1005,6 +1194,50 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                                   />
                                   <span className="tabular-nums">{vlog.likeCount || 0}</span>
                                 </motion.button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => openCommentsDrawer(vlog)}
+                                  className={`px-2 py-1 rounded-full flex items-center gap-1 text-[11px] font-black transition-all tap-bounce border ${
+                                    vlog.commentPrivacy === 'private'
+                                      ? 'bg-slate-900 text-amber-300 border-amber-500/40'
+                                      : 'bg-slate-900 text-slate-300 hover:text-pink-300 border-slate-800'
+                                  }`}
+                                  title={
+                                    vlog.commentPrivacy === 'private'
+                                      ? 'Comments are private'
+                                      : 'View & post comments'
+                                  }
+                                >
+                                  {vlog.commentPrivacy === 'private' ? (
+                                    <Lock className="w-3 h-3 text-amber-400" />
+                                  ) : (
+                                    <MessageCircle className="w-3.5 h-3.5" />
+                                  )}
+                                  <span className="tabular-nums">{vlog.commentCount || 0}</span>
+                                </button>
+
+                                {currentUser?.uid && currentUser.uid === vlog.uid && (
+                                  <button
+                                    type="button"
+                                    disabled={updatingPrivacyId === vlog.id}
+                                    onClick={() =>
+                                      handleToggleVlogCommentPrivacy(
+                                        vlog,
+                                        vlog.commentPrivacy === 'private' ? 'public' : 'private'
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-full bg-slate-900 border border-slate-700 hover:border-pink-500 text-[10px] font-bold text-pink-300 flex items-center gap-1"
+                                    title="Toggle Comment Privacy"
+                                  >
+                                    {vlog.commentPrivacy === 'private' ? (
+                                      <Lock className="w-2.5 h-2.5" />
+                                    ) : (
+                                      <Globe className="w-2.5 h-2.5" />
+                                    )}
+                                    <span>{vlog.commentPrivacy === 'private' ? 'Private' : 'Public'}</span>
+                                  </button>
+                                )}
 
                                 {vlog.isShort && (
                                   <button
@@ -1217,6 +1450,40 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                   />
                 </div>
 
+                {/* 3. Comment Privacy Control (Video stays Public) */}
+                <div className="p-3 rounded-2xl border border-slate-800 bg-slate-950/80 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-black text-slate-200">Comment Privacy</span>
+                    <span className="text-[10px] text-emerald-400 font-bold">Vlog stays Public</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShareCommentPrivacy('public')}
+                      className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                        shareCommentPrivacy === 'public'
+                          ? 'bg-pink-600 text-white border-pink-500'
+                          : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      <Globe className="w-3.5 h-3.5" />
+                      <span>Public Comments</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShareCommentPrivacy('private')}
+                      className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                        shareCommentPrivacy === 'private'
+                          ? 'bg-amber-600 text-white border-amber-500'
+                          : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Private (Only Me)</span>
+                    </button>
+                  </div>
+                </div>
+
                 {/* Optional Advanced Options (YouTube Link, Category, Format) */}
                 <div className="rounded-2xl border border-slate-800 bg-slate-950/70 overflow-hidden">
                   <button
@@ -1426,8 +1693,8 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                           <span>{new Date(item.createdAt).toLocaleDateString()}</span>
                         </div>
 
-                        {/* Status Badge */}
-                        <div className="pt-1">
+                        {/* Status & Owner Comment Privacy Control */}
+                        <div className="pt-1 flex flex-wrap items-center gap-1.5">
                           {item.status === 'pending' && (
                             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-950 text-amber-300 border border-amber-800">
                               <Clock className="w-2.5 h-2.5" />
@@ -1452,6 +1719,43 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                               )}
                             </div>
                           )}
+
+                          <button
+                            type="button"
+                            disabled={updatingPrivacyId === item.id}
+                            onClick={() =>
+                              handleToggleVlogCommentPrivacy(
+                                item,
+                                item.commentPrivacy === 'private' ? 'public' : 'private'
+                              )
+                            }
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border transition-colors ${
+                              item.commentPrivacy === 'private'
+                                ? 'bg-amber-950 text-amber-300 border-amber-700 hover:bg-amber-900'
+                                : 'bg-slate-900 text-pink-300 border-slate-700 hover:border-pink-500'
+                            }`}
+                            title="Switch comment privacy anytime without hiding your public vlog"
+                          >
+                            {item.commentPrivacy === 'private' ? (
+                              <Lock className="w-2.5 h-2.5" />
+                            ) : (
+                              <Globe className="w-2.5 h-2.5" />
+                            )}
+                            <span>
+                              {item.commentPrivacy === 'private'
+                                ? 'Private Comments (Tap for Public)'
+                                : 'Public Comments (Tap for Private)'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => openCommentsDrawer(item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-900 text-slate-300 hover:text-white border border-slate-700"
+                          >
+                            <MessageCircle className="w-2.5 h-2.5" />
+                            <span>Comments ({item.commentCount || 0})</span>
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -1531,6 +1835,188 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                   Submit Report
                 </button>
               </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Comments Drawer Modal with Comment Privacy Enforcement */}
+      {commentVlog && (
+        <div
+          className="fixed inset-0 z-60 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/75 backdrop-blur-xs"
+          onClick={() => setCommentVlog(null)}
+        >
+          <div
+            className="bg-slate-900 border border-slate-700 rounded-t-3xl sm:rounded-3xl max-w-md w-full max-h-[80vh] flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2 bg-slate-950">
+              <div className="min-w-0">
+                <h4 className="font-black text-sm text-white truncate">
+                  Comments ({commentsMeta?.totalCount ?? commentVlog.commentCount ?? commentsList.length})
+                </h4>
+                <p className="text-[11px] text-slate-400 truncate">{commentVlog.title}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCommentVlog(null)}
+                className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {currentUser?.uid && currentUser.uid === commentVlog.uid && (
+              <div className="px-4 py-2.5 bg-slate-950/70 border-b border-slate-800 flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-slate-200 flex items-center gap-1.5">
+                  {(commentsMeta?.privacy ?? commentVlog.commentPrivacy) === 'private' ? (
+                    <Lock className="w-3.5 h-3.5 text-amber-400" />
+                  ) : (
+                    <Globe className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
+                  <span>
+                    {(commentsMeta?.privacy ?? commentVlog.commentPrivacy) === 'private'
+                      ? 'Private Comments (Only You)'
+                      : 'Public Comments'}
+                  </span>
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={updatingPrivacyId === commentVlog.id}
+                    onClick={() => handleToggleVlogCommentPrivacy(commentVlog, 'public')}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border ${
+                      (commentsMeta?.privacy ?? commentVlog.commentPrivacy ?? 'public') === 'public'
+                        ? 'bg-pink-600 text-white border-pink-500'
+                        : 'bg-slate-900 text-slate-300 border-slate-700'
+                    }`}
+                  >
+                    Public
+                  </button>
+                  <button
+                    type="button"
+                    disabled={updatingPrivacyId === commentVlog.id}
+                    onClick={() => handleToggleVlogCommentPrivacy(commentVlog, 'private')}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border ${
+                      (commentsMeta?.privacy ?? commentVlog.commentPrivacy) === 'private'
+                        ? 'bg-amber-600 text-white border-amber-500'
+                        : 'bg-slate-900 text-slate-300 border-slate-700'
+                    }`}
+                  >
+                    Private
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {loadingComments ? (
+                <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-400">
+                  <Loader2 className="w-4 h-4 animate-spin text-pink-500" />
+                  <span>Loading comments...</span>
+                </div>
+              ) : commentsMeta && !commentsMeta.canView ? (
+                <div className="py-8 px-4 rounded-2xl bg-slate-950 border border-slate-800 text-center space-y-2">
+                  <Lock className="w-6 h-6 text-amber-400 mx-auto" />
+                  <p className="text-xs font-black text-white">Comments are private for this vlog.</p>
+                  <p className="text-[11px] text-slate-400">
+                    Only the vlog owner can read or manage comments here.
+                  </p>
+                </div>
+              ) : commentsList.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-400">
+                  No comments yet. Be the first to share a kind comment!
+                </div>
+              ) : (
+                commentsList.map((c) => {
+                  const canDelete =
+                    Boolean(currentUser?.uid) &&
+                    (currentUser!.uid === c.uid || currentUser!.uid === commentVlog.uid);
+                  return (
+                    <div key={c.id} className="flex items-start gap-2.5 bg-slate-950/60 p-2.5 rounded-2xl border border-slate-800/80">
+                      {c.authorPhotoURL ? (
+                        <img
+                          src={c.authorPhotoURL}
+                          alt={c.authorName}
+                          className="w-7 h-7 rounded-full object-cover border border-pink-500/40 shrink-0"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="w-7 h-7 rounded-full bg-gradient-to-tr from-indigo-500 to-purple-500 flex items-center justify-center text-[11px] font-black text-white shrink-0">
+                          {c.authorName.charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-[11px] min-w-0">
+                            <span className="font-bold text-slate-200 truncate">{c.authorName}</span>
+                            <span className="text-slate-600">·</span>
+                            <span className="text-slate-500 shrink-0">
+                              {new Date(c.createdAt).toLocaleDateString()}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteVlogComment(c)}
+                                className="text-slate-400 hover:text-rose-400 p-1"
+                                title="Delete comment"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                            {currentUser?.uid && currentUser.uid !== c.uid && (
+                              <button
+                                type="button"
+                                onClick={() => handleReportVlogComment(c)}
+                                className="text-slate-400 hover:text-amber-400 p-1"
+                                title="Report inappropriate comment"
+                              >
+                                <Flag className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <p className="text-xs text-slate-300 mt-0.5 leading-relaxed break-words">
+                          {c.text}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {(!commentsMeta || commentsMeta.canPost) && (
+              <form
+                onSubmit={handleSubmitVlogComment}
+                className="p-3 border-t border-slate-800 bg-slate-950 space-y-2 shrink-0"
+              >
+                {commentError && (
+                  <p className="text-[11px] text-rose-400 font-semibold px-1">{commentError}</p>
+                )}
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    disabled={submittingComment}
+                    value={commentInput}
+                    onChange={(e) => setCommentInput(e.target.value.slice(0, 400))}
+                    placeholder={
+                      currentUser ? 'Add a family-friendly comment...' : 'Sign in to post a comment'
+                    }
+                    className="flex-1 min-h-[40px] bg-slate-900 border border-slate-700 focus:border-rose-500 rounded-xl px-3 text-xs text-white placeholder-slate-500 outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={submittingComment}
+                    className="min-h-[40px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center justify-center gap-1 disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{submittingComment ? '...' : 'Post'}</span>
+                  </button>
+                </div>
+              </form>
             )}
           </div>
         </div>
