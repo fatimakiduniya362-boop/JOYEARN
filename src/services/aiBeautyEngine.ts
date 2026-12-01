@@ -464,8 +464,13 @@ export function renderBeautyFrame(params: {
   ctx.save();
   ctx.clearRect(0, 0, width, height);
 
-  // Draw base frame with color grading filter
-  ctx.filter = buildCssFilterString(state);
+  // Draw base frame with color grading filter (guarded for browsers lacking ctx.filter)
+  const hasFilterProp = typeof ctx.filter === 'string';
+  if (hasFilterProp) {
+    try {
+      ctx.filter = buildCssFilterString(state);
+    } catch {}
+  }
   ctx.save();
   if (mirrored) {
     ctx.translate(width, 0);
@@ -475,7 +480,22 @@ export function renderBeautyFrame(params: {
     ctx.drawImage(video, dx, dy, dw, dh);
   }
   ctx.restore();
-  ctx.filter = 'none';
+  if (hasFilterProp) {
+    try {
+      ctx.filter = 'none';
+    } catch {}
+  }
+
+  // Exposure fallback when browser lacks ctx.filter support
+  if (!hasFilterProp && state.exposureBias !== 0) {
+    ctx.save();
+    ctx.fillStyle =
+      state.exposureBias > 0
+        ? `rgba(255,255,255,${Math.min(0.28, state.exposureBias * 0.008).toFixed(3)})`
+        : `rgba(0,0,0,${Math.min(0.35, Math.abs(state.exposureBias) * 0.01).toFixed(3)})`;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+  }
 
   const anchors = landmarks ? computeFaceAnchors(landmarks, { dx, dy, dw, dh }, mirrored) : null;
 
@@ -495,7 +515,12 @@ export function renderBeautyFrame(params: {
       if (sctx) {
         sctx.clearRect(0, 0, width, height);
         const blurPx = Math.max(1.5, Math.min(8, smoothStrength * 6.5));
-        sctx.filter = `blur(${blurPx.toFixed(1)}px) brightness(${(1 + beauty.glow * 0.08 * intensity).toFixed(2)})`;
+        const sctxHasFilter = typeof sctx.filter === 'string';
+        if (sctxHasFilter) {
+          try {
+            sctx.filter = `blur(${blurPx.toFixed(1)}px) brightness(${(1 + beauty.glow * 0.08 * intensity).toFixed(2)})`;
+          } catch {}
+        }
         sctx.save();
         if (mirrored) {
           sctx.translate(width, 0);
@@ -505,7 +530,11 @@ export function renderBeautyFrame(params: {
           sctx.drawImage(video, dx, dy, dw, dh);
         }
         sctx.restore();
-        sctx.filter = 'none';
+        if (sctxHasFilter) {
+          try {
+            sctx.filter = 'none';
+          } catch {}
+        }
 
         ctx.save();
         if (anchors) {

@@ -48,7 +48,17 @@ export const VLOG_CATEGORIES: { id: VlogCategory; label: string; icon: string }[
   { id: 'other', label: 'Other Educational', icon: '✨' },
 ];
 
+import { apiFetch, ChunkedUploadController, uploadThumbnailToServer } from './platformApiService';
 import { saveVideoBlob, getVideoBlobUrl, generateVideoThumbnail } from './videoStorageService';
+
+function withVlogFirestoreTimeout<T>(promise: Promise<T>, label: string, ms = 2500): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error(`firestore_timeout:${label}`)), ms)
+    ),
+  ]);
+}
 
 export interface VlogItem {
   id: string;
@@ -58,17 +68,22 @@ export interface VlogItem {
   title: string; // max 120 characters
   description: string; // max 400 characters
   category: VlogCategory;
+  hashtags?: string[];
+  captionsText?: string;
   videoId?: string; // YouTube ID (Completely Optional)
   thumbnail: string;
-  status: 'pending' | 'approved' | 'rejected';
-  visibility?: 'public' | 'private';
+  status: 'pending' | 'approved' | 'rejected' | 'removed';
+  visibility?: 'public' | 'private' | 'unlisted';
   commentPrivacy?: 'public' | 'private';
+  processingStatus?: 'uploading' | 'processing' | 'ready' | 'failed';
   reportCount: number;
   createdAt: string;
+  updatedAt?: string;
   rejectionReason?: string;
   // Native video extensions
   videoType?: 'youtube' | 'upload' | 'recorded';
   nativeMediaId?: string;
+  mediaId?: string;
   videoUrl?: string;
   duration?: string;
   isShort?: boolean;
@@ -76,6 +91,8 @@ export interface VlogItem {
   flaggedForReview?: boolean;
   likeCount?: number;
   commentCount?: number;
+  viewCount?: number;
+  totalWatchSeconds?: number;
   audioTrack?: string;
 }
 
@@ -690,6 +707,8 @@ export async function submitVlog(data: {
   title: string;
   description: string;
   category: VlogCategory;
+  hashtags?: string[];
+  captionsText?: string;
   videoId?: string;
   videoType?: 'youtube' | 'upload' | 'recorded';
   nativeMediaId?: string;
@@ -699,11 +718,12 @@ export async function submitVlog(data: {
   duration?: string;
   isShort?: boolean;
   fileSizeMb?: number;
-  visibility?: 'public' | 'private';
+  visibility?: 'public' | 'private' | 'unlisted';
   commentPrivacy?: 'public' | 'private';
+  uploadController?: ChunkedUploadController;
   onUploadProgress?: (percent: number) => void;
+  onUploadStatusChange?: (status: 'uploading' | 'paused' | 'processing' | 'ready' | 'cancelled' | 'error') => void;
 }): Promise<{ success: boolean; vlog?: VlogItem; error?: string }> {
-  // 0. Require authenticated account for real cloud publishing
   if (!data.uid || data.uid === 'guest') {
     return {
       success: false,
@@ -711,7 +731,6 @@ export async function submitVlog(data: {
     };
   }
 
-  // 1. Check daily limit (max 5 per day for active creators)
   if (getSubmissionsCountToday() >= 5) {
     return {
       success: false,
@@ -719,7 +738,6 @@ export async function submitVlog(data: {
     };
   }
 
-  // 2. Strict Community Safety Guidelines Check
   const safety = checkVlogContentSafety(data.title, data.description);
   if (!safety.isSafe) {
     return {
@@ -728,10 +746,13 @@ export async function submitVlog(data: {
     };
   }
 
-  // 3. Video Source Check
   const cleanVideoId = data.videoId ? data.videoId.trim() : '';
   const hasYouTube = cleanVideoId.length === 11;
-  const hasNativeVideo = Boolean(data.videoBlob || data.nativeMediaId || (data.videoUrl && data.videoUrl.startsWith('https://')));
+  const hasNativeVideo = Boolean(
+    data.videoBlob ||
+      data.nativeMediaId ||
+      (data.videoUrl && (data.videoUrl.startsWith('https://') || data.videoUrl.startsWith('/api/v1/media/')))
+  );
 
   if (!hasYouTube && !hasNativeVideo) {
     return {
@@ -746,10 +767,12 @@ export async function submitVlog(data: {
   const vlogId = `vlog_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const mediaId = data.nativeMediaId || (data.videoBlob ? `native_${vlogId}` : undefined);
 
-  // 4. Upload native/recorded video to Firebase Cloud Storage (REAL cloud upload)
   let cloudVideoUrl: string | undefined =
-    data.videoUrl && data.videoUrl.startsWith('https://') ? data.videoUrl : undefined;
+    data.videoUrl && (data.videoUrl.startsWith('https://') || data.videoUrl.startsWith('/api/v1/media/'))
+      ? data.videoUrl
+      : undefined;
   let uploadedStoragePath: string | null = null;
+  let serverMediaId: string | undefined;
 
   if (data.videoBlob) {
     const fileForValidation =
@@ -779,48 +802,68 @@ export async function submitVlog(data: {
       mimeType: data.videoBlob.type || 'video/mp4',
     });
 
+    // Prefer resumable chunked Express backend when controller is active or Cloud Storage unavailable
+    let chunkUploadErr: any = null;
     try {
-      cloudVideoUrl = await uploadVideoToCloudStorage(
+      const controller = data.uploadController || new ChunkedUploadController();
+      const serverUpload = await controller.uploadBlob(
         data.videoBlob,
-        data.uid,
-        vlogId,
-        data.onUploadProgress
+        fileForValidation.name,
+        {
+          onProgress: (pct) => data.onUploadProgress?.(pct),
+          onStatusChange: (st) => data.onUploadStatusChange?.(st),
+        }
       );
-      uploadedStoragePath = buildVlogStoragePath(data.uid, vlogId, data.videoBlob.type);
-      safeLog('Upload', 'info', 'video_storage_uploaded', { vlogId });
-    } catch (uploadErr: any) {
-      const code = uploadErr?.code || '';
-      safeLog('Upload', 'error', 'video_storage_upload_failed', { vlogId, code });
-      if (code === 'storage/unauthorized') {
-        return {
-          success: false,
-          error: 'Cloud Storage upload was denied by Firebase Storage rules. Please enable authenticated write access to public_vlogs/ in Firebase Console Storage Rules.',
-        };
+      cloudVideoUrl = serverUpload.videoUrl;
+      serverMediaId = serverUpload.mediaId;
+      safeLog('Upload', 'info', 'video_server_chunk_uploaded', { vlogId });
+    } catch (err: any) {
+      chunkUploadErr = err;
+      if (String(err?.message || '').toLowerCase().includes('cancelled')) {
+        return { success: false, error: 'Upload cancelled.' };
       }
-      return {
-        success: false,
-        error: `Video upload failed: ${uploadErr?.message || 'Could not upload to cloud storage.'}`,
-      };
     }
 
-    // Also cache locally in IndexedDB for instant offline replay by the uploader
+    if (!cloudVideoUrl) {
+      try {
+        cloudVideoUrl = await uploadVideoToCloudStorage(
+          data.videoBlob,
+          data.uid,
+          vlogId,
+          data.onUploadProgress
+        );
+        uploadedStoragePath = buildVlogStoragePath(data.uid, vlogId, data.videoBlob.type);
+        data.onUploadStatusChange?.('ready');
+        safeLog('Upload', 'info', 'video_storage_uploaded', { vlogId });
+      } catch (uploadErr: any) {
+        const code = uploadErr?.code || '';
+        safeLog('Upload', 'error', 'video_storage_upload_failed', { vlogId, code });
+        return {
+          success: false,
+          error:
+            chunkUploadErr?.message ||
+            uploadErr?.message ||
+            'Video upload failed. Please check your connection and try again.',
+        };
+      }
+    }
+
     if (mediaId) {
       try {
         await saveVideoBlob(mediaId, data.videoBlob, data.videoBlob.type);
-      } catch {
-        // Non-blocking local cache
-      }
+      } catch {}
     }
   }
 
-  // Determine thumbnail (extract real frame from videoBlob when caller omitted thumbnailUrl)
   let thumbnail = data.thumbnailUrl || '';
   if (!thumbnail && data.videoBlob && typeof document !== 'undefined') {
     try {
       thumbnail = await generateVideoThumbnail(data.videoBlob);
-    } catch {
-      // Fall back to category poster below
-    }
+    } catch {}
+  }
+  if (thumbnail && thumbnail.startsWith('data:image/')) {
+    const serverThumb = await uploadThumbnailToServer(thumbnail).catch(() => null);
+    if (serverThumb) thumbnail = serverThumb;
   }
   if (!thumbnail) {
     if (hasYouTube) {
@@ -831,12 +874,18 @@ export async function submitVlog(data: {
   }
 
   const videoType = data.videoType || (hasYouTube ? 'youtube' : 'upload');
-  // Cloud-uploaded videos that passed safety moderation publish immediately to the shared public community feed;
-  // external YouTube links remain pending admin review unless explicitly pre-approved.
   const initialStatus: 'approved' | 'pending' = cloudVideoUrl ? 'approved' : 'pending';
-  const visibility: 'public' | 'private' = data.visibility === 'private' ? 'private' : 'public';
+  const visibility: 'public' | 'private' | 'unlisted' =
+    data.visibility === 'private' ? 'private' : data.visibility === 'unlisted' ? 'unlisted' : 'public';
   const commentPrivacy: 'public' | 'private' =
     data.commentPrivacy === 'private' ? 'private' : 'public';
+  const cleanHashtags = Array.from(
+    new Set(
+      (data.hashtags || [])
+        .map((h) => h.trim().toLowerCase())
+        .filter((h) => /^#[a-z0-9_]{2,32}$/.test(h))
+    )
+  ).slice(0, 12);
 
   const newVlog: VlogItem = {
     id: vlogId,
@@ -846,9 +895,12 @@ export async function submitVlog(data: {
     title: cleanTitle,
     description: cleanDesc,
     category: data.category,
+    hashtags: cleanHashtags,
+    captionsText: data.captionsText?.trim().slice(0, 2000),
     videoId: hasYouTube ? cleanVideoId : undefined,
     videoType,
     nativeMediaId: mediaId,
+    mediaId: serverMediaId,
     videoUrl: cloudVideoUrl,
     thumbnail,
     duration: data.duration,
@@ -857,79 +909,86 @@ export async function submitVlog(data: {
     status: initialStatus,
     visibility,
     commentPrivacy,
+    processingStatus: 'ready',
     reportCount: 0,
     likeCount: 0,
     commentCount: 0,
+    viewCount: 0,
+    totalWatchSeconds: 0,
     createdAt: new Date().toISOString(),
   };
 
-  // 5. Persist metadata to Firestore (MUST succeed before reporting published)
+  // Persist to Express backend API + Firestore dual-sync cleanly
+  let persistedRemote = false;
+  const serverPost = await apiFetch<{ vlog: VlogItem }>('/api/v1/vlogs', {
+    method: 'POST',
+    requireAuth: true,
+    body: JSON.stringify(newVlog),
+  });
+  if (serverPost.ok && serverPost.data?.vlog) {
+    persistedRemote = true;
+  }
+
   const db = getFirestoreDB();
-  if (!db) {
-    if (uploadedStoragePath) {
-      const storage = getFirebaseStorage();
-      if (storage) {
-        await deleteObject(storageRef(storage, uploadedStoragePath)).catch(() => {});
-        safeLog('Upload', 'warn', 'video_storage_rollback_no_db', { vlogId });
+  if (db) {
+    try {
+      const docRef = doc(db, 'vlogs', vlogId);
+      const firestorePayload: Record<string, any> = {
+        id: newVlog.id,
+        uid: newVlog.uid,
+        creatorName: newVlog.creatorName,
+        creatorPhotoURL: newVlog.creatorPhotoURL || '',
+        title: newVlog.title,
+        description: newVlog.description,
+        category: newVlog.category,
+        hashtags: cleanHashtags,
+        videoType: newVlog.videoType,
+        thumbnail: newVlog.thumbnail,
+        status: newVlog.status,
+        visibility: newVlog.visibility,
+        commentPrivacy: newVlog.commentPrivacy,
+        processingStatus: 'ready',
+        reportCount: 0,
+        likeCount: 0,
+        commentCount: 0,
+        isShort: Boolean(newVlog.isShort),
+        createdAt: newVlog.createdAt,
+        createdAtServer: serverTimestamp(),
+      };
+      if (cloudVideoUrl && cloudVideoUrl.startsWith('https://')) {
+        firestorePayload.videoUrl = cloudVideoUrl;
+      }
+      if (hasYouTube) firestorePayload.videoId = cleanVideoId;
+      if (newVlog.duration) firestorePayload.duration = newVlog.duration;
+      if (typeof newVlog.fileSizeMb === 'number') firestorePayload.fileSizeMb = newVlog.fileSizeMb;
+      if (newVlog.captionsText) firestorePayload.captionsText = newVlog.captionsText;
+
+      if (firestorePayload.videoUrl || firestorePayload.videoId) {
+        await setDoc(docRef, firestorePayload);
+        persistedRemote = true;
+      }
+    } catch (err: any) {
+      if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
+      if (!persistedRemote) {
+        if (uploadedStoragePath) {
+          const storage = getFirebaseStorage();
+          if (storage) {
+            await deleteObject(storageRef(storage, uploadedStoragePath)).catch(() => {});
+          }
+        }
+        return {
+          success: false,
+          error: `Could not save video to community feed: ${err?.message || 'Firestore write failed.'}`,
+        };
       }
     }
+  } else if (!persistedRemote) {
     return {
       success: false,
       error: 'Database is not available. Please check your connection and try again.',
     };
   }
 
-  try {
-    const docRef = doc(db, 'vlogs', vlogId);
-    // Clean undefined keys before Firestore write
-    const firestorePayload: Record<string, any> = {
-      id: newVlog.id,
-      uid: newVlog.uid,
-      creatorName: newVlog.creatorName,
-      creatorPhotoURL: newVlog.creatorPhotoURL || '',
-      title: newVlog.title,
-      description: newVlog.description,
-      category: newVlog.category,
-      videoType: newVlog.videoType,
-      thumbnail: newVlog.thumbnail,
-      status: newVlog.status,
-      visibility: newVlog.visibility,
-      commentPrivacy: newVlog.commentPrivacy,
-      reportCount: 0,
-      likeCount: 0,
-      commentCount: 0,
-      isShort: Boolean(newVlog.isShort),
-      createdAt: newVlog.createdAt,
-      createdAtServer: serverTimestamp(),
-    };
-    if (cloudVideoUrl) firestorePayload.videoUrl = cloudVideoUrl;
-    if (hasYouTube) firestorePayload.videoId = cleanVideoId;
-    if (newVlog.duration) firestorePayload.duration = newVlog.duration;
-    if (typeof newVlog.fileSizeMb === 'number') firestorePayload.fileSizeMb = newVlog.fileSizeMb;
-
-    await setDoc(docRef, firestorePayload);
-    safeLog('Upload', 'info', 'video_firestore_published', {
-      vlogId,
-      status: newVlog.status,
-      visibility,
-      commentPrivacy,
-    });
-  } catch (err: any) {
-    if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
-    if (uploadedStoragePath) {
-      const storage = getFirebaseStorage();
-      if (storage) {
-        await deleteObject(storageRef(storage, uploadedStoragePath)).catch(() => {});
-        safeLog('Upload', 'warn', 'video_storage_rollback_firestore_failed', { vlogId });
-      }
-    }
-    return {
-      success: false,
-      error: `Could not save video to community feed: ${err?.message || 'Firestore write failed.'}`,
-    };
-  }
-
-  // Update local mirror & clear feed cache only AFTER real cloud publish succeeded
   const mirror = getLocalMirrorVlogs();
   mirror.unshift(newVlog);
   saveLocalMirrorVlogs(mirror);
@@ -1032,7 +1091,7 @@ export async function getUserLikedVlogIds(uid: string, vlogIds: string[]): Promi
 function isPublicFeedEligible(item: VlogItem | null | undefined, blocked: string[]): item is VlogItem {
   if (!item) return false;
   if (item.status !== 'approved') return false;
-  if (item.visibility === 'private') return false;
+  if (item.visibility === 'private' || item.visibility === 'unlisted') return false;
   if ((item.reportCount || 0) >= 3) return false;
   if (blocked.includes(item.uid)) return false;
   return true;
@@ -1042,11 +1101,13 @@ function normalizeVlogDoc(raw: Partial<VlogItem>, docId: string): VlogItem {
   return {
     ...(raw as VlogItem),
     id: docId,
-    visibility: raw.visibility === 'private' ? 'private' : 'public',
+    visibility: raw.visibility === 'private' ? 'private' : raw.visibility === 'unlisted' ? 'unlisted' : 'public',
     commentPrivacy: raw.commentPrivacy === 'private' ? 'private' : 'public',
     likeCount: typeof raw.likeCount === 'number' ? raw.likeCount : 0,
     commentCount: typeof raw.commentCount === 'number' ? raw.commentCount : 0,
     reportCount: typeof raw.reportCount === 'number' ? raw.reportCount : 0,
+    viewCount: typeof raw.viewCount === 'number' ? raw.viewCount : 0,
+    hashtags: Array.isArray(raw.hashtags) ? raw.hashtags : [],
   };
 }
 
@@ -1083,14 +1144,21 @@ export async function fetchApprovedVlogsPage(options?: {
           ...(cursorCreatedAt ? [startAfter(cursorCreatedAt)] : []),
           limit(pageSize + 1),
         ];
-        snap = await getDocs(query(collection(db, 'vlogs'), ...baseConstraints));
-      } catch {
+        snap = await withVlogFirestoreTimeout(
+          getDocs(query(collection(db, 'vlogs'), ...baseConstraints)),
+          'approved_vlogs_ordered'
+        );
+      } catch (err: any) {
+        const msg = String(err?.message || '');
+        if (msg.startsWith('firestore_timeout:') || msg.includes('Permission denied')) {
+          throw err;
+        }
         const qFallback = query(
           collection(db, 'vlogs'),
           where('status', '==', 'approved'),
           limit(50)
         );
-        snap = await getDocs(qFallback);
+        snap = await withVlogFirestoreTimeout(getDocs(qFallback), 'approved_vlogs_fallback');
       }
 
       const rawDocs: VlogItem[] = [];
@@ -1117,8 +1185,17 @@ export async function fetchApprovedVlogsPage(options?: {
     }
   }
 
-  // Merge curated seeds & local mirror when on first page or offline
+  // Also merge Express backend public vlogs cleanly
   if (!cursorCreatedAt) {
+    const serverFeed = await apiFetch<{ vlogs: VlogItem[] }>(`/api/v1/vlogs?limit=${pageSize}`);
+    if (serverFeed.ok && Array.isArray(serverFeed.data?.vlogs)) {
+      const existingIds = new Set(fetched.map((v) => v.id));
+      const serverEligible = serverFeed.data.vlogs
+        .map((s) => normalizeVlogDoc(s, s.id))
+        .filter((s) => isPublicFeedEligible(s, blocked) && !existingIds.has(s.id));
+      fetched = [...serverEligible, ...fetched];
+    }
+
     const existingIds = new Set(fetched.map((v) => v.id));
     const mirrorEligible = getLocalMirrorVlogs()
       .map((m) => normalizeVlogDoc(m, m.id))
@@ -1170,10 +1247,14 @@ export async function updateVlogCommentPrivacy(params: {
       const vlogRef = doc(db, 'vlogs', vlogId);
       let snap: any = null;
       try {
-        snap = await getDoc(vlogRef);
+        snap = await withVlogFirestoreTimeout(getDoc(vlogRef), 'update_comment_privacy');
       } catch (probeErr: any) {
         const msg = String(probeErr?.message || '');
-        if (!msg.includes('Permission denied on the service') && probeErr?.code !== 'unavailable') {
+        if (
+          !msg.includes('Permission denied on the service') &&
+          !msg.startsWith('firestore_timeout:') &&
+          probeErr?.code !== 'unavailable'
+        ) {
           throw probeErr;
         }
       }
@@ -1272,7 +1353,7 @@ export async function getUserVlogs(uid: string): Promise<VlogItem[]> {
   if (db) {
     try {
       const q = query(collection(db, 'vlogs'), where('uid', '==', uid), limit(30));
-      const snap = await getDocs(q);
+      const snap = await withVlogFirestoreTimeout(getDocs(q), 'user_vlogs');
       snap.forEach((d) => {
         userVlogs.push({ ...(d.data() as VlogItem), id: d.id });
       });
@@ -1518,6 +1599,8 @@ export interface ReelComment {
   authorName: string;
   authorPhotoURL?: string;
   text: string;
+  parentId?: string;
+  mentions?: string[];
   createdAt: string;
   reportCount?: number;
 }
@@ -1695,7 +1778,7 @@ export async function getVlogComments(
 
   if (db) {
     try {
-      const vlogSnap = await getDoc(doc(db, 'vlogs', vlogId));
+      const vlogSnap = await withVlogFirestoreTimeout(getDoc(doc(db, 'vlogs', vlogId)), 'get_comments_vlog');
       if (vlogSnap.exists()) {
         existsInFirestore = true;
         freshVlog = normalizeVlogDoc(vlogSnap.data() as Partial<VlogItem>, vlogSnap.id);
@@ -1788,9 +1871,10 @@ export async function addVlogComment(params: {
   authorName: string;
   authorPhotoURL?: string;
   text: string;
+  parentId?: string;
   vlogHint?: VlogItem | null;
 }): Promise<{ success: boolean; comment?: ReelComment; commentCount?: number; error?: string }> {
-  const { vlogId, uid, authorName, authorPhotoURL, text, vlogHint } = params;
+  const { vlogId, uid, authorName, authorPhotoURL, text, parentId, vlogHint } = params;
   if (!uid || uid === 'guest') {
     return { success: false, error: 'Please sign in with Google to comment.' };
   }
@@ -1809,7 +1893,6 @@ export async function addVlogComment(params: {
     };
   }
 
-  // Anti-spam duplicate & rapid double-submit protection
   const dedupeKey = `${uid}:${vlogId}`;
   const lastPost = recentCommentSubmissionCache.get(dedupeKey);
   const nowMs = Date.now();
@@ -1822,6 +1905,10 @@ export async function addVlogComment(params: {
     }
   }
 
+  const mentions = Array.from(
+    new Set((cleanText.match(/@([a-zA-Z0-9_.-]{2,40})/g) || []).map((m) => m.slice(1).toLowerCase()))
+  );
+
   const commentId = `c_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const newComment: ReelComment = {
     id: commentId,
@@ -1830,9 +1917,23 @@ export async function addVlogComment(params: {
     authorName: (authorName || 'JoyEarn Learner').trim().slice(0, 80) || 'JoyEarn Learner',
     authorPhotoURL: (authorPhotoURL || '').slice(0, 500),
     text: cleanText,
+    ...(parentId ? { parentId } : {}),
+    ...(mentions.length > 0 ? { mentions } : {}),
     createdAt: new Date().toISOString(),
     reportCount: 0,
   };
+
+  // Fire optional backend comment sync
+  await apiFetch(`/api/v1/vlogs/${encodeURIComponent(vlogId)}/comments`, {
+    method: 'POST',
+    requireAuth: true,
+    body: JSON.stringify({
+      text: cleanText,
+      parentId,
+      authorName: newComment.authorName,
+      authorPhotoURL: newComment.authorPhotoURL,
+    }),
+  }).catch(() => {});
 
   const db = getFirestoreDB();
   let persistedToFirestore = false;
@@ -1844,10 +1945,14 @@ export async function addVlogComment(params: {
       const commentRef = doc(db, 'vlogs', vlogId, 'comments', commentId);
       let vlogSnapPre: any = null;
       try {
-        vlogSnapPre = await getDoc(vlogRef);
+        vlogSnapPre = await withVlogFirestoreTimeout(getDoc(vlogRef), 'add_comment_probe');
       } catch (probeErr: any) {
         const msg = String(probeErr?.message || '');
-        if (!msg.includes('Permission denied on the service') && probeErr?.code !== 'unavailable') {
+        if (
+          !msg.includes('Permission denied on the service') &&
+          !msg.startsWith('firestore_timeout:') &&
+          probeErr?.code !== 'unavailable'
+        ) {
           throw probeErr;
         }
       }
@@ -1933,10 +2038,14 @@ export async function deleteVlogComment(params: {
       const commentRef = doc(db, 'vlogs', vlogId, 'comments', commentId);
       let vlogSnapPre: any = null;
       try {
-        vlogSnapPre = await getDoc(vlogRef);
+        vlogSnapPre = await withVlogFirestoreTimeout(getDoc(vlogRef), 'delete_comment_probe');
       } catch (probeErr: any) {
         const msg = String(probeErr?.message || '');
-        if (!msg.includes('Permission denied on the service') && probeErr?.code !== 'unavailable') {
+        if (
+          !msg.includes('Permission denied on the service') &&
+          !msg.startsWith('firestore_timeout:') &&
+          probeErr?.code !== 'unavailable'
+        ) {
           throw probeErr;
         }
       }
@@ -2160,7 +2269,427 @@ export function toggleFollowCreator(
     } catch {}
   }
 
+  if (uid && uid !== 'guest') {
+    void apiFetch(`/api/v1/channels/${encodeURIComponent(creatorKey)}/follow`, {
+      method: 'POST',
+      requireAuth: true,
+      body: JSON.stringify({}),
+    }).catch(() => {});
+  }
+
   return { following: !exists, creators: next };
 }
+
+// ============================================================================
+// CREATOR STUDIO MANAGEMENT, CHANNELS, NOTIFICATIONS & APPEALS (PHASES 4, 5, 9)
+// ============================================================================
+
+export interface CreatorChannelProfile {
+  uid: string;
+  channelName: string;
+  handle: string;
+  bio: string;
+  photoURL: string;
+  bannerUrl: string;
+  followersCount: number;
+  followingCount: number;
+  totalViews: number;
+  joinedAt: string;
+  verifiedAdPartner: boolean;
+  isFollowing?: boolean;
+}
+
+export interface PlatformNotificationItem {
+  id: string;
+  targetUid: string;
+  actorUid: string;
+  actorName: string;
+  type: 'comment' | 'reply' | 'mention' | 'follow' | 'like' | 'safety' | 'appeal';
+  title: string;
+  message: string;
+  vlogId?: string;
+  read: boolean;
+  createdAt: string;
+}
+
+export interface CopyrightComplaintRecord {
+  id: string;
+  vlogId: string;
+  claimantUid: string;
+  claimantName: string;
+  originalWorkDescription: string;
+  referenceUrl?: string;
+  status: 'submitted' | 'under_review' | 'upheld' | 'dismissed';
+  createdAt: string;
+}
+
+export interface ContentAppealRecord {
+  id: string;
+  vlogId: string;
+  creatorUid: string;
+  creatorName: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'denied';
+  createdAt: string;
+}
+
+const CREATOR_CHANNEL_CACHE_KEY = 'joyearn_creator_channels_cache';
+const COPYRIGHT_CLAIMS_KEY = 'joyearn_copyright_claims_local';
+const CONTENT_APPEALS_KEY = 'joyearn_content_appeals_local';
+
+/**
+ * Strict owner-only metadata edit (title, description, category, visibility, commentPrivacy, hashtags, thumbnail).
+ */
+export async function updateOwnerVlogDetails(params: {
+  vlogId: string;
+  ownerUid: string;
+  title?: string;
+  description?: string;
+  category?: VlogCategory;
+  visibility?: 'public' | 'private' | 'unlisted';
+  commentPrivacy?: 'public' | 'private';
+  hashtags?: string[];
+  thumbnail?: string;
+  captionsText?: string;
+}): Promise<{ success: boolean; vlog?: VlogItem; error?: string }> {
+  const { vlogId, ownerUid, ...updates } = params;
+  if (!ownerUid || ownerUid === 'guest') {
+    return { success: false, error: 'Please sign in to edit your video.' };
+  }
+
+  if (updates.title || updates.description) {
+    const safety = checkVlogContentSafety(updates.title || '', updates.description || '');
+    if (!safety.isSafe) return { success: false, error: safety.flaggedReason };
+  }
+
+  const mirror = getLocalMirrorVlogs();
+  const idx = mirror.findIndex((v) => v.id === vlogId);
+  if (idx >= 0 && mirror[idx].uid !== ownerUid) {
+    return { success: false, error: 'Only the creator who published this video can edit it.' };
+  }
+
+  const remoteRes = await apiFetch<{ vlog: VlogItem }>(`/api/v1/vlogs/${encodeURIComponent(vlogId)}`, {
+    method: 'PATCH',
+    requireAuth: true,
+    body: JSON.stringify(updates),
+  });
+  if (remoteRes.status === 403) {
+    return { success: false, error: remoteRes.error || 'Only the video owner can edit this vlog.' };
+  }
+
+  const db = getFirestoreDB();
+  if (db) {
+    try {
+      const snap = await getDoc(doc(db, 'vlogs', vlogId));
+      if (snap.exists()) {
+        const existingData = snap.data() as VlogItem;
+        if (existingData.uid !== ownerUid) {
+          return { success: false, error: 'Only the video owner can edit this vlog.' };
+        }
+        const cleanPatch: Record<string, any> = {};
+        if (typeof updates.title === 'string') cleanPatch.title = updates.title.trim().slice(0, 120);
+        if (typeof updates.description === 'string') cleanPatch.description = updates.description.trim().slice(0, 400);
+        if (updates.category) cleanPatch.category = updates.category;
+        if (updates.visibility) cleanPatch.visibility = updates.visibility;
+        if (updates.commentPrivacy) cleanPatch.commentPrivacy = updates.commentPrivacy;
+        if (Array.isArray(updates.hashtags)) cleanPatch.hashtags = updates.hashtags;
+        if (typeof updates.thumbnail === 'string') cleanPatch.thumbnail = updates.thumbnail;
+        if (typeof updates.captionsText === 'string') cleanPatch.captionsText = updates.captionsText;
+        await updateDoc(doc(db, 'vlogs', vlogId), cleanPatch);
+      }
+    } catch {
+      // Proceed if local/server update succeeded
+    }
+  }
+
+  let updatedVlog: VlogItem | undefined = remoteRes.data?.vlog;
+  if (idx >= 0) {
+    mirror[idx] = {
+      ...mirror[idx],
+      ...(typeof updates.title === 'string' ? { title: updates.title.trim().slice(0, 120) } : {}),
+      ...(typeof updates.description === 'string' ? { description: updates.description.trim().slice(0, 400) } : {}),
+      ...(updates.category ? { category: updates.category } : {}),
+      ...(updates.visibility ? { visibility: updates.visibility } : {}),
+      ...(updates.commentPrivacy ? { commentPrivacy: updates.commentPrivacy } : {}),
+      ...(Array.isArray(updates.hashtags) ? { hashtags: updates.hashtags } : {}),
+      ...(typeof updates.thumbnail === 'string' ? { thumbnail: updates.thumbnail } : {}),
+      ...(typeof updates.captionsText === 'string' ? { captionsText: updates.captionsText } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    updatedVlog = mirror[idx];
+    saveLocalMirrorVlogs(mirror);
+  }
+
+  if (typeof window !== 'undefined') {
+    localStorage.removeItem(FEED_CACHE_KEY);
+    localStorage.removeItem(FEED_CACHE_TIME_KEY);
+  }
+
+  return { success: true, vlog: updatedVlog };
+}
+
+/**
+ * Strict owner-only delete vlog (never allows deleting another user's video).
+ */
+export async function deleteOwnerVlog(params: {
+  vlogId: string;
+  ownerUid: string;
+}): Promise<{ success: boolean; error?: string }> {
+  const { vlogId, ownerUid } = params;
+  if (!ownerUid || ownerUid === 'guest') {
+    return { success: false, error: 'Please sign in to delete your video.' };
+  }
+
+  const mirror = getLocalMirrorVlogs();
+  const target = mirror.find((v) => v.id === vlogId);
+  if (target && target.uid !== ownerUid) {
+    return { success: false, error: 'Only the creator who published this video can delete it.' };
+  }
+
+  const serverDel = await apiFetch(`/api/v1/vlogs/${encodeURIComponent(vlogId)}`, {
+    method: 'DELETE',
+    requireAuth: true,
+  });
+  if (serverDel.status === 403) {
+    return { success: false, error: serverDel.error || 'Only the creator can delete this video.' };
+  }
+
+  const db = getFirestoreDB();
+  if (db) {
+    try {
+      const snap = await getDoc(doc(db, 'vlogs', vlogId));
+      if (snap.exists() && snap.data()?.uid !== ownerUid) {
+        return { success: false, error: 'Only the creator who published this video can delete it.' };
+      }
+      await deleteDoc(doc(db, 'vlogs', vlogId));
+    } catch {}
+  }
+
+  saveLocalMirrorVlogs(mirror.filter((v) => v.id !== vlogId));
+  if (typeof window !== 'undefined') {
+    localStorage.removeItem(FEED_CACHE_KEY);
+    localStorage.removeItem(FEED_CACHE_TIME_KEY);
+  }
+  return { success: true };
+}
+
+export async function getCreatorChannelProfile(
+  creatorUid: string,
+  requesterUid?: string | null,
+  fallbackName?: string,
+  fallbackPhoto?: string
+): Promise<{ channel: CreatorChannelProfile; videos: VlogItem[] }> {
+  const res = await apiFetch<{ channel: CreatorChannelProfile; videos: VlogItem[] }>(
+    `/api/v1/channels/${encodeURIComponent(creatorUid)}`
+  );
+  if (res.ok && res.data?.channel) {
+    return res.data;
+  }
+
+  let cachedChannels: Record<string, CreatorChannelProfile> = {};
+  if (typeof window !== 'undefined') {
+    try {
+      cachedChannels = JSON.parse(localStorage.getItem(CREATOR_CHANNEL_CACHE_KEY) || '{}');
+    } catch {}
+  }
+
+  const allLocal = getLocalMirrorVlogs().filter(
+    (v) =>
+      (v.uid === creatorUid || (!v.uid && v.creatorName === fallbackName)) &&
+      (requesterUid === creatorUid || (v.status === 'approved' && v.visibility !== 'private'))
+  );
+
+  const saved = cachedChannels[creatorUid];
+  const channelName = saved?.channelName || fallbackName || allLocal[0]?.creatorName || 'JoyEarn Creator';
+  const channel: CreatorChannelProfile = saved || {
+    uid: creatorUid,
+    channelName,
+    handle: `${channelName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 18) || 'creator'}_${creatorUid.slice(-4)}`,
+    bio: 'Family-friendly JoyEarn video creator.',
+    photoURL: fallbackPhoto || allLocal[0]?.creatorPhotoURL || '',
+    bannerUrl: '',
+    followersCount: isFollowingCreator(creatorUid, requesterUid) ? 1 : 0,
+    followingCount: 0,
+    totalViews: allLocal.reduce((s, v) => s + (v.viewCount || 0), 0),
+    joinedAt: allLocal[allLocal.length - 1]?.createdAt || '2026-11-01T10:00:00.000Z',
+    verifiedAdPartner: false,
+    isFollowing: isFollowingCreator(creatorUid, requesterUid),
+  };
+  return { channel, videos: allLocal };
+}
+
+export async function updateCreatorChannelProfile(
+  uid: string,
+  updates: { channelName?: string; handle?: string; bio?: string; bannerUrl?: string; photoURL?: string }
+): Promise<{ success: boolean; channel?: CreatorChannelProfile; error?: string }> {
+  const safety = checkVlogContentSafety(updates.channelName || '', updates.bio || '');
+  if (!safety.isSafe) return { success: false, error: safety.flaggedReason };
+
+  const res = await apiFetch<{ channel: CreatorChannelProfile }>(`/api/v1/channels/${encodeURIComponent(uid)}`, {
+    method: 'PUT',
+    requireAuth: true,
+    body: JSON.stringify(updates),
+  });
+  if (res.status === 403) {
+    return { success: false, error: res.error || 'Unauthorized.' };
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      const map = JSON.parse(localStorage.getItem(CREATOR_CHANNEL_CACHE_KEY) || '{}');
+      const prev: CreatorChannelProfile = map[uid] || {
+        uid,
+        channelName: updates.channelName || 'JoyEarn Creator',
+        handle: updates.handle || `creator_${uid.slice(-4)}`,
+        bio: updates.bio || '',
+        photoURL: updates.photoURL || '',
+        bannerUrl: updates.bannerUrl || '',
+        followersCount: 0,
+        followingCount: 0,
+        totalViews: 0,
+        joinedAt: new Date().toISOString(),
+        verifiedAdPartner: false,
+      };
+      map[uid] = { ...prev, ...updates };
+      localStorage.setItem(CREATOR_CHANNEL_CACHE_KEY, JSON.stringify(map));
+    } catch {}
+  }
+
+  return { success: true, channel: res.data?.channel };
+}
+
+export async function fetchSocialNotifications(): Promise<{
+  notifications: PlatformNotificationItem[];
+  unreadCount: number;
+}> {
+  const res = await apiFetch<{ notifications: PlatformNotificationItem[]; unreadCount: number }>(
+    '/api/v1/notifications',
+    { requireAuth: true }
+  );
+  if (res.ok && res.data) return res.data;
+  return { notifications: [], unreadCount: 0 };
+}
+
+export async function markSocialNotificationsRead(): Promise<void> {
+  await apiFetch('/api/v1/notifications/read', {
+    method: 'POST',
+    requireAuth: true,
+  }).catch(() => {});
+}
+
+export async function submitCopyrightComplaint(params: {
+  vlogId: string;
+  claimantUid: string;
+  claimantName: string;
+  originalWorkDescription: string;
+  referenceUrl?: string;
+}): Promise<{ success: boolean; claim?: CopyrightComplaintRecord; error?: string }> {
+  if (!params.claimantUid || params.claimantUid === 'guest') {
+    return { success: false, error: 'Please sign in before submitting a copyright complaint.' };
+  }
+  if (!params.originalWorkDescription || params.originalWorkDescription.trim().length < 10) {
+    return { success: false, error: 'Please describe the original copyrighted work (at least 10 characters).' };
+  }
+
+  const res = await apiFetch<{ claim: CopyrightComplaintRecord }>('/api/v1/safety/copyright', {
+    method: 'POST',
+    requireAuth: true,
+    body: JSON.stringify(params),
+  });
+  const claim: CopyrightComplaintRecord = res.data?.claim || {
+    id: `cr_${Date.now()}`,
+    vlogId: params.vlogId,
+    claimantUid: params.claimantUid,
+    claimantName: params.claimantName,
+    originalWorkDescription: params.originalWorkDescription.trim(),
+    referenceUrl: params.referenceUrl,
+    status: 'submitted',
+    createdAt: new Date().toISOString(),
+  };
+
+  if (typeof window !== 'undefined') {
+    try {
+      const existing = JSON.parse(localStorage.getItem(COPYRIGHT_CLAIMS_KEY) || '[]');
+      localStorage.setItem(COPYRIGHT_CLAIMS_KEY, JSON.stringify([claim, ...existing].slice(0, 40)));
+    } catch {}
+  }
+
+  const db = getFirestoreDB();
+  if (db) {
+    await setDoc(doc(db, 'copyright_claims', claim.id), claim).catch(() => {});
+  }
+  return { success: true, claim };
+}
+
+export async function submitContentAppeal(params: {
+  vlogId: string;
+  creatorUid: string;
+  creatorName: string;
+  reason: string;
+}): Promise<{ success: boolean; appeal?: ContentAppealRecord; error?: string }> {
+  if (!params.creatorUid || params.creatorUid === 'guest') {
+    return { success: false, error: 'Please sign in to submit an appeal.' };
+  }
+  if (!params.reason || params.reason.trim().length < 10) {
+    return { success: false, error: 'Please explain why this video complies with Community Guidelines (min 10 chars).' };
+  }
+
+  const res = await apiFetch<{ appeal: ContentAppealRecord }>('/api/v1/safety/appeal', {
+    method: 'POST',
+    requireAuth: true,
+    body: JSON.stringify(params),
+  });
+  if (res.status === 403) {
+    return { success: false, error: res.error || 'Only the creator can submit an appeal.' };
+  }
+
+  const appeal: ContentAppealRecord = res.data?.appeal || {
+    id: `app_${Date.now()}`,
+    vlogId: params.vlogId,
+    creatorUid: params.creatorUid,
+    creatorName: params.creatorName,
+    reason: params.reason.trim(),
+    status: 'pending',
+    createdAt: new Date().toISOString(),
+  };
+
+  if (typeof window !== 'undefined') {
+    try {
+      const existing = JSON.parse(localStorage.getItem(CONTENT_APPEALS_KEY) || '[]');
+      localStorage.setItem(CONTENT_APPEALS_KEY, JSON.stringify([appeal, ...existing].slice(0, 40)));
+    } catch {}
+  }
+
+  const db = getFirestoreDB();
+  if (db) {
+    await setDoc(doc(db, 'content_appeals', appeal.id), appeal).catch(() => {});
+  }
+  return { success: true, appeal };
+}
+
+export function getLocalSubmittedAppeals(uid?: string | null): ContentAppealRecord[] {
+  if (typeof window === 'undefined' || !uid) return [];
+  try {
+    const raw = localStorage.getItem(CONTENT_APPEALS_KEY);
+    const list: ContentAppealRecord[] = raw ? JSON.parse(raw) : [];
+    return list.filter((a) => a.creatorUid === uid);
+  } catch {
+    return [];
+  }
+}
+
+export function unblockCreator(creatorUid: string): string[] {
+  if (typeof window === 'undefined' || !creatorUid) return [];
+  const next = getBlockedCreators().filter((id) => id !== creatorUid);
+  try {
+    localStorage.setItem(BLOCKED_CREATORS_KEY, JSON.stringify(next));
+  } catch {}
+  void apiFetch(`/api/v1/safety/block/${encodeURIComponent(creatorUid)}`, {
+    method: 'DELETE',
+    requireAuth: true,
+  }).catch(() => {});
+  return next;
+}
+
 
 

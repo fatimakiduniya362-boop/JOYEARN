@@ -27,6 +27,10 @@ import {
   Scissors,
   Palette,
   Crown,
+  Bookmark,
+  Globe,
+  Lock,
+  EyeOff,
 } from 'lucide-react';
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
 import { soundService } from '../services/soundService';
@@ -36,6 +40,8 @@ import { CommunitySafetyModal } from './CommunitySafetyModal';
 import { VideoEditorModal } from './VideoEditorModal';
 import { generateVideoThumbnail } from '../services/videoStorageService';
 import { adMobManager } from '../services/adMobService';
+import { VLOG_CATEGORIES, VlogCategory } from '../services/vlogService';
+import { parseHashtagsInput, saveStudioDraft } from '../services/vlogStudioService';
 import {
   VoiceFilterId,
   VOICE_FILTER_PRESETS,
@@ -55,6 +61,9 @@ import {
   extractHardwareCapabilities,
   findMatchingCameraDevice,
   openNativeAndroidCameraBridge,
+  hasLiveVideoTrack,
+  stopMediaStreamTracks,
+  getOptimalCameraCanvasDimensions,
 } from '../services/cameraPermissionService';
 import {
   BEAUTY_PRESETS,
@@ -95,6 +104,9 @@ interface CameraStudioModalProps {
       thumbnailUrl?: string;
       videoBlob?: Blob;
       commentPrivacy?: 'public' | 'private';
+      visibility?: 'public' | 'private' | 'unlisted';
+      hashtags?: string[];
+      captionsText?: string;
     },
     onProgress?: (percent: number) => void
   ) => Promise<{ success: boolean; error?: string }> | void;
@@ -208,6 +220,10 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   // Clean TikTok/YouTube-style Publish Form State
   const [videoTitle, setVideoTitle] = useState('');
   const [videoDescription, setVideoDescription] = useState('');
+  const [videoHashtags, setVideoHashtags] = useState('');
+  const [videoCaptions, setVideoCaptions] = useState('');
+  const [videoCategory, setVideoCategory] = useState<VlogCategory>('other');
+  const [videoVisibility, setVideoVisibility] = useState<'public' | 'private' | 'unlisted'>('public');
   const [commentPrivacy, setCommentPrivacy] = useState<'public' | 'private'>('public');
   const [hasClaimedPoints, setHasClaimedPoints] = useState(false);
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
@@ -302,7 +318,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   }, []);
 
   const stopMediaResources = useCallback((): boolean => {
-    let stoppedActiveTracks = false;
     stopRenderLoop();
     if (timerIntervalRef.current) {
       clearInterval(timerIntervalRef.current);
@@ -319,25 +334,12 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     cleanupAudioPipeline();
 
     if (canvasCaptureStreamRef.current) {
-      canvasCaptureStreamRef.current.getTracks().forEach((track) => {
-        try {
-          track.stop();
-        } catch {}
-      });
+      stopMediaStreamTracks(canvasCaptureStreamRef.current);
       canvasCaptureStreamRef.current = null;
     }
 
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => {
-        if (track.readyState === 'live') {
-          stoppedActiveTracks = true;
-        }
-        try {
-          track.stop();
-        } catch {}
-      });
-      streamRef.current = null;
-    }
+    const stoppedActiveTracks = stopMediaStreamTracks(streamRef.current);
+    streamRef.current = null;
     if (videoPreviewRef.current) {
       videoPreviewRef.current.srcObject = null;
     }
@@ -494,17 +496,19 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
       return;
     }
 
-    const CANVAS_W = 540;
-    const CANVAS_H = 960;
-
     const renderTick = (nowMs: number) => {
       if (!isMountedRef.current) return;
       const video = videoPreviewRef.current;
       const canvas = beautyCanvasRef.current;
       if (video && canvas && video.readyState >= 2 && video.videoWidth > 0) {
-        if (canvas.width !== CANVAS_W || canvas.height !== CANVAS_H) {
-          canvas.width = CANVAS_W;
-          canvas.height = CANVAS_H;
+        const dims = getOptimalCameraCanvasDimensions(
+          video.videoWidth,
+          video.videoHeight,
+          resolutionPresetRef.current
+        );
+        if (canvas.width !== dims.width || canvas.height !== dims.height) {
+          canvas.width = dims.width;
+          canvas.height = dims.height;
         }
 
         // Throttle face landmark detection to ~20Hz to keep battery & thermal budget low
@@ -520,13 +524,15 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         if (ctx) {
           renderBeautyFrame({
             ctx,
-            width: CANVAS_W,
-            height: CANVAS_H,
+            width: dims.width,
+            height: dims.height,
             video,
             mirrored: facingModeRef.current === 'user',
             state: beautyStateRef.current,
             landmarks: latestLandmarksRef.current,
           });
+          setIsVideoReady((prev) => (prev ? prev : true));
+          setShowStalledHelper((prev) => (prev ? false : prev));
         }
       }
       renderRafRef.current = requestAnimationFrame(renderTick);
@@ -786,13 +792,19 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
           setHardwareCaps(hwCaps);
           setFlashSupported(hwCaps.hasTorch);
 
-          // Listen for hardware disconnect / OS revocation cleanly
+          // Listen for hardware disconnect / OS revocation & unmute recovery cleanly
           primaryVideoTrack.addEventListener('ended', () => {
             if (!isMountedRef.current || streamRef.current !== mediaStream) return;
             setIsVideoReady(false);
             setCameraErrorKind('hardware');
             setCameraErrorTitle('Camera Hardware Disconnected');
             setCameraError('Your camera stream ended or was claimed by another app. Tap Retry to reconnect.');
+          });
+          primaryVideoTrack.addEventListener('unmute', () => {
+            if (!isMountedRef.current || streamRef.current !== mediaStream) return;
+            if (videoPreviewRef.current) {
+              attachStreamToVideoElement(videoPreviewRef.current, mediaStream);
+            }
           });
         }
 
@@ -1040,7 +1052,16 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     ) => {
       if (!isMountedRef.current || !dataUrl) return;
       if (mimeType.startsWith('image/')) {
+        setCameraError(null);
         setCapturedPhotoUrl(dataUrl);
+        setSelectedMediaMeta({
+          name: getSafeMediaFilename('photo', mimeType),
+          sizeBytes: 0,
+          sizeLabel: 'Native Photo',
+          mimeType,
+          kind: 'photo',
+        });
+        setFeedbackNotice('Photo captured! Review, save, or retake.');
       } else {
         fetch(dataUrl)
           .then((r) => r.blob())
@@ -1049,14 +1070,27 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
             revokeRecordedUrl();
             const objUrl = URL.createObjectURL(blob);
             recordedUrlRef.current = objUrl;
+            setCameraError(null);
             setRecordedBlob(blob);
             setRecordedVideoUrl(objUrl);
+            setSelectedMediaMeta({
+              name: getSafeMediaFilename('video', blob.type || mimeType),
+              sizeBytes: blob.size,
+              sizeLabel: formatFileSize(blob.size),
+              mimeType: blob.type || mimeType || 'video/mp4',
+              kind: 'video',
+            });
             try {
               const thumb = await generateVideoThumbnail(blob);
               if (thumb && isMountedRef.current) setRecordedThumbnailUrl(thumb);
             } catch {}
+            setFeedbackNotice(`Video captured (${formatFileSize(blob.size)})! Review or post.`);
           })
-          .catch(() => {});
+          .catch(() => {
+            if (isMountedRef.current) {
+              setFeedbackNotice('Could not read captured video from device camera.');
+            }
+          });
       }
     };
     return () => {
@@ -1268,8 +1302,13 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     const outCanvas = document.createElement('canvas');
     const sourceCanvas = beautyCanvasRef.current;
     if (sourceCanvas && sourceCanvas.width > 0 && sourceCanvas.height > 0) {
-      outCanvas.width = 720;
-      outCanvas.height = 1280;
+      const dims = getOptimalCameraCanvasDimensions(
+        video.videoWidth,
+        video.videoHeight,
+        resolutionPresetRef.current
+      );
+      outCanvas.width = dims.width;
+      outCanvas.height = dims.height;
       const ctx = outCanvas.getContext('2d');
       if (!ctx) return;
       renderBeautyFrame({
@@ -1640,12 +1679,15 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         {
           title: cleanTitle,
           description: cleanDesc,
-          category: 'other',
+          category: videoCategory || 'other',
           videoUrl: recordedVideoUrl,
           duration: secs > 0 ? `${secs}s` : 'Recorded',
           thumbnailUrl: recordedThumbnailUrl || undefined,
           videoBlob: recordedBlob || undefined,
           commentPrivacy,
+          visibility: videoVisibility,
+          hashtags: parseHashtagsInput(videoHashtags),
+          captionsText: videoCaptions.trim() || undefined,
         },
         (pct) => setUploadProgress(pct)
       );
@@ -1670,6 +1712,9 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         setRecordedThumbnailUrl('');
         setVideoTitle('');
         setVideoDescription('');
+        setVideoHashtags('');
+        setVideoCaptions('');
+        setVideoVisibility('public');
         setCommentPrivacy('public');
         setSelectedMediaMeta(null);
         onClose();
@@ -1680,6 +1725,27 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     } finally {
       adMobManager.setWorkflowBusy('upload', false);
     }
+  };
+
+  const handleSaveRecordedDraft = async () => {
+    if (!currentUser?.uid || currentUser.uid === 'guest') {
+      setPublishError('Sign in with Google to save studio drafts.');
+      return;
+    }
+    soundService.playClick();
+    await saveStudioDraft({
+      uid: currentUser.uid,
+      title: videoTitle.trim() || 'Recorded Camera Draft',
+      description: videoDescription.trim(),
+      hashtags: parseHashtagsInput(videoHashtags),
+      captionsText: videoCaptions.trim(),
+      category: videoCategory,
+      visibility: videoVisibility,
+      commentPrivacy,
+      thumbnailUrl: recordedThumbnailUrl || undefined,
+      duration: recordingSeconds > 0 ? `${recordingSeconds}s` : undefined,
+    });
+    setFeedbackNotice('Draft saved to Creator Studio!');
   };
 
   const handleNativeCameraFileResult = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1910,13 +1976,10 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                     selection();
                     setMode('video');
                     const currentStream = streamRef.current;
-                    const hasLiveVideo = Boolean(
-                      currentStream?.getVideoTracks().some((t) => t.readyState === 'live')
-                    );
-                    if (!currentStream || !hasLiveVideo) {
+                    if (!hasLiveVideoTrack(currentStream)) {
                       startCamera(facingMode, true, undefined, true);
-                    } else if (currentStream.getAudioTracks().length === 0) {
-                      attachAudioToExistingStream();
+                    } else if (currentStream && currentStream.getAudioTracks().length === 0) {
+                      void attachAudioToExistingStream();
                     }
                   }}
                   className={`px-3 py-1 rounded-lg text-[11px] font-black flex items-center gap-1 transition-all ${
@@ -2053,6 +2116,16 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                     v.muted = true;
                     v.defaultMuted = true;
                     v.play().catch(() => {});
+                    if (v.videoWidth > 0) {
+                      setIsVideoReady(true);
+                      setShowStalledHelper(false);
+                    }
+                  }}
+                  onCanPlay={(e) => {
+                    const v = e.currentTarget;
+                    if (v.paused) {
+                      v.play().catch(() => {});
+                    }
                     if (v.videoWidth > 0) {
                       setIsVideoReady(true);
                       setShowStalledHelper(false);
@@ -2787,6 +2860,65 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                     placeholder="Short description (optional)..."
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-slate-200 font-medium outline-hidden focus:border-[#ec0078]"
                   />
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      type="text"
+                      maxLength={120}
+                      disabled={isPublishing}
+                      value={videoHashtags}
+                      onChange={(e) => setVideoHashtags(e.target.value)}
+                      placeholder="#hashtags (optional)"
+                      className="bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-[11px] text-slate-200 outline-hidden focus:border-[#ec0078]"
+                    />
+                    <select
+                      disabled={isPublishing}
+                      value={videoCategory}
+                      onChange={(e) => setVideoCategory(e.target.value as VlogCategory)}
+                      className="bg-slate-950 border border-slate-700 rounded-xl px-2 py-1.5 text-[11px] text-slate-200 outline-hidden"
+                    >
+                      {VLOG_CATEGORIES.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <input
+                    type="text"
+                    maxLength={300}
+                    disabled={isPublishing}
+                    value={videoCaptions}
+                    onChange={(e) => setVideoCaptions(e.target.value)}
+                    placeholder="Captions / subtitles line (optional)..."
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-[11px] text-slate-200 outline-hidden focus:border-[#ec0078]"
+                  />
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <span className="text-[11px] font-bold text-slate-400">Visibility:</span>
+                    <div className="flex items-center gap-1">
+                      {(['public', 'unlisted', 'private'] as const).map((vis) => (
+                        <button
+                          key={vis}
+                          type="button"
+                          disabled={isPublishing}
+                          onClick={() => setVideoVisibility(vis)}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-bold border capitalize inline-flex items-center gap-1 ${
+                            videoVisibility === vis
+                              ? 'bg-[#ec0078] border-[#ec0078] text-white'
+                              : 'bg-slate-950 border-slate-700 text-slate-300'
+                          }`}
+                        >
+                          {vis === 'public' ? (
+                            <Globe className="w-2.5 h-2.5" />
+                          ) : vis === 'unlisted' ? (
+                            <EyeOff className="w-2.5 h-2.5" />
+                          ) : (
+                            <Lock className="w-2.5 h-2.5" />
+                          )}
+                          <span>{vis}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <div className="flex items-center justify-between gap-2 pt-0.5">
                     <span className="text-[11px] font-bold text-slate-400">Comments:</span>
                     <div className="flex items-center gap-1.5">
@@ -2840,7 +2972,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-4 gap-1.5">
                   <button
                     type="button"
                     disabled={isPublishing}
@@ -2854,7 +2986,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                       recordingSecondsRef.current = 0;
                       setRecordingSeconds(0);
                     }}
-                    className="py-2.5 px-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 font-bold text-xs tap-bounce flex items-center justify-center gap-1 disabled:opacity-50"
+                    className="py-2.5 px-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 font-bold text-[11px] tap-bounce flex items-center justify-center gap-1 disabled:opacity-50"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>Retake</span>
@@ -2863,8 +2995,18 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                   <button
                     type="button"
                     disabled={isPublishing}
+                    onClick={handleSaveRecordedDraft}
+                    className="py-2.5 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-pink-300 font-bold text-[11px] tap-bounce flex items-center justify-center gap-1 disabled:opacity-50"
+                  >
+                    <Bookmark className="w-3.5 h-3.5" />
+                    <span>Draft</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isPublishing}
                     onClick={handleDownloadVideo}
-                    className="py-2.5 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-black text-xs tap-bounce flex items-center justify-center gap-1 disabled:opacity-50"
+                    className="py-2.5 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-black text-[11px] tap-bounce flex items-center justify-center gap-1 disabled:opacity-50"
                   >
                     <Download className="w-3.5 h-3.5 text-emerald-400" />
                     <span>Save</span>
@@ -2874,14 +3016,14 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                     type="button"
                     disabled={isPublishing}
                     onClick={handlePublishVideoToFeed}
-                    className="py-2.5 px-2 rounded-xl bg-gradient-to-r from-[#ec0078] to-pink-500 text-white font-black text-xs tap-bounce shadow flex items-center justify-center gap-1 disabled:opacity-60"
+                    className="py-2.5 px-2 rounded-xl bg-gradient-to-r from-[#ec0078] to-pink-500 text-white font-black text-[11px] tap-bounce shadow flex items-center justify-center gap-1 disabled:opacity-60"
                   >
                     <Share2 className="w-3.5 h-3.5" />
                     <span>
                       {isPublishing
                         ? `${uploadProgress}%`
                         : publishError
-                        ? 'Retry Upload'
+                        ? 'Retry'
                         : 'Upload Video'}
                     </span>
                   </button>

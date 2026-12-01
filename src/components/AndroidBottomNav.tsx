@@ -7,7 +7,7 @@ interface AndroidBottomNavProps {
   activeTab: 'home' | 'watch' | 'vlogs' | 'learn' | 'tasks' | 'wallet' | 'badges';
   onSelectTab: (tab: 'home' | 'watch' | 'vlogs' | 'learn' | 'tasks' | 'wallet' | 'badges') => void;
   seniorMode: boolean;
-  uncompletedTasksCount: number;
+  uncompletedTasksCount?: number;
   reducedMotion?: boolean;
 }
 
@@ -15,7 +15,6 @@ export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
   activeTab,
   onSelectTab,
   seniorMode,
-  uncompletedTasksCount,
   reducedMotion = false,
 }) => {
   const tabs = [
@@ -42,7 +41,6 @@ export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
       label: 'Tasks',
       urduLabel: 'ٹاسک',
       icon: CheckSquare,
-      badge: uncompletedTasksCount > 0 ? uncompletedTasksCount : undefined,
     },
     {
       id: 'wallet' as const,
@@ -88,15 +86,6 @@ export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
                 />
               )}
               <IconComponent className="w-[18px] h-[18px] relative z-10" strokeWidth={isActive ? 2.4 : 2} />
-              {tab.badge && (
-                <motion.span
-                  initial={reducedMotion ? false : { scale: 0.75 }}
-                  animate={{ scale: 1 }}
-                  className="absolute -top-0.5 right-0.5 z-20 w-4 h-4 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center border-2 border-white dark:border-slate-900 shadow-xs"
-                >
-                  {tab.badge}
-                </motion.span>
-              )}
             </div>
 
             <span

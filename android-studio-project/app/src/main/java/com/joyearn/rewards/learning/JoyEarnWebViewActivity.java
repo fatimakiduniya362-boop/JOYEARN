@@ -7,6 +7,7 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebResourceError;
@@ -27,8 +28,16 @@ import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
+import org.json.JSONObject;
+
 import java.io.File;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Embedded WebView host shell for JoyEarn with complete AdMob lifecycle integration:
@@ -49,12 +58,30 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
     protected FrameLayout nativeAdContainer;
     private boolean fallbackLoaded = false;
 
+    private static final String NATIVE_MEDIA_HOST = "appassets.androidplatform.net";
+    private static final String NATIVE_MEDIA_PATH_PREFIX = "/__joyearn_native__/";
+    private static final AtomicInteger NATIVE_MEDIA_SEQ = new AtomicInteger(1);
+
+    private static final class CapturedMediaEntry {
+        final Uri uri;
+        final String mimeType;
+
+        CapturedMediaEntry(@NonNull Uri uri, @NonNull String mimeType) {
+            this.uri = uri;
+            this.mimeType = mimeType;
+        }
+    }
+
+    private final Map<String, CapturedMediaEntry> capturedMediaRegistry = new ConcurrentHashMap<>();
+
     @Nullable
     private ValueCallback<Uri[]> pendingFileCallback;
     @Nullable
     private Uri pendingCameraOutputUri;
     @Nullable
     private PermissionRequest pendingPermissionRequest;
+    @Nullable
+    protected Uri lastCapturedNativeMediaUri;
 
     private final ActivityResultLauncher<Intent> fileChooserLauncher =
         registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -72,16 +99,45 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
             pendingCameraOutputUri = null;
         });
 
+    private final ActivityResultLauncher<Intent> nativeCameraLauncher =
+        registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+            if (result.getResultCode() != RESULT_OK || result.getData() == null) {
+                return;
+            }
+            Intent data = result.getData();
+            Uri mediaUri = data.getData();
+            if (mediaUri == null) {
+                String raw = data.getStringExtra(NativeCameraActivity.EXTRA_RESULT_URI);
+                if (raw != null && !raw.isEmpty()) {
+                    mediaUri = Uri.parse(raw);
+                }
+            }
+            if (mediaUri == null) {
+                return;
+            }
+            lastCapturedNativeMediaUri = mediaUri;
+            String mimeType = data.getStringExtra(NativeCameraActivity.EXTRA_MIME_TYPE);
+            if (mimeType == null || mimeType.isEmpty()) {
+                String resolved = getContentResolver().getType(mediaUri);
+                mimeType = (resolved != null && !resolved.isEmpty()) ? resolved : "video/mp4";
+            }
+            String token = "cap_" + System.currentTimeMillis() + "_" + NATIVE_MEDIA_SEQ.getAndIncrement();
+            capturedMediaRegistry.put(token, new CapturedMediaEntry(mediaUri, mimeType));
+            String webMediaUrl = "https://" + NATIVE_MEDIA_HOST + NATIVE_MEDIA_PATH_PREFIX + token;
+            deliverNativeMediaToWeb(webMediaUrl, mimeType);
+        });
+
     private final ActivityResultLauncher<String[]> permissionLauncher =
         registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), grantMap -> {
-            if (pendingPermissionRequest == null) return;
-            boolean cameraGranted = Boolean.TRUE.equals(grantMap.get(Manifest.permission.CAMERA));
-            if (cameraGranted) {
-                pendingPermissionRequest.grant(pendingPermissionRequest.getResources());
-            } else {
-                pendingPermissionRequest.deny();
-            }
+            PermissionRequest req = pendingPermissionRequest;
             pendingPermissionRequest = null;
+            if (req == null) return;
+            String[] granted = resolveGrantedWebResources(req, grantMap);
+            if (granted.length > 0) {
+                req.grant(granted);
+            } else {
+                req.deny();
+            }
         });
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -111,7 +167,10 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         settings.setAllowFileAccessFromFileURLs(false);
         settings.setAllowUniversalAccessFromFileURLs(false);
 
+        NativeCameraJsBridge cameraBridge = new NativeCameraJsBridge();
         webView.addJavascriptInterface(new AndroidAdMobBridge(this, webView), "AndroidAdMob");
+        webView.addJavascriptInterface(cameraBridge, "AndroidCameraBridge");
+        webView.addJavascriptInterface(cameraBridge, "JoyEarnNativeCamera");
         webView.setWebChromeClient(new JoyEarnWebChromeClient(this, this));
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -142,6 +201,32 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request != null ? request.getUrl() : null;
+                if (uri != null
+                    && NATIVE_MEDIA_HOST.equalsIgnoreCase(uri.getHost())
+                    && uri.getPath() != null
+                    && uri.getPath().startsWith(NATIVE_MEDIA_PATH_PREFIX)) {
+                    String token = uri.getPath().substring(NATIVE_MEDIA_PATH_PREFIX.length());
+                    CapturedMediaEntry entry = capturedMediaRegistry.get(token);
+                    if (entry != null) {
+                        try {
+                            InputStream is = getContentResolver().openInputStream(entry.uri);
+                            if (is != null) {
+                                Map<String, String> headers = new HashMap<>();
+                                headers.put("Access-Control-Allow-Origin", "*");
+                                headers.put("Cache-Control", "no-store");
+                                return new WebResourceResponse(
+                                    entry.mimeType,
+                                    "binary",
+                                    200,
+                                    "OK",
+                                    headers,
+                                    is
+                                );
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
                 if (uri != null && "file".equalsIgnoreCase(uri.getScheme())) {
                     String path = uri.getPath();
                     if (path != null && !path.startsWith("/android_asset/")) {
@@ -233,11 +318,41 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         if (data == null) return;
         String host = data.getHost();
         if ("camera".equalsIgnoreCase(host)) {
-            startActivity(new Intent(this, NativeCameraActivity.class));
+            openNativeCamera("video", "user");
         } else if ("privacy-options".equalsIgnoreCase(host)) {
             JoyEarnAdsController.getInstance().showPrivacyOptionsForm(this);
         } else if ("ad-inspector".equalsIgnoreCase(host)) {
             JoyEarnAdsController.getInstance().openAdInspector(this, (opened, err) -> {});
+        }
+    }
+
+    public void openNativeCamera(@Nullable String mode, @Nullable String facing) {
+        if (isFinishing() || isDestroyed()) return;
+        Intent intent = new Intent(this, NativeCameraActivity.class);
+        if (mode != null && !mode.isEmpty()) {
+            intent.putExtra(NativeCameraActivity.EXTRA_CAPTURE_MODE, mode);
+        }
+        if (facing != null && !facing.isEmpty()) {
+            intent.putExtra(NativeCameraActivity.EXTRA_LENS_FACING, facing);
+        }
+        nativeCameraLauncher.launch(intent);
+    }
+
+    private void deliverNativeMediaToWeb(@NonNull String url, @NonNull String mimeType) {
+        if (webView == null || isFinishing() || isDestroyed()) return;
+        String js = "if (typeof window.__joyearnOnNativeMediaCaptured === 'function') { window.__joyearnOnNativeMediaCaptured("
+            + JSONObject.quote(url) + ", " + JSONObject.quote(mimeType) + "); }";
+        webView.post(() -> {
+            if (webView != null && !isFinishing() && !isDestroyed()) {
+                webView.evaluateJavascript(js, null);
+            }
+        });
+    }
+
+    public final class NativeCameraJsBridge {
+        @JavascriptInterface
+        public void openNativeCamera(String mode, String facing) {
+            runOnUiThread(() -> JoyEarnWebViewActivity.this.openNativeCamera(mode, facing));
         }
     }
 
@@ -268,10 +383,18 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
 
     @Override
     protected void onDestroy() {
+        if (pendingPermissionRequest != null) {
+            try {
+                pendingPermissionRequest.deny();
+            } catch (Exception ignored) {
+            }
+            pendingPermissionRequest = null;
+        }
         if (pendingFileCallback != null) {
             pendingFileCallback.onReceiveValue(null);
             pendingFileCallback = null;
         }
+        capturedMediaRegistry.clear();
         JoyEarnAdsController.getInstance().destroyBanner();
         if (nativeAdContainer != null) {
             nativeAdContainer.removeAllViews();
@@ -300,7 +423,9 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
                 getPackageName() + ".fileprovider",
                 mediaFile
             );
-            Intent intent = JoyEarnWebChromeClient.buildSystemVideoCameraIntent(pendingCameraOutputUri);
+            Intent intent = isVideo
+                ? JoyEarnWebChromeClient.buildSystemVideoCameraIntent(pendingCameraOutputUri)
+                : JoyEarnWebChromeClient.buildSystemPhotoCameraIntent(pendingCameraOutputUri);
             fileChooserLauncher.launch(intent);
         } catch (Exception e) {
             pendingFileCallback.onReceiveValue(null);
@@ -321,18 +446,70 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
 
     @Override
     public void requestCameraAudioPermissions(@NonNull PermissionRequest request) {
+        if (pendingPermissionRequest != null && pendingPermissionRequest != request) {
+            try {
+                pendingPermissionRequest.deny();
+            } catch (Exception ignored) {
+            }
+            pendingPermissionRequest = null;
+        }
+
+        String[] requestedResources = request.getResources() != null
+            ? request.getResources()
+            : new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE};
+
+        boolean wantsVideo = false;
+        boolean wantsAudio = false;
+        for (String res : requestedResources) {
+            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) wantsVideo = true;
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) wantsAudio = true;
+        }
+
         boolean hasCamera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             == PackageManager.PERMISSION_GRANTED;
         boolean hasAudio = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             == PackageManager.PERMISSION_GRANTED;
-        if (hasCamera && hasAudio) {
-            request.grant(request.getResources());
+
+        List<String> needed = new ArrayList<>();
+        if (wantsVideo && !hasCamera) needed.add(Manifest.permission.CAMERA);
+        if (wantsAudio && !hasAudio) needed.add(Manifest.permission.RECORD_AUDIO);
+
+        if (needed.isEmpty()) {
+            Map<String, Boolean> currentMap = new HashMap<>();
+            currentMap.put(Manifest.permission.CAMERA, hasCamera);
+            currentMap.put(Manifest.permission.RECORD_AUDIO, hasAudio);
+            String[] granted = resolveGrantedWebResources(request, currentMap);
+            if (granted.length > 0) {
+                request.grant(granted);
+            } else {
+                request.deny();
+            }
             return;
         }
+
         pendingPermissionRequest = request;
-        permissionLauncher.launch(new String[]{
-            Manifest.permission.CAMERA,
-            Manifest.permission.RECORD_AUDIO
-        });
+        permissionLauncher.launch(needed.toArray(new String[0]));
+    }
+
+    @NonNull
+    private String[] resolveGrantedWebResources(
+        @NonNull PermissionRequest request,
+        @NonNull Map<String, Boolean> grantMap
+    ) {
+        boolean cameraGranted = Boolean.TRUE.equals(grantMap.get(Manifest.permission.CAMERA))
+            || ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+        boolean audioGranted = Boolean.TRUE.equals(grantMap.get(Manifest.permission.RECORD_AUDIO))
+            || ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+
+        List<String> grantedResources = new ArrayList<>();
+        String[] requested = request.getResources() != null ? request.getResources() : new String[0];
+        for (String res : requested) {
+            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res) && cameraGranted) {
+                grantedResources.add(res);
+            } else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res) && audioGranted) {
+                grantedResources.add(res);
+            }
+        }
+        return grantedResources.toArray(new String[0]);
     }
 }

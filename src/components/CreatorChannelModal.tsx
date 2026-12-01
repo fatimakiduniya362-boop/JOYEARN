@@ -1,0 +1,510 @@
+import React, { useEffect, useState } from 'react';
+import {
+  X,
+  UserPlus,
+  UserCheck,
+  Play,
+  Eye,
+  Users,
+  Calendar,
+  Edit3,
+  Check,
+  Ban,
+  ListVideo,
+  Video as VideoIcon,
+  Loader2,
+  ShieldAlert,
+} from 'lucide-react';
+import { AppUser } from '../types';
+import {
+  CreatorChannelProfile,
+  VlogItem,
+  blockCreator,
+  getCreatorChannelProfile,
+  isFollowingCreator,
+  toggleFollowCreator,
+  updateCreatorChannelProfile,
+} from '../services/vlogService';
+import { playlistService } from '../services/playlistService';
+import { soundService } from '../services/soundService';
+
+interface CreatorChannelModalProps {
+  isOpen: boolean;
+  creatorUid: string;
+  creatorNameFallback?: string;
+  creatorAvatarFallback?: string;
+  currentUser: AppUser | null;
+  onClose: () => void;
+  onSelectVlog?: (vlog: VlogItem) => void;
+  onBlockedCreator?: (creatorUid: string) => void;
+  onFollowChanged?: () => void;
+  seniorMode?: boolean;
+}
+
+const DEFAULT_BANNER_GRADIENT =
+  'linear-gradient(135deg, #ec0078 0%, #f43f5e 52%, #fb7185 100%)';
+
+export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
+  isOpen,
+  creatorUid,
+  creatorNameFallback = 'JoyEarn Creator',
+  creatorAvatarFallback = '',
+  currentUser,
+  onClose,
+  onSelectVlog,
+  onBlockedCreator,
+  onFollowChanged,
+  seniorMode = false,
+}) => {
+  const [loading, setLoading] = useState(true);
+  const [channel, setChannel] = useState<CreatorChannelProfile | null>(null);
+  const [videos, setVideos] = useState<VlogItem[]>([]);
+  const [activeTab, setActiveTab] = useState<'videos' | 'playlists'>('videos');
+  const [following, setFollowing] = useState(false);
+
+  const [editing, setEditing] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editHandle, setEditHandle] = useState('');
+  const [editBio, setEditBio] = useState('');
+  const [editBannerUrl, setEditBannerUrl] = useState('');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
+
+  const isOwnChannel = Boolean(
+    currentUser?.uid && currentUser.uid !== 'guest' && currentUser.uid === creatorUid
+  );
+
+  useEffect(() => {
+    if (!isOpen || !creatorUid) return;
+    let active = true;
+    setLoading(true);
+    setEditing(false);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    setFollowing(isFollowingCreator(creatorUid, currentUser?.uid));
+
+    getCreatorChannelProfile(
+      creatorUid,
+      currentUser?.uid,
+      creatorNameFallback,
+      creatorAvatarFallback
+    )
+      .then((res) => {
+        if (!active) return;
+        setChannel(res.channel);
+        setVideos(res.videos || []);
+        setEditName(res.channel.channelName || creatorNameFallback);
+        setEditHandle(res.channel.handle || '');
+        setEditBio(res.channel.bio || '');
+        setEditBannerUrl(res.channel.bannerUrl || '');
+        setFollowing(
+          typeof res.channel.isFollowing === 'boolean'
+            ? res.channel.isFollowing
+            : isFollowingCreator(creatorUid, currentUser?.uid)
+        );
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isOpen, creatorUid, currentUser?.uid, creatorNameFallback, creatorAvatarFallback]);
+
+  if (!isOpen) return null;
+
+  const playlists = playlistService.getPlaylists();
+
+  const handleToggleFollow = () => {
+    soundService.playClick();
+    const res = toggleFollowCreator(creatorUid, currentUser?.uid);
+    setFollowing(res.following);
+    setChannel((prev) =>
+      prev
+        ? {
+            ...prev,
+            followersCount: Math.max(
+              0,
+              prev.followersCount + (res.following ? 1 : -1)
+            ),
+          }
+        : prev
+    );
+    onFollowChanged?.();
+  };
+
+  const handleSaveChannel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOwnChannel || savingProfile) return;
+    setSavingProfile(true);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    try {
+      const cleanHandle = editHandle
+        .trim()
+        .replace(/^@+/, '')
+        .replace(/[^a-zA-Z0-9_.-]/g, '')
+        .slice(0, 32);
+      const res = await updateCreatorChannelProfile(creatorUid, {
+        channelName: editName.trim().slice(0, 60) || 'JoyEarn Creator',
+        handle: cleanHandle || undefined,
+        bio: editBio.trim().slice(0, 260),
+        bannerUrl: editBannerUrl.trim().slice(0, 500),
+      });
+      if (!res.success) {
+        setErrorMsg(res.error || 'Could not save channel profile.');
+        return;
+      }
+      setChannel((prev) =>
+        prev
+          ? {
+              ...prev,
+              channelName: editName.trim() || prev.channelName,
+              handle: cleanHandle || prev.handle,
+              bio: editBio.trim(),
+              bannerUrl: editBannerUrl.trim(),
+            }
+          : prev
+      );
+      setEditing(false);
+      setNoticeMsg('Channel profile updated.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleBlock = () => {
+    if (isOwnChannel) return;
+    soundService.playClick();
+    blockCreator(creatorUid);
+    onBlockedCreator?.(creatorUid);
+    onClose();
+  };
+
+  const displayChannel = channel || {
+    uid: creatorUid,
+    channelName: creatorNameFallback,
+    handle: creatorNameFallback.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16) || 'creator',
+    bio: 'JoyEarn creator sharing family-friendly videos.',
+    photoURL: creatorAvatarFallback,
+    bannerUrl: '',
+    followersCount: following ? 1 : 0,
+    followingCount: 0,
+    totalViews: videos.reduce((sum, v) => sum + (v.viewCount || 0), 0),
+    joinedAt: new Date().toISOString(),
+    verifiedAdPartner: false,
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[105] bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-pink-100 max-h-[92vh] flex flex-col overflow-hidden"
+      >
+        {/* Top Cover Banner */}
+        <div
+          className="relative h-28 sm:h-32 shrink-0 bg-cover bg-center"
+          style={{
+            backgroundImage: displayChannel.bannerUrl
+              ? `url(${displayChannel.bannerUrl})`
+              : DEFAULT_BANNER_GRADIENT,
+          }}
+        >
+          <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-black/15 to-transparent" />
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close channel"
+            className="absolute top-3 right-3 w-10 h-10 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center backdrop-blur-xs"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <span className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-black/45 text-white text-[11px] font-bold backdrop-blur-xs">
+            {seniorMode ? 'کریئیٹر چینل' : 'Creator Channel'}
+          </span>
+        </div>
+
+        {/* Channel Header Info */}
+        <div className="px-4 pb-3 border-b border-pink-100 shrink-0">
+          <div className="flex items-end justify-between gap-3 -mt-8 relative z-10">
+            <div className="flex items-end gap-3 min-w-0">
+              <div className="w-16 h-16 rounded-2xl ring-4 ring-white bg-pink-100 overflow-hidden shadow-md shrink-0 flex items-center justify-center">
+                {displayChannel.photoURL ? (
+                  <img
+                    src={displayChannel.photoURL}
+                    alt={displayChannel.channelName}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span className="text-xl font-black text-[#ec0078]">
+                    {displayChannel.channelName.charAt(0).toUpperCase()}
+                  </span>
+                )}
+              </div>
+              <div className="min-w-0 pb-0.5">
+                <h2 className="text-base font-black text-slate-900 truncate">
+                  {displayChannel.channelName}
+                </h2>
+                <p className="text-xs font-bold text-[#ec0078] truncate">
+                  @{displayChannel.handle}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0 pb-0.5">
+              {isOwnChannel ? (
+                <button
+                  type="button"
+                  onClick={() => setEditing((prev) => !prev)}
+                  className="min-h-[40px] px-3.5 rounded-full bg-pink-50 hover:bg-pink-100 border border-pink-200 text-[#831843] text-xs font-extrabold flex items-center gap-1.5"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>{editing ? 'Cancel' : 'Edit Channel'}</span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleToggleFollow}
+                    className={`min-h-[40px] px-4 rounded-full text-xs font-extrabold flex items-center gap-1.5 transition-colors ${
+                      following
+                        ? 'bg-pink-50 text-[#ec0078] border border-pink-200'
+                        : 'bg-[#ec0078] text-white shadow-xs'
+                    }`}
+                  >
+                    {following ? (
+                      <UserCheck className="w-3.5 h-3.5" />
+                    ) : (
+                      <UserPlus className="w-3.5 h-3.5" />
+                    )}
+                    <span>{following ? 'Following' : 'Follow'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleBlock}
+                    title="Block this creator"
+                    aria-label="Block creator"
+                    className="min-w-[40px] min-h-[40px] rounded-full bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 flex items-center justify-center"
+                  >
+                    <Ban className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {displayChannel.bio && !editing && (
+            <p className="text-xs text-slate-600 mt-2.5 leading-relaxed">
+              {displayChannel.bio}
+            </p>
+          )}
+
+          {/* Honest Stats Bar */}
+          <div className="grid grid-cols-3 gap-2 mt-3 bg-pink-50/70 border border-pink-100 rounded-2xl p-2.5 text-center">
+            <div>
+              <p className="text-xs font-black text-slate-900 tabular-nums flex items-center justify-center gap-1">
+                <Users className="w-3.5 h-3.5 text-[#ec0078]" />
+                <span>{displayChannel.followersCount}</span>
+              </p>
+              <p className="text-[10px] font-semibold text-slate-500">Followers</p>
+            </div>
+            <div>
+              <p className="text-xs font-black text-slate-900 tabular-nums flex items-center justify-center gap-1">
+                <Eye className="w-3.5 h-3.5 text-[#ec0078]" />
+                <span>{displayChannel.totalViews}</span>
+              </p>
+              <p className="text-[10px] font-semibold text-slate-500">Total Views</p>
+            </div>
+            <div>
+              <p className="text-xs font-black text-slate-900 tabular-nums flex items-center justify-center gap-1">
+                <Calendar className="w-3.5 h-3.5 text-[#ec0078]" />
+                <span>
+                  {new Date(displayChannel.joinedAt || Date.now()).toLocaleDateString(undefined, {
+                    month: 'short',
+                    year: 'numeric',
+                  })}
+                </span>
+              </p>
+              <p className="text-[10px] font-semibold text-slate-500">Joined</p>
+            </div>
+          </div>
+
+          {noticeMsg && (
+            <p className="mt-2 text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1.5">
+              {noticeMsg}
+            </p>
+          )}
+          {errorMsg && (
+            <p className="mt-2 text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-1.5 flex items-center gap-1.5">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </p>
+          )}
+
+          {/* Owner Inline Edit Channel Form */}
+          {editing && isOwnChannel && (
+            <form onSubmit={handleSaveChannel} className="mt-3 space-y-2.5 bg-pink-50/50 p-3 rounded-2xl border border-pink-100">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  maxLength={60}
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  placeholder="Channel Name"
+                  className="rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs font-bold text-slate-900 outline-hidden focus:border-[#ec0078]"
+                />
+                <input
+                  type="text"
+                  maxLength={32}
+                  value={editHandle}
+                  onChange={(e) => setEditHandle(e.target.value)}
+                  placeholder="@handle"
+                  className="rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs font-bold text-slate-900 outline-hidden focus:border-[#ec0078]"
+                />
+              </div>
+              <textarea
+                rows={2}
+                maxLength={260}
+                value={editBio}
+                onChange={(e) => setEditBio(e.target.value)}
+                placeholder="Tell viewers about your family-friendly channel..."
+                className="w-full rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs text-slate-900 outline-hidden focus:border-[#ec0078] resize-none"
+              />
+              <input
+                type="url"
+                maxLength={500}
+                value={editBannerUrl}
+                onChange={(e) => setEditBannerUrl(e.target.value)}
+                placeholder="Cover Banner Image URL (optional https://...)"
+                className="w-full rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs text-slate-900 outline-hidden focus:border-[#ec0078]"
+              />
+              <button
+                type="submit"
+                disabled={savingProfile}
+                className="w-full min-h-[40px] rounded-xl bg-[#ec0078] text-white text-xs font-black flex items-center justify-center gap-1.5 disabled:opacity-50"
+              >
+                <Check className="w-4 h-4" />
+                <span>{savingProfile ? 'Saving...' : 'Save Channel Changes'}</span>
+              </button>
+            </form>
+          )}
+
+          {/* Channel Tabs */}
+          <div className="flex items-center gap-2 mt-3">
+            <button
+              type="button"
+              onClick={() => setActiveTab('videos')}
+              className={`flex-1 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors ${
+                activeTab === 'videos'
+                  ? 'bg-[#ec0078] text-white'
+                  : 'bg-pink-50 text-[#831843] hover:bg-pink-100'
+              }`}
+            >
+              <VideoIcon className="w-3.5 h-3.5" />
+              <span>Videos ({videos.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('playlists')}
+              className={`flex-1 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors ${
+                activeTab === 'playlists'
+                  ? 'bg-[#ec0078] text-white'
+                  : 'bg-pink-50 text-[#831843] hover:bg-pink-100'
+              }`}
+            >
+              <ListVideo className="w-3.5 h-3.5" />
+              <span>Playlists ({playlists.length})</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-3">
+          {loading ? (
+            <div className="py-12 flex items-center justify-center gap-2 text-xs text-slate-500">
+              <Loader2 className="w-5 h-5 animate-spin text-[#ec0078]" />
+              <span>Loading creator channel...</span>
+            </div>
+          ) : activeTab === 'videos' ? (
+            videos.length === 0 ? (
+              <div className="py-10 text-center space-y-2">
+                <VideoIcon className="w-8 h-8 text-pink-300 mx-auto" />
+                <p className="text-sm font-bold text-slate-800">No published videos yet</p>
+                <p className="text-xs text-slate-500">
+                  Videos published publicly by this creator will appear here.
+                </p>
+              </div>
+            ) : (
+              videos.map((v) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectVlog?.(v);
+                    onClose();
+                  }}
+                  className="w-full flex items-start gap-3 p-2 rounded-2xl border border-pink-100 hover:bg-pink-50/50 text-left transition-colors"
+                >
+                  <div className="relative w-32 aspect-video rounded-xl overflow-hidden bg-slate-100 shrink-0">
+                    <img
+                      src={v.thumbnail}
+                      alt={v.title}
+                      className="w-full h-full object-cover"
+                    />
+                    <span className="absolute bottom-1 right-1 bg-black/75 text-white text-[10px] font-bold px-1.5 py-0.5 rounded tabular-nums">
+                      {v.duration || 'Video'}
+                    </span>
+                    <div className="absolute inset-0 flex items-center justify-center">
+                      <div className="w-7 h-7 rounded-full bg-black/50 flex items-center justify-center">
+                        <Play className="w-3.5 h-3.5 text-white fill-white ml-0.5" />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <h4 className="text-xs font-extrabold text-slate-900 line-clamp-2 leading-snug">
+                      {v.title}
+                    </h4>
+                    <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                      {v.viewCount || 0} views • {v.likeCount || 0} likes
+                    </p>
+                    {v.visibility && v.visibility !== 'public' && (
+                      <span className="inline-block mt-1 px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold uppercase">
+                        {v.visibility}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              ))
+            )
+          ) : (
+            <div className="space-y-2.5">
+              {playlists.map((pl) => (
+                <div
+                  key={pl.id}
+                  className="p-3 rounded-2xl border border-pink-100 bg-pink-50/40 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-white border border-pink-100 flex items-center justify-center text-lg shrink-0">
+                      {pl.emoji}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-slate-900 truncate">{pl.name}</p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {pl.videoIds.length} videos
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

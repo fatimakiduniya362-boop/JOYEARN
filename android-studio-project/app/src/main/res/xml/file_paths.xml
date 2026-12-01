@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="joyearn_camera_cache" path="camera/" />
+    <cache-path name="joyearn_camera_uploads_cache" path="camera_uploads/" />
     <files-path name="joyearn_camera_files" path="camera/" />
     <external-cache-path name="joyearn_external_cache" path="camera/" />
     <external-files-path name="joyearn_external_movies" path="Movies/" />

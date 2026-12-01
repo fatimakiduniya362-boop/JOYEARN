@@ -37,15 +37,22 @@ public class JoyEarnWebChromeClient extends WebChromeClient {
 
     @Override
     public void onPermissionRequest(final PermissionRequest request) {
-        if (request == null || request.getOrigin() == null) {
+        if (request == null) {
             return;
         }
-        String originHost = request.getOrigin().getHost();
-        boolean isTrustedOrigin = originHost != null && (
-            originHost.endsWith(".run.app") ||
-            originHost.equals("localhost") ||
-            originHost.equals("127.0.0.1")
-        );
+        Uri origin = request.getOrigin();
+        String originScheme = origin != null ? origin.getScheme() : null;
+        String originHost = origin != null ? origin.getHost() : null;
+        String appHost = Uri.parse(JoyEarnWebViewActivity.APP_ORIGIN).getHost();
+        boolean isTrustedOrigin =
+            "file".equalsIgnoreCase(originScheme) ||
+            (originHost != null && (
+                originHost.endsWith(".run.app") ||
+                originHost.equals("appassets.androidplatform.net") ||
+                originHost.equals(appHost) ||
+                originHost.equals("localhost") ||
+                originHost.equals("127.0.0.1")
+            ));
         if (!isTrustedOrigin) {
             request.deny();
             return;
@@ -78,6 +85,16 @@ public class JoyEarnWebChromeClient extends WebChromeClient {
             : new String[]{"video/*"};
         host.launchGalleryPicker(filePathCallback, acceptTypes);
         return true;
+    }
+
+    @NonNull
+    public static Intent buildSystemPhotoCameraIntent(@Nullable Uri outputUri) {
+        Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+        if (outputUri != null) {
+            intent.putExtra(MediaStore.EXTRA_OUTPUT, outputUri);
+            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        }
+        return intent;
     }
 
     @NonNull

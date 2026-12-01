@@ -13,9 +13,6 @@ import android.os.Bundle;
  */
 public class MainActivity extends JoyEarnWebViewActivity {
 
-    private static final int REQUEST_NATIVE_CAMERA = 1042;
-    private Uri lastCapturedMediaUri;
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -57,23 +54,12 @@ public class MainActivity extends JoyEarnWebViewActivity {
         super.onDestroy();
     }
 
-    @SuppressWarnings("deprecation")
     public void openNativeCamera() {
-        Intent cameraIntent = new Intent(this, NativeCameraActivity.class);
-        startActivityForResult(cameraIntent, REQUEST_NATIVE_CAMERA);
-    }
-
-    @Override
-    @SuppressWarnings("deprecation")
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQUEST_NATIVE_CAMERA && resultCode == RESULT_OK && data != null) {
-            lastCapturedMediaUri = data.getData();
-        }
+        openNativeCamera("video", "user");
     }
 
     public Uri getLastCapturedMediaUri() {
-        return lastCapturedMediaUri;
+        return lastCapturedNativeMediaUri;
     }
 
     protected Uri getLaunchingUrl() {

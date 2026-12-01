@@ -73,18 +73,23 @@
         "videoId": { "type": "string", "minLength": 11, "maxLength": 11 },
         "storagePath": { "type": "string", "maxLength": 300 },
         "category": { "type": "string", "enum": ["cooking", "gardening", "home and family", "health", "nature", "learning", "travel", "funny and wholesome", "other"] },
-        "status": { "type": "string", "enum": ["approved", "pending", "rejected"] },
-        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "status": { "type": "string", "enum": ["approved", "pending", "rejected", "removed"] },
+        "visibility": { "type": "string", "enum": ["public", "private", "unlisted"] },
         "commentPrivacy": { "type": "string", "enum": ["public", "private"] },
+        "processingStatus": { "type": "string", "enum": ["uploading", "processing", "ready", "failed"] },
+        "hashtags": { "type": "array", "items": { "type": "string", "maxLength": 40 } },
+        "captionsText": { "type": "string", "maxLength": 2000 },
         "reportCount": { "type": "integer" },
         "likeCount": { "type": "integer" },
-        "commentCount": { "type": "integer" }
+        "commentCount": { "type": "integer" },
+        "viewCount": { "type": "integer" },
+        "totalWatchSeconds": { "type": "number" }
       },
       "required": ["uid", "title", "category", "status", "reportCount"]
     },
     "VlogComment": {
       "title": "VlogComment",
-      "description": "User comment on a community vlog with owner-controlled public/private comment visibility.",
+      "description": "User comment or nested reply on a community vlog with owner-controlled public/private comment visibility.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
@@ -93,6 +98,8 @@
         "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "authorPhotoURL": { "type": "string", "maxLength": 500 },
         "text": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "mentions": { "type": "array", "items": { "type": "string", "maxLength": 80 } },
         "reportCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -110,6 +117,53 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["vlogId", "commentId", "reporterUid", "reason", "createdAt"]
+    },
+    "CreatorChannel": {
+      "title": "CreatorChannel",
+      "description": "Public JoyEarn creator channel profile, bio, banner, and follower counts.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "channelName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "handle": { "type": "string", "maxLength": 60 },
+        "bio": { "type": "string", "maxLength": 500 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "bannerUrl": { "type": "string", "maxLength": 500 },
+        "followersCount": { "type": "integer" },
+        "followingCount": { "type": "integer" },
+        "totalViews": { "type": "integer" },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "channelName", "joinedAt"]
+    },
+    "CopyrightClaim": {
+      "title": "CopyrightClaim",
+      "description": "Copyright notice or takedown complaint submitted by a rights holder or authorized representative.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "vlogId": { "type": "string", "maxLength": 128 },
+        "claimantUid": { "type": "string", "maxLength": 128 },
+        "claimantName": { "type": "string", "maxLength": 120 },
+        "originalWorkDescription": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["submitted", "under_review", "upheld", "dismissed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "vlogId", "claimantUid", "originalWorkDescription", "status", "createdAt"]
+    },
+    "ContentAppeal": {
+      "title": "ContentAppeal",
+      "description": "Creator appeal submitted against content removal or moderation flag.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "vlogId": { "type": "string", "maxLength": 128 },
+        "creatorUid": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["pending", "approved", "denied"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "vlogId", "creatorUid", "reason", "status", "createdAt"]
     },
     "WithdrawalRequest": {
       "title": "WithdrawalRequest",
@@ -160,15 +214,27 @@
     },
     "/vlogs/{vlogId}": {
       "schema": { "$ref": "#/entities/CommunityVlog" },
-      "description": "Public approved community vlogs uploaded by users."
+      "description": "Public/unlisted/private community vlogs uploaded by users."
     },
     "/vlogs/{vlogId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/VlogComment" },
-      "description": "Comments on a vlog with owner-controlled public/private comment privacy."
+      "description": "Comments and nested replies on a vlog with owner-controlled public/private comment privacy."
     },
     "/vlog_comment_reports/{reportId}": {
       "schema": { "$ref": "#/entities/VlogCommentReport" },
       "description": "Community safety reports for vlog comments."
+    },
+    "/creator_channels/{creatorUid}": {
+      "schema": { "$ref": "#/entities/CreatorChannel" },
+      "description": "Public creator channel profile metadata."
+    },
+    "/copyright_claims/{claimId}": {
+      "schema": { "$ref": "#/entities/CopyrightClaim" },
+      "description": "Copyright takedown complaints."
+    },
+    "/content_appeals/{appealId}": {
+      "schema": { "$ref": "#/entities/ContentAppeal" },
+      "description": "Creator appeals on removed or flagged content."
     },
     "/withdrawals/{withdrawalId}": {
       "schema": { "$ref": "#/entities/WithdrawalRequest" },

@@ -1914,7 +1914,11 @@ export async function loadUserMonthlySummaries(
         } catch {}
       }
 
-      const qualifyingDates = Array.from(serverDatePoints.keys()).sort();
+      const qualifyingDates = canReadUserSummaries
+        ? Array.from(serverDatePoints.keys()).sort()
+        : Array.from(
+            new Set([...Array.from(serverDatePoints.keys()), ...localFallback.qualifyingDates])
+          ).sort();
       let qualifyingPoints = 0;
       for (const pts of serverDatePoints.values()) {
         qualifyingPoints += pts;
@@ -1933,7 +1937,9 @@ export async function loadUserMonthlySummaries(
       };
 
       try {
-        localStorage.setItem(cacheKey, JSON.stringify(result));
+        if (isSynced || qualifyingDates.length > 0) {
+          localStorage.setItem(cacheKey, JSON.stringify(result));
+        }
         if (isSynced) {
           localStorage.setItem(timeKey, String(now));
         }

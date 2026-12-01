@@ -394,8 +394,17 @@ service cloud.firestore {
     // Community Vlogs collection (supports both Cloud Storage video uploads and YouTube vlogs)
     match /vlogs/{vlogId} {
       // Public approved vlogs are visible to ALL users regardless of commentPrivacy;
-      // Private, pending, rejected, or >=3-reported vlogs are visible ONLY to owner or admin.
-      allow read: if (
+      // Unlisted approved vlogs are readable via direct link (get) but not listed publicly;
+      // Private, pending, rejected, removed, or >=3-reported vlogs are visible ONLY to owner or admin.
+      allow get: if (
+                       resource.data.status == 'approved' &&
+                       (!('visibility' in resource.data) || resource.data.visibility in ['public', 'unlisted']) &&
+                       (!('reportCount' in resource.data) || resource.data.reportCount < 3)
+                     ) ||
+                     (request.auth != null && resource.data.uid == request.auth.uid) ||
+                     isAdmin();
+
+      allow list: if (
                        resource.data.status == 'approved' &&
                        (!('visibility' in resource.data) || resource.data.visibility == 'public') &&
                        (!('reportCount' in resource.data) || resource.data.reportCount < 3)
@@ -406,7 +415,7 @@ service cloud.firestore {
       allow create: if request.auth != null &&
         request.resource.data.uid == request.auth.uid &&
         request.resource.data.status in ['approved', 'pending'] &&
-        (!('visibility' in request.resource.data) || request.resource.data.visibility in ['public', 'private']) &&
+        (!('visibility' in request.resource.data) || request.resource.data.visibility in ['public', 'private', 'unlisted']) &&
         (!('commentPrivacy' in request.resource.data) || request.resource.data.commentPrivacy in ['public', 'private']) &&
         request.resource.data.reportCount == 0 &&
         (!('likeCount' in request.resource.data) || request.resource.data.likeCount == 0) &&
@@ -432,6 +441,15 @@ service cloud.firestore {
           resource.data.uid == request.auth.uid &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['commentPrivacy']) &&
           request.resource.data.commentPrivacy in ['public', 'private']
+        ) ||
+        (
+          // Owner can edit metadata (title, description, category, visibility, commentPrivacy, thumbnail, hashtags, captionsText)
+          request.auth != null &&
+          resource.data.uid == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'description', 'category', 'visibility', 'commentPrivacy', 'thumbnail', 'hashtags', 'captionsText']) &&
+          request.resource.data.uid == resource.data.uid &&
+          (!('visibility' in request.resource.data) || request.resource.data.visibility in ['public', 'private', 'unlisted']) &&
+          (!('commentPrivacy' in request.resource.data) || request.resource.data.commentPrivacy in ['public', 'private'])
         ) ||
         (
           // Atomic Like / Unlike: +1 only if user's like doc is created in same transaction; -1 only if deleted
@@ -465,7 +483,7 @@ service cloud.firestore {
                 resource.data.uid == request.auth.uid ||
                 (
                   resource.data.status == 'approved' &&
-                  resource.data.get('visibility', 'public') == 'public' &&
+                  resource.data.get('visibility', 'public') in ['public', 'unlisted'] &&
                   resource.data.get('reportCount', 0) < 3 &&
                   resource.data.get('commentPrivacy', 'public') == 'public'
                 )
@@ -495,7 +513,7 @@ service cloud.firestore {
           ) ||
           (
             get(/databases/$(database)/documents/vlogs/$(vlogId)).data.status == 'approved' &&
-            get(/databases/$(database)/documents/vlogs/$(vlogId)).data.get('visibility', 'public') == 'public' &&
+            get(/databases/$(database)/documents/vlogs/$(vlogId)).data.get('visibility', 'public') in ['public', 'unlisted'] &&
             get(/databases/$(database)/documents/vlogs/$(vlogId)).data.get('reportCount', 0) < 3 &&
             get(/databases/$(database)/documents/vlogs/$(vlogId)).data.get('commentPrivacy', 'public') == 'public' &&
             resource.data.get('reportCount', 0) < 3
@@ -518,7 +536,7 @@ service cloud.firestore {
             get(/databases/$(database)/documents/vlogs/$(vlogId)).data.uid == request.auth.uid ||
             (
               get(/databases/$(database)/documents/vlogs/$(vlogId)).data.status == 'approved' &&
-              get(/databases/$(database)/documents/vlogs/$(vlogId)).data.get('visibility', 'public') == 'public' &&
+              get(/databases/$(database)/documents/vlogs/$(vlogId)).data.get('visibility', 'public') in ['public', 'unlisted'] &&
               get(/databases/$(database)/documents/vlogs/$(vlogId)).data.get('reportCount', 0) < 3 &&
               get(/databases/$(database)/documents/vlogs/$(vlogId)).data.get('commentPrivacy', 'public') == 'public'
             )
@@ -542,6 +560,19 @@ service cloud.firestore {
       }
     }
 
+    // Creator Channels (public profile, bio, banner, follower counters)
+    match /creator_channels/{creatorUid} {
+      allow read: if true;
+      allow create, update: if request.auth != null && request.auth.uid == creatorUid;
+      allow delete: if isAdmin();
+
+      match /followers/{followerUid} {
+        allow read: if true;
+        allow create, delete: if request.auth != null && request.auth.uid == followerUid;
+        allow update: if false;
+      }
+    }
+
     // Community Vlog Reports collection
     match /vlog_reports/{reportId} {
       allow create: if request.resource.data.vlogId is string &&
@@ -557,6 +588,20 @@ service cloud.firestore {
                        request.resource.data.commentId is string &&
                        request.resource.data.reason in ['inappropriate clothing or content', 'offensive language', 'copyright', 'spam', 'other'];
       allow read, update, delete: if isAdmin();
+    }
+
+    // Copyright Complaints collection
+    match /copyright_claims/{claimId} {
+      allow create: if request.auth != null && request.resource.data.claimantUid == request.auth.uid;
+      allow read: if request.auth != null && (resource.data.claimantUid == request.auth.uid || isAdmin());
+      allow update, delete: if isAdmin();
+    }
+
+    // Creator Content Appeals collection
+    match /content_appeals/{appealId} {
+      allow create: if request.auth != null && request.resource.data.creatorUid == request.auth.uid;
+      allow read: if request.auth != null && (resource.data.creatorUid == request.auth.uid || isAdmin());
+      allow update, delete: if isAdmin();
     }
 
     // Blocked Creators collection

@@ -1117,6 +1117,9 @@ export default function App() {
       thumbnailUrl?: string;
       videoBlob?: Blob;
       commentPrivacy?: 'public' | 'private';
+      visibility?: 'public' | 'private' | 'unlisted';
+      hashtags?: string[];
+      captionsText?: string;
     },
     onProgress?: (percent: number) => void
   ): Promise<{ success: boolean; error?: string }> => {
@@ -1133,12 +1136,14 @@ export default function App() {
         title: vlog.title,
         description: vlog.description || vlog.title,
         category: (vlog.category as VlogCategory) || 'other',
+        hashtags: vlog.hashtags,
+        captionsText: vlog.captionsText,
         videoType: 'recorded',
         videoBlob: vlog.videoBlob,
         thumbnailUrl: vlog.thumbnailUrl,
         duration: vlog.duration,
         isShort: true,
-        visibility: 'public',
+        visibility: vlog.visibility || 'public',
         commentPrivacy: vlog.commentPrivacy === 'private' ? 'private' : 'public',
         onUploadProgress: onProgress,
       });

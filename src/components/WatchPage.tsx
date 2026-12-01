@@ -32,6 +32,15 @@ import {
   Lock,
   Globe,
   Trash2,
+  BarChart3,
+  ShieldCheck,
+  Captions,
+  CornerDownRight,
+  ListVideo,
+  Plus,
+  History,
+  Copyright,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { AppUser, VideoContent } from '../types';
 import {
@@ -53,6 +62,9 @@ import {
   getReelComments,
   getFollowedCreators,
   toggleFollowCreator,
+  fetchSocialNotifications,
+  markSocialNotificationsRead,
+  PlatformNotificationItem,
   ReelComment,
   VlogCommentsFetchResult,
   VLOG_REPORT_REASONS,
@@ -60,6 +72,21 @@ import {
   VlogReportReason,
 } from '../services/vlogService';
 import { GalleryUploadModal } from './GalleryUploadModal';
+import { CreatorChannelModal } from './CreatorChannelModal';
+import { CreatorDashboardModal } from './CreatorDashboardModal';
+import { SafetyModerationModal, getSafeModeEnabled } from './SafetyModerationModal';
+import { playlistService } from '../services/playlistService';
+import { StudioDraft } from '../services/vlogStudioService';
+import {
+  getResumePosition,
+  getWatchHistory,
+  getWatchLaterIds,
+  recordWatchHistory,
+  saveResumePosition,
+  toggleWatchLater,
+  trackVideoViewStart,
+  trackVideoWatchSeconds,
+} from '../services/videoAnalyticsService';
 import {
   getDataSaverPreferences,
   getNetworkProfile,
@@ -80,18 +107,24 @@ export const VLOG_FEED_CATEGORIES = [
 ] as const;
 
 export type VlogFeedCategory = (typeof VLOG_FEED_CATEGORIES)[number];
+export type DiscoveryFeedMode = 'for_you' | 'latest' | 'trending' | 'recommended' | 'following';
+export type LibraryFilterMode = 'none' | 'history' | 'watch_later' | 'continue' | 'playlists';
 
 export interface WatchFeedVideo {
   id: string;
   title: string;
   creator: string;
+  creatorUid?: string;
   creatorAvatar?: string;
   category: Exclude<VlogFeedCategory, 'All'>;
   viewsLabel: string;
+  viewCount?: number;
   uploadedAtLabel: string;
   duration: string;
   thumbnail: string;
   summary?: string;
+  hashtags?: string[];
+  captionsText?: string;
   points: number;
   videoType: 'native' | 'youtube';
   mediaUrl?: string;
@@ -316,6 +349,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({
 
   // Feed state
   const [selectedCategory, setSelectedCategory] = useState<VlogFeedCategory>('All');
+  const [discoveryMode, setDiscoveryMode] = useState<DiscoveryFeedMode>('for_you');
+  const [libraryFilter, setLibraryFilter] = useState<LibraryFilterMode>('none');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [mediaNotice, setMediaNotice] = useState<string | null>(null);
@@ -323,7 +358,38 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   const [galleryModalOpen, setGalleryModalOpen] = useState(false);
   const [createChoiceOpen, setCreateChoiceOpen] = useState(false);
   const [pendingGalleryFile, setPendingGalleryFile] = useState<File | null>(null);
+  const [pendingDraft, setPendingDraft] = useState<StudioDraft | null>(null);
   const galleryPickerInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Modals & Drawers (Channel, Creator Dashboard, Safety, Playlists, Social Notifications)
+  const [channelTarget, setChannelTarget] = useState<{
+    uid: string;
+    name: string;
+    avatar?: string;
+  } | null>(null);
+  const [dashboardOpen, setDashboardOpen] = useState(false);
+  const [safetyModalState, setSafetyModalState] = useState<{
+    open: boolean;
+    tab: 'guidelines' | 'copyright' | 'blocked' | 'appeals';
+    vlogId?: string;
+    vlogTitle?: string;
+  }>({ open: false, tab: 'guidelines' });
+  const [socialActivityOpen, setSocialActivityOpen] = useState(false);
+  const [socialNotifications, setSocialNotifications] = useState<PlatformNotificationItem[]>([]);
+  const [socialUnreadCount, setSocialUnreadCount] = useState(0);
+  const [playlistSheetVideo, setPlaylistSheetVideo] = useState<WatchFeedVideo | null>(null);
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [customPlaylists, setCustomPlaylists] = useState(() => playlistService.getPlaylists());
+  const [watchLaterIds, setWatchLaterIds] = useState<string[]>(() =>
+    getWatchLaterIds(currentUser?.uid)
+  );
+  const [safeModeEnabled, setSafeModeEnabled] = useState<boolean>(() => getSafeModeEnabled());
+
+  // Player Preferences (Quality, Captions, Autoplay Next)
+  const [playbackQuality, setPlaybackQuality] = useState<'auto' | '720p' | '480p'>('auto');
+  const [captionsEnabled, setCaptionsEnabled] = useState<boolean>(true);
+  const [autoplayNext, setAutoplayNext] = useState<boolean>(true);
+  const lastAnalyticsTickRef = useRef<number>(0);
 
   // STRICT SEPARATION: Camera button ALWAYS opens the real Live Camera Studio (never Gallery)
   const handleTopCameraClick = useCallback(() => {
@@ -342,6 +408,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     soundService.playClick();
     light();
     setMediaNotice(null);
+    setPendingDraft(null);
     if (!galleryPickerInputRef.current) {
       setPendingGalleryFile(null);
       setGalleryModalOpen(true);
@@ -356,6 +423,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     e.target.value = '';
     if (!file) return;
     setMediaNotice(null);
+    setPendingDraft(null);
     setPendingGalleryFile(file);
     setGalleryModalOpen(true);
   }, []);
@@ -422,11 +490,24 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   const [submittingComment, setSubmittingComment] = useState(false);
   const [updatingCommentPrivacy, setUpdatingCommentPrivacy] = useState(false);
   const [commentInput, setCommentInput] = useState('');
+  const [replyingToComment, setReplyingToComment] = useState<ReelComment | null>(null);
   const [commentError, setCommentError] = useState<string | null>(null);
   const [catalogCommentCounts, setCatalogCommentCounts] = useState<Record<string, number>>({});
 
   useEffect(() => {
     setFollowedCreators(getFollowedCreators(currentUser?.uid));
+    setWatchLaterIds(getWatchLaterIds(currentUser?.uid));
+    if (currentUser?.uid && currentUser.uid !== 'guest') {
+      fetchSocialNotifications()
+        .then((res) => {
+          setSocialNotifications(res.notifications);
+          setSocialUnreadCount(res.unreadCount);
+        })
+        .catch(() => {});
+    } else {
+      setSocialNotifications([]);
+      setSocialUnreadCount(0);
+    }
   }, [currentUser?.uid]);
 
   // Synchronize per-user Firestore liked vlogs whenever account or community vlogs change
@@ -611,24 +692,34 @@ export const WatchPage: React.FC<WatchPageProps> = ({
 
     // 1. Add approved public community vlogs (newest first) so newly uploaded vlogs surface at top
     communityVlogs.forEach((vlog, idx) => {
-      if (vlog.status !== 'approved' || vlog.visibility === 'private' || (vlog.reportCount || 0) >= 3) {
+      if (
+        vlog.status !== 'approved' ||
+        vlog.visibility === 'private' ||
+        vlog.visibility === 'unlisted' ||
+        (safeModeEnabled && (vlog.reportCount || 0) >= 3)
+      ) {
         return;
       }
       const id = `vlog_${vlog.id}`;
       if (seenIds.has(id)) return;
       const ytId = vlog.videoId ? extractYouTubeId(vlog.videoId) || vlog.videoId : undefined;
       const isYoutube = vlog.videoType === 'youtube' || (Boolean(ytId) && !vlog.videoUrl && !vlog.nativeMediaId);
+      const trackedViews = typeof vlog.viewCount === 'number' ? vlog.viewCount : 0;
       items.push({
         id,
         title: vlog.title,
         creator: vlog.creatorName || 'JoyEarn Creator',
+        creatorUid: vlog.uid,
         creatorAvatar: vlog.creatorPhotoURL,
         category: mapToFeedCategory(vlog.category, vlog.title),
-        viewsLabel: deriveViewsLabel(vlog.id, idx),
+        viewsLabel: trackedViews > 0 ? `${trackedViews} views` : 'New upload',
+        viewCount: trackedViews,
         uploadedAtLabel: formatRelativeDate(vlog.createdAt, idx),
         duration: vlog.duration || '08:30',
         thumbnail: vlog.thumbnail || DEFAULT_THUMBNAIL_FALLBACK,
         summary: vlog.description,
+        hashtags: vlog.hashtags || [],
+        captionsText: vlog.captionsText,
         points: 25,
         videoType: isYoutube ? 'youtube' : 'native',
         mediaUrl: vlog.videoUrl || DEFAULT_FALLBACK_VIDEO_STREAM,
@@ -661,8 +752,10 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         id: vid.id,
         title: vid.title,
         creator: vid.author || 'JoyEarn Vlogs',
+        creatorUid: 'joyearn_official',
         category: mapToFeedCategory(vid.category, vid.title),
         viewsLabel: deriveViewsLabel(vid.id, idx + 4),
+        viewCount: 0,
         uploadedAtLabel: formatRelativeDate(undefined, idx),
         duration: vid.duration || '04:15',
         thumbnail: vid.thumbnail || DEFAULT_THUMBNAIL_FALLBACK,
@@ -680,29 +773,84 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     });
 
     return items;
-  }, [communityVlogs, catalogVideos, catalogLikeCounts, catalogCommentCounts]);
+  }, [communityVlogs, catalogVideos, catalogLikeCounts, catalogCommentCounts, safeModeEnabled]);
 
-  // Filtered list by category and live search query
+  // Filtered & sorted list by category, library filter, discovery mode, and live search (#hashtag / @creator / title)
   const filteredVideos = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return unifiedFeed.filter((video) => {
+    const historyEntries = libraryFilter === 'history' || libraryFilter === 'continue'
+      ? getWatchHistory(currentUser?.uid)
+      : [];
+    const historyIds = new Set(historyEntries.map((h) => h.id));
+    const continueIds = new Set(
+      historyEntries
+        .filter((h) => h.progressSeconds > 3 && (h.durationSeconds === 0 || h.progressSeconds < h.durationSeconds - 3))
+        .map((h) => h.id)
+    );
+    const playlistVideoIds = new Set(customPlaylists.flatMap((p) => p.videoIds));
+
+    let list = unifiedFeed.filter((video) => {
       if (selectedCategory !== 'All' && video.category !== selectedCategory) {
         return false;
       }
+      if (libraryFilter === 'history' && !historyIds.has(video.id)) return false;
+      if (libraryFilter === 'continue' && !continueIds.has(video.id)) return false;
+      if (libraryFilter === 'watch_later' && !watchLaterIds.includes(video.id)) return false;
+      if (libraryFilter === 'playlists' && !playlistVideoIds.has(video.id) && !savedIds.includes(video.id)) {
+        return false;
+      }
+      if (discoveryMode === 'following') {
+        const key = video.creatorUid && video.creatorUid !== 'system_curated' ? video.creatorUid : video.creator;
+        if (!followedCreators.includes(key) && !followedCreators.includes(video.creator)) {
+          return false;
+        }
+      }
       if (!q) return true;
+      const cleanQ = q.replace(/^[@#]/, '');
+      const hashtagMatch = (video.hashtags || []).some((h) => h.toLowerCase().includes(cleanQ));
       return (
         video.title.toLowerCase().includes(q) ||
-        video.creator.toLowerCase().includes(q) ||
-        video.category.toLowerCase().includes(q)
+        video.creator.toLowerCase().includes(cleanQ) ||
+        video.category.toLowerCase().includes(cleanQ) ||
+        (video.summary || '').toLowerCase().includes(cleanQ) ||
+        hashtagMatch
       );
     });
-  }, [unifiedFeed, selectedCategory, searchQuery]);
+
+    if (discoveryMode === 'latest') {
+      list = [...list].sort((a, b) =>
+        (b.vlogRef?.createdAt || '').localeCompare(a.vlogRef?.createdAt || '')
+      );
+    } else if (discoveryMode === 'trending') {
+      list = [...list].sort(
+        (a, b) =>
+          (b.likeCount || 0) * 3 + (b.viewCount || 0) - ((a.likeCount || 0) * 3 + (a.viewCount || 0))
+      );
+    } else if (discoveryMode === 'recommended') {
+      const watchedSet = new Set(watchedVideoIds);
+      list = [...list].sort((a, b) => Number(watchedSet.has(a.id)) - Number(watchedSet.has(b.id)));
+    }
+
+    return list;
+  }, [
+    unifiedFeed,
+    selectedCategory,
+    searchQuery,
+    discoveryMode,
+    libraryFilter,
+    currentUser?.uid,
+    watchLaterIds,
+    customPlaylists,
+    savedIds,
+    followedCreators,
+    watchedVideoIds,
+  ]);
 
   const paginatedFeedVideos = useMemo(() => {
     return filteredVideos.slice(0, visibleFeedLimit);
   }, [filteredVideos, visibleFeedLimit]);
 
-  // Open dedicated in-app player & preserve feed scroll position
+  // Open dedicated in-app player & preserve feed scroll position + track real analytics + restore resume position
   const handleSelectVideo = useCallback(
     async (video: WatchFeedVideo) => {
       soundService.playClick();
@@ -717,6 +865,24 @@ export const WatchPage: React.FC<WatchPageProps> = ({
       setWatchProgressSec(0);
       setIsPlaying(false);
       setIsBuffering(video.videoType === 'native');
+      lastAnalyticsTickRef.current = Date.now();
+
+      recordWatchHistory(
+        {
+          id: video.id,
+          vlogId: video.vlogRef?.id,
+          title: video.title,
+          creatorName: video.creator,
+          thumbnail: video.thumbnail,
+          duration: video.duration,
+          progressSeconds: getResumePosition(video.id, currentUser?.uid),
+          durationSeconds: 0,
+        },
+        currentUser?.uid
+      );
+      if (video.vlogRef?.id) {
+        void trackVideoViewStart(video.vlogRef.id, currentUser?.uid);
+      }
 
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
 
@@ -731,7 +897,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         setResolvedNativeUrl(null);
       }
     },
-    [light]
+    [light, currentUser?.uid]
   );
 
   // Return to feed & restore exact scroll position
@@ -889,8 +1055,18 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     if (!target) return;
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
+      try {
+        (screen.orientation as any)?.unlock?.();
+      } catch {}
     } else if (target.requestFullscreen) {
-      target.requestFullscreen().catch(() => {});
+      target
+        .requestFullscreen()
+        .then(() => {
+          try {
+            (screen.orientation as any)?.lock?.('landscape')?.catch?.(() => {});
+          } catch {}
+        })
+        .catch(() => {});
     }
   };
 
@@ -1011,6 +1187,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         authorName: currentUser.displayName || 'JoyEarn Learner',
         authorPhotoURL: currentUser.photoURL || '',
         text: commentInput,
+        parentId: replyingToComment?.id,
         vlogHint: targetVideo.vlogRef || null,
       });
 
@@ -1021,6 +1198,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
 
       soundService.playClick();
       setCommentInput('');
+      setReplyingToComment(null);
       setVideoComments((prev) => [res.comment!, ...prev]);
       const nextCount = typeof res.commentCount === 'number' ? res.commentCount : videoComments.length + 1;
       if (targetVideo.vlogRef) {
@@ -1276,7 +1454,9 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                 poster={activeVideo.thumbnail}
                 playsInline
                 autoPlay
-                className="w-full h-full object-contain bg-black"
+                className={`w-full h-full object-contain bg-black ${
+                  playbackQuality === '480p' ? 'contrast-100' : ''
+                }`}
                 onClick={togglePlayPause}
                 onPlay={() => {
                   setIsPlaying(true);
@@ -1290,13 +1470,43 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                   const target = e.currentTarget;
                   if (Number.isFinite(target.duration)) {
                     setDurationSec(target.duration);
+                    const resumePos = getResumePosition(activeVideo.id, currentUser?.uid);
+                    if (resumePos > 2 && resumePos < target.duration - 2) {
+                      target.currentTime = resumePos;
+                      setCurrentTime(resumePos);
+                    }
                   }
                 }}
                 onTimeUpdate={(e) => {
-                  setCurrentTime(e.currentTarget.currentTime);
+                  const ct = e.currentTarget.currentTime;
+                  const dur = e.currentTarget.duration || 0;
+                  setCurrentTime(ct);
+                  saveResumePosition(activeVideo.id, ct, dur, currentUser?.uid);
+                  const now = Date.now();
+                  if (activeVideo.vlogRef?.id && now - lastAnalyticsTickRef.current >= 5000) {
+                    lastAnalyticsTickRef.current = now;
+                    void trackVideoWatchSeconds(activeVideo.vlogRef.id, 5, currentUser?.uid, false);
+                  }
+                }}
+                onEnded={() => {
+                  if (activeVideo.vlogRef?.id) {
+                    void trackVideoWatchSeconds(activeVideo.vlogRef.id, 2, currentUser?.uid, true);
+                  }
+                  if (autoplayNext && upNextVideos.length > 0) {
+                    void handleSelectVideo(upNextVideos[0]);
+                  }
                 }}
                 onError={handleVideoError}
               />
+
+              {/* Captions / Subtitles Overlay */}
+              {captionsEnabled && (activeVideo.captionsText || activeVideo.summary) && (
+                <div className="pointer-events-none absolute bottom-14 inset-x-4 text-center">
+                  <span className="inline-block bg-black/75 text-white text-xs font-semibold px-3 py-1 rounded-lg max-w-full line-clamp-2">
+                    {activeVideo.captionsText || activeVideo.summary}
+                  </span>
+                </div>
+              )}
 
               {/* Buffering Overlay */}
               {isBuffering && !playerError && (
@@ -1339,8 +1549,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                   aria-label="Seek video progress"
                   className="w-full h-1.5 accent-[#ec0078] cursor-pointer rounded-lg"
                 />
-                <div className="flex items-center justify-between text-white">
-                  <div className="flex items-center gap-2.5">
+                <div className="flex items-center justify-between text-white gap-1">
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={togglePlayPause}
@@ -1370,14 +1580,43 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                     </span>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={handleFullscreen}
-                    className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
-                    aria-label="Fullscreen"
-                  >
-                    <Maximize className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setCaptionsEnabled((p) => !p)}
+                      aria-label="Toggle captions"
+                      title="Toggle captions"
+                      className={`px-2 py-1 rounded text-[10px] font-black border ${
+                        captionsEnabled
+                          ? 'bg-[#ec0078] border-[#ec0078] text-white'
+                          : 'bg-white/15 border-white/20 text-white/80'
+                      }`}
+                    >
+                      CC
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPlaybackQuality((q) =>
+                          q === 'auto' ? '720p' : q === '720p' ? '480p' : 'auto'
+                        )
+                      }
+                      aria-label="Select video quality"
+                      title="Video Quality"
+                      className="px-2 py-1 rounded bg-white/15 hover:bg-white/25 text-[10px] font-bold uppercase"
+                    >
+                      {playbackQuality}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleFullscreen}
+                      className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
+                      aria-label="Fullscreen Landscape"
+                      title="Fullscreen"
+                    >
+                      <Maximize className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               </div>
             </>
@@ -1391,7 +1630,17 @@ export const WatchPage: React.FC<WatchPageProps> = ({
           </h1>
 
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() =>
+                setChannelTarget({
+                  uid: activeVideo.creatorUid || activeVideo.creator,
+                  name: activeVideo.creator,
+                  avatar: activeVideo.creatorAvatar,
+                })
+              }
+              className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-90"
+            >
               {activeVideo.creatorAvatar ? (
                 <img
                   src={activeVideo.creatorAvatar}
@@ -1404,12 +1653,14 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                 </div>
               )}
               <div className="min-w-0">
-                <p className="text-sm font-bold text-slate-900 truncate">{activeVideo.creator}</p>
+                <p className="text-sm font-bold text-slate-900 truncate hover:text-[#ec0078]">
+                  {activeVideo.creator}
+                </p>
                 <p className="text-xs text-slate-500">
                   {activeVideo.viewsLabel} • {activeVideo.uploadedAtLabel}
                 </p>
               </div>
-            </div>
+            </button>
 
             {(() => {
               const creatorKey =
@@ -1437,6 +1688,26 @@ export const WatchPage: React.FC<WatchPageProps> = ({
               );
             })()}
           </div>
+
+          {/* Clickable Hashtags */}
+          {activeVideo.hashtags && activeVideo.hashtags.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {activeVideo.hashtags.map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery(tag);
+                    setSearchOpen(true);
+                    handleBackToFeed();
+                  }}
+                  className="text-[11px] font-bold text-[#ec0078] hover:underline"
+                >
+                  {tag}
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Action Chips */}
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pt-1">
@@ -1479,19 +1750,28 @@ export const WatchPage: React.FC<WatchPageProps> = ({
 
             <button
               type="button"
-              onClick={() => toggleSavePlaylist(activeVideo)}
+              onClick={() => {
+                const res = toggleWatchLater(activeVideo.id, currentUser?.uid);
+                setWatchLaterIds(res.ids);
+                showToast(res.saved ? 'Added to Watch Later' : 'Removed from Watch Later');
+              }}
               className={`px-3.5 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 shrink-0 transition-colors ${
-                isSaved
+                watchLaterIds.includes(activeVideo.id)
                   ? 'bg-[#ec0078] text-white'
                   : 'bg-[#fce7f3] text-[#831843] hover:bg-[#fbcfe8]'
               }`}
             >
-              {isSaved ? (
-                <BookmarkCheck className="w-3.5 h-3.5" />
-              ) : (
-                <Bookmark className="w-3.5 h-3.5" />
-              )}
-              <span>{isSaved ? 'Saved' : 'Save'}</span>
+              <Clock className="w-3.5 h-3.5" />
+              <span>{watchLaterIds.includes(activeVideo.id) ? 'Watch Later ✓' : 'Watch Later'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPlaylistSheetVideo(activeVideo)}
+              className="px-3.5 py-2 rounded-full text-xs font-bold bg-[#fce7f3] text-[#831843] hover:bg-[#fbcfe8] flex items-center gap-1.5 shrink-0"
+            >
+              <ListVideo className="w-3.5 h-3.5" />
+              <span>Playlist</span>
             </button>
 
             <button
@@ -1514,9 +1794,38 @@ export const WatchPage: React.FC<WatchPageProps> = ({
               <Flag className="w-3.5 h-3.5" />
               <span>Report</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setSafetyModalState({
+                  open: true,
+                  tab: 'copyright',
+                  vlogId: activeVideo.vlogRef?.id || activeVideo.id,
+                  vlogTitle: activeVideo.title,
+                })
+              }
+              className="px-3.5 py-2 rounded-full text-xs font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 flex items-center gap-1.5 shrink-0"
+            >
+              <Copyright className="w-3.5 h-3.5" />
+              <span>Copyright</span>
+            </button>
           </div>
 
-          {/* Expandable Safe Comments Panel with User-Controlled Privacy */}
+          <div className="flex items-center justify-between text-[11px] text-slate-500 pt-0.5">
+            <span>Autoplay Next Video</span>
+            <button
+              type="button"
+              onClick={() => setAutoplayNext((p) => !p)}
+              className={`px-2.5 py-0.5 rounded-full font-bold ${
+                autoplayNext ? 'bg-[#ec0078] text-white' : 'bg-slate-200 text-slate-600'
+              }`}
+            >
+              {autoplayNext ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
+          {/* Expandable Safe Comments Panel with User-Controlled Privacy & Nested Replies */}
           {commentsOpen && (() => {
             const isOwner = Boolean(
               currentUser?.uid &&
@@ -1526,6 +1835,14 @@ export const WatchPage: React.FC<WatchPageProps> = ({
             const currentPrivacy = commentsMeta?.privacy ?? activeVideo.commentPrivacy ?? 'public';
             const canView = commentsMeta ? commentsMeta.canView : currentPrivacy === 'public' || isOwner;
             const canPost = commentsMeta ? commentsMeta.canPost : currentPrivacy === 'public' || isOwner;
+            const topLevelComments = videoComments.filter((c) => !c.parentId);
+            const repliesByParent = videoComments.reduce<Record<string, ReelComment[]>>((acc, c) => {
+              if (c.parentId) {
+                acc[c.parentId] = acc[c.parentId] || [];
+                acc[c.parentId].push(c);
+              }
+              return acc;
+            }, {});
 
             return (
               <div className="rounded-2xl bg-pink-50/60 border border-pink-100 p-3.5 space-y-3">
@@ -1589,85 +1906,130 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                 ) : (
                   <>
                     {canPost && (
-                      <form onSubmit={(e) => handleSubmitComment(e, activeVideo)} className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          maxLength={400}
-                          disabled={submittingComment}
-                          value={commentInput}
-                          onChange={(e) => setCommentInput(e.target.value)}
-                          placeholder="Write a kind comment..."
-                          className="flex-1 rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-[#ec0078]"
-                        />
-                        <button
-                          type="submit"
-                          disabled={submittingComment}
-                          className="px-3 py-2 rounded-xl bg-[#ec0078] text-white text-xs font-bold flex items-center gap-1 shrink-0 disabled:opacity-50"
-                        >
-                          <Send className="w-3.5 h-3.5" />
-                          <span>{submittingComment ? 'Posting...' : 'Post'}</span>
-                        </button>
+                      <form onSubmit={(e) => handleSubmitComment(e, activeVideo)} className="space-y-1.5">
+                        {replyingToComment && (
+                          <div className="flex items-center justify-between text-[11px] font-bold text-[#831843] bg-white px-2.5 py-1 rounded-lg border border-pink-200">
+                            <span>Replying to @{replyingToComment.authorName}</span>
+                            <button
+                              type="button"
+                              onClick={() => setReplyingToComment(null)}
+                              className="text-slate-500 hover:text-rose-600"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        )}
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            maxLength={400}
+                            disabled={submittingComment}
+                            value={commentInput}
+                            onChange={(e) => setCommentInput(e.target.value)}
+                            placeholder="Write a kind comment (tag @name to mention)..."
+                            className="flex-1 rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-[#ec0078]"
+                          />
+                          <button
+                            type="submit"
+                            disabled={submittingComment}
+                            className="px-3 py-2 rounded-xl bg-[#ec0078] text-white text-xs font-bold flex items-center gap-1 shrink-0 disabled:opacity-50"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>{submittingComment ? 'Posting...' : 'Post'}</span>
+                          </button>
+                        </div>
                       </form>
                     )}
                     {commentError && (
                       <p className="text-[11px] font-semibold text-rose-600">{commentError}</p>
                     )}
-                    <div className="space-y-2 max-h-56 overflow-y-auto">
-                      {videoComments.length === 0 ? (
+                    <div className="space-y-2 max-h-60 overflow-y-auto">
+                      {topLevelComments.length === 0 ? (
                         <p className="text-xs text-slate-500">Be the first to leave a comment!</p>
                       ) : (
-                        videoComments.map((c) => {
+                        topLevelComments.map((c) => {
                           const canDelete = Boolean(
                             currentUser?.uid && (c.uid === currentUser.uid || isOwner)
                           );
+                          const childReplies = repliesByParent[c.id] || [];
                           return (
-                            <div
-                              key={c.id}
-                              className="bg-white rounded-xl px-3 py-2 border border-pink-100/80 flex items-start gap-2.5"
-                            >
-                              {c.authorPhotoURL ? (
-                                <img
-                                  src={c.authorPhotoURL}
-                                  alt={c.authorName}
-                                  className="w-7 h-7 rounded-full object-cover shrink-0 border border-pink-200"
-                                />
-                              ) : (
-                                <div className="w-7 h-7 rounded-full bg-pink-100 text-[#ec0078] flex items-center justify-center text-[11px] font-black shrink-0">
-                                  {(c.authorName || 'J').charAt(0).toUpperCase()}
+                            <div key={c.id} className="space-y-1.5">
+                              <div className="bg-white rounded-xl px-3 py-2 border border-pink-100/80 flex items-start gap-2.5">
+                                {c.authorPhotoURL ? (
+                                  <img
+                                    src={c.authorPhotoURL}
+                                    alt={c.authorName}
+                                    className="w-7 h-7 rounded-full object-cover shrink-0 border border-pink-200"
+                                  />
+                                ) : (
+                                  <div className="w-7 h-7 rounded-full bg-pink-100 text-[#ec0078] flex items-center justify-center text-[11px] font-black shrink-0">
+                                    {(c.authorName || 'J').charAt(0).toUpperCase()}
+                                  </div>
+                                )}
+                                <div className="flex-1 min-w-0">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <p className="text-[11px] font-extrabold text-[#831843] truncate">
+                                      {c.authorName}
+                                    </p>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      {canPost && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setReplyingToComment(c);
+                                            const handle = c.authorName.replace(/\s+/g, '');
+                                            if (!commentInput.includes(`@${handle}`)) {
+                                              setCommentInput(`@${handle} `);
+                                            }
+                                          }}
+                                          className="text-[10.5px] font-bold text-[#ec0078] hover:underline flex items-center gap-0.5"
+                                        >
+                                          <CornerDownRight className="w-3 h-3" />
+                                          <span>Reply</span>
+                                        </button>
+                                      )}
+                                      {canDelete && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDeleteComment(c, activeVideo)}
+                                          aria-label="Delete comment"
+                                          title="Delete comment"
+                                          className="text-slate-400 hover:text-rose-600 p-0.5"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                      {currentUser?.uid !== c.uid && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleReportComment(c, activeVideo)}
+                                          aria-label="Report comment"
+                                          title="Report comment"
+                                          className="text-slate-400 hover:text-amber-600 p-0.5"
+                                        >
+                                          <Flag className="w-3 h-3" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <p className="text-xs text-slate-700 mt-0.5 break-words">{c.text}</p>
                                 </div>
-                              )}
-                              <div className="flex-1 min-w-0">
-                                <div className="flex items-center justify-between gap-2">
-                                  <p className="text-[11px] font-extrabold text-[#831843] truncate">
-                                    {c.authorName}
-                                  </p>
-                                  <div className="flex items-center gap-1.5 shrink-0">
-                                    {canDelete && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleDeleteComment(c, activeVideo)}
-                                        aria-label="Delete comment"
-                                        title="Delete comment"
-                                        className="text-slate-400 hover:text-rose-600 p-0.5"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
-                                    )}
-                                    {currentUser?.uid !== c.uid && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleReportComment(c, activeVideo)}
-                                        aria-label="Report comment"
-                                        title="Report comment"
-                                        className="text-slate-400 hover:text-amber-600 p-0.5"
-                                      >
-                                        <Flag className="w-3 h-3" />
-                                      </button>
-                                    )}
+                              </div>
+
+                              {childReplies.map((reply) => (
+                                <div
+                                  key={reply.id}
+                                  className="ml-6 bg-white/90 rounded-xl px-3 py-2 border border-pink-100 flex items-start gap-2"
+                                >
+                                  <CornerDownRight className="w-3.5 h-3.5 text-[#ec0078] shrink-0 mt-0.5" />
+                                  <div className="flex-1 min-w-0">
+                                    <p className="text-[11px] font-extrabold text-[#831843]">
+                                      {reply.authorName}
+                                    </p>
+                                    <p className="text-xs text-slate-700 break-words">{reply.text}</p>
                                   </div>
                                 </div>
-                                <p className="text-xs text-slate-700 mt-0.5 break-words">{c.text}</p>
-                              </div>
+                              ))}
                             </div>
                           );
                         })
@@ -1902,15 +2264,22 @@ export const WatchPage: React.FC<WatchPageProps> = ({
               type="button"
               onClick={() => {
                 soundService.playClick();
+                if (currentUser?.uid && currentUser.uid !== 'guest') {
+                  setSocialActivityOpen(true);
+                  void markSocialNotificationsRead();
+                  setSocialUnreadCount(0);
+                }
                 onOpenNotifications?.();
               }}
               aria-label="Notifications"
               className="relative p-1.5 rounded-full text-slate-900 hover:bg-pink-50 transition-colors tap-bounce"
             >
               <Bell className="w-[20px] h-[20px]" strokeWidth={2.2} />
-              {unreadNotificationCount > 0 && (
+              {(unreadNotificationCount + socialUnreadCount) > 0 && (
                 <span className="absolute top-0 right-0 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-black leading-none flex items-center justify-center border-2 border-white tabular-nums">
-                  {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
+                  {unreadNotificationCount + socialUnreadCount > 9
+                    ? '9+'
+                    : unreadNotificationCount + socialUnreadCount}
                 </span>
               )}
             </button>
@@ -1939,7 +2308,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
           </div>
         </div>
 
-        {/* Honest Camera Permission / Hardware Feedback Notice (only shown if camera denied or unavailable) */}
+        {/* Honest Camera Permission / Hardware Feedback Notice */}
         {mediaNotice && (
           <div className="mx-4 mb-2 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-start justify-between gap-2">
             <span>{mediaNotice}</span>
@@ -1954,7 +2323,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
           </div>
         )}
 
-        {/* Expandable Search Input Bar */}
+        {/* Expandable Search Input Bar (supports title, @creator, #hashtag) */}
         {searchOpen && (
           <div className="px-4 pb-2.5">
             <div className="flex items-center gap-2 bg-pink-50/90 border border-pink-200 rounded-full px-3.5 py-2">
@@ -1964,7 +2333,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                 autoFocus
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search vlogs, creators, or categories..."
+                placeholder="Search titles, @creators, or #hashtags..."
                 className="flex-1 bg-transparent text-sm text-slate-900 placeholder:text-rose-400 focus:outline-none"
               />
               {searchQuery && (
@@ -1981,7 +2350,61 @@ export const WatchPage: React.FC<WatchPageProps> = ({
           </div>
         )}
 
-        {/* Horizontally Scrollable Category Pills + Quick Create Vlog CTA */}
+        {/* Discovery Feed Tabs + Studio / Safety Shortcuts */}
+        <div className="px-4 pb-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          {(
+            [
+              { id: 'for_you', label: 'For You' },
+              { id: 'latest', label: 'Latest' },
+              { id: 'trending', label: 'Trending' },
+              { id: 'recommended', label: 'Recommended' },
+              { id: 'following', label: 'Following' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                soundService.playClick();
+                setDiscoveryMode(tab.id);
+                setLibraryFilter('none');
+              }}
+              className={`px-3 py-1 rounded-lg text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors ${
+                discoveryMode === tab.id && libraryFilter === 'none'
+                  ? 'bg-pink-100 text-[#ec0078]'
+                  : 'text-slate-600 hover:text-[#ec0078]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+
+          <button
+            type="button"
+            onClick={() => {
+              soundService.playClick();
+              setDashboardOpen(true);
+            }}
+            className="ml-auto px-2.5 py-1 rounded-lg bg-[#ec0078]/10 text-[#ec0078] text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0"
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            <span>Studio</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              soundService.playClick();
+              setSafetyModalState({ open: true, tab: 'guidelines' });
+            }}
+            className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold flex items-center gap-1 whitespace-nowrap shrink-0"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-[#ec0078]" />
+            <span>Safety</span>
+          </button>
+        </div>
+
+        {/* Horizontally Scrollable Category + Personal Library Bar */}
         <div className="px-4 pb-3 pt-0.5 flex items-center gap-2 overflow-x-auto no-scrollbar">
           <button
             type="button"
@@ -1996,7 +2419,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
             <span>{seniorMode ? 'وی لاگ بنائیں' : 'Create Vlog'}</span>
           </button>
           {VLOG_FEED_CATEGORIES.map((category) => {
-            const isActive = selectedCategory === category;
+            const isActive = selectedCategory === category && libraryFilter === 'none';
             return (
               <button
                 key={category}
@@ -2004,6 +2427,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                 onClick={() => {
                   soundService.playClick();
                   light();
+                  setLibraryFilter('none');
                   setSelectedCategory(category);
                 }}
                 className={`px-5 py-2 rounded-full text-[13.5px] whitespace-nowrap transition-all shrink-0 tap-bounce ${
@@ -2016,6 +2440,31 @@ export const WatchPage: React.FC<WatchPageProps> = ({
               </button>
             );
           })}
+
+          {(
+            [
+              { id: 'continue', label: 'Continue Watching' },
+              { id: 'history', label: 'History' },
+              { id: 'watch_later', label: 'Watch Later' },
+              { id: 'playlists', label: 'Playlists' },
+            ] as const
+          ).map((lib) => (
+            <button
+              key={lib.id}
+              type="button"
+              onClick={() => {
+                soundService.playClick();
+                setLibraryFilter((prev) => (prev === lib.id ? 'none' : lib.id));
+              }}
+              className={`px-3.5 py-2 rounded-full text-xs whitespace-nowrap shrink-0 font-bold border transition-colors ${
+                libraryFilter === lib.id
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-pink-200 hover:bg-pink-50'
+              }`}
+            >
+              {lib.label}
+            </button>
+          ))}
         </div>
       </header>
 
@@ -2112,12 +2561,18 @@ export const WatchPage: React.FC<WatchPageProps> = ({
 
                 {/* Video Metadata Row Below Thumbnail */}
                 <div className="flex items-start gap-3 mt-2.5">
-                  {/* Left Creator Avatar */}
+                  {/* Left Creator Avatar (Opens Creator Channel) */}
                   <button
                     type="button"
-                    onClick={() => handleSelectVideo(video)}
+                    onClick={() =>
+                      setChannelTarget({
+                        uid: video.creatorUid || video.creator,
+                        name: video.creator,
+                        avatar: video.creatorAvatar,
+                      })
+                    }
                     className="w-10 h-10 rounded-full bg-[#ec0078] flex items-center justify-center shrink-0 mt-0.5 shadow-xs overflow-hidden"
-                    aria-label={video.creator}
+                    aria-label={`View ${video.creator} channel`}
                   >
                     {video.creatorAvatar ? (
                       <img
@@ -2131,23 +2586,55 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                   </button>
 
                   {/* Bold Title + Description + Muted Metadata */}
-                  <button
-                    type="button"
-                    onClick={() => handleSelectVideo(video)}
-                    className="flex-1 min-w-0 text-left"
-                  >
-                    <h2 className="text-[15px] font-bold text-slate-900 leading-[1.3] line-clamp-2">
-                      {video.title}
-                    </h2>
-                    {video.summary && (
-                      <p className="text-xs text-slate-600 mt-0.5 line-clamp-2 leading-snug">
-                        {video.summary}
-                      </p>
-                    )}
+                  <div className="flex-1 min-w-0 text-left">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectVideo(video)}
+                      className="block w-full text-left"
+                    >
+                      <h2 className="text-[15px] font-bold text-slate-900 leading-[1.3] line-clamp-2">
+                        {video.title}
+                      </h2>
+                      {video.summary && (
+                        <p className="text-xs text-slate-600 mt-0.5 line-clamp-2 leading-snug">
+                          {video.summary}
+                        </p>
+                      )}
+                    </button>
                     <p className="text-[12px] text-slate-500 mt-1 truncate">
-                      {video.creator} • {video.viewsLabel} • {video.uploadedAtLabel}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setChannelTarget({
+                            uid: video.creatorUid || video.creator,
+                            name: video.creator,
+                            avatar: video.creatorAvatar,
+                          })
+                        }
+                        className="font-semibold text-slate-700 hover:text-[#ec0078]"
+                      >
+                        {video.creator}
+                      </button>
+                      {' '}• {video.viewsLabel} • {video.uploadedAtLabel}
                     </p>
-                  </button>
+                    {video.hashtags && video.hashtags.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mt-1">
+                        {video.hashtags.slice(0, 4).map((tag) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => {
+                              setSearchQuery(tag);
+                              setSearchOpen(true);
+                            }}
+                            className="text-[11px] font-bold text-[#ec0078] hover:underline"
+                          >
+                            {tag}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
 
                   {/* Three-Dot Action Menu */}
                   <div className="relative shrink-0">
@@ -2660,9 +3147,11 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         onClose={() => {
           setGalleryModalOpen(false);
           setPendingGalleryFile(null);
+          setPendingDraft(null);
         }}
         currentUser={currentUser}
         initialFile={pendingGalleryFile}
+        initialDraft={pendingDraft}
         onRequireAuth={onOpenAuth}
         onPublished={(vlog) => {
           setCommunityVlogs((prev) => [vlog, ...prev.filter((v) => v.id !== vlog.id)]);
@@ -2670,6 +3159,194 @@ export const WatchPage: React.FC<WatchPageProps> = ({
           showToast('Your vlog has been uploaded successfully.');
         }}
       />
+
+      {/* Creator Channel Page Modal */}
+      {channelTarget && (
+        <CreatorChannelModal
+          isOpen={Boolean(channelTarget)}
+          creatorUid={channelTarget.uid}
+          creatorNameFallback={channelTarget.name}
+          creatorAvatarFallback={channelTarget.avatar}
+          currentUser={currentUser}
+          onClose={() => setChannelTarget(null)}
+          onFollowChanged={() => setFollowedCreators(getFollowedCreators(currentUser?.uid))}
+          onBlockedCreator={() => {
+            setLocalRefreshBump((n) => n + 1);
+            showToast('Creator blocked and hidden from feeds.');
+          }}
+          onSelectVlog={(vlog) => {
+            const matched = unifiedFeed.find((item) => item.vlogRef?.id === vlog.id);
+            if (matched) {
+              void handleSelectVideo(matched);
+            }
+          }}
+          seniorMode={seniorMode}
+        />
+      )}
+
+      {/* Creator Studio Dashboard Modal */}
+      <CreatorDashboardModal
+        isOpen={dashboardOpen}
+        onClose={() => setDashboardOpen(false)}
+        currentUser={currentUser}
+        onOpenCamera={handleTopCameraClick}
+        onOpenUpload={handleTopGalleryClick}
+        onResumeDraft={(draft) => {
+          setPendingDraft(draft);
+          setPendingGalleryFile(null);
+          setGalleryModalOpen(true);
+        }}
+        onOpenMyChannel={() => {
+          if (currentUser?.uid && currentUser.uid !== 'guest') {
+            setChannelTarget({
+              uid: currentUser.uid,
+              name: currentUser.displayName || 'My Channel',
+              avatar: currentUser.photoURL || undefined,
+            });
+          }
+        }}
+        onOpenAppeal={(vlogId, vlogTitle) => {
+          setSafetyModalState({ open: true, tab: 'appeals', vlogId, vlogTitle });
+        }}
+        onFeedMutated={() => setLocalRefreshBump((n) => n + 1)}
+        onRequireAuth={onOpenAuth}
+        seniorMode={seniorMode}
+      />
+
+      {/* Safety, Copyright, Blocked Creators & Appeals Modal */}
+      <SafetyModerationModal
+        isOpen={safetyModalState.open}
+        onClose={() => setSafetyModalState((s) => ({ ...s, open: false }))}
+        currentUser={currentUser}
+        initialTab={safetyModalState.tab}
+        initialVlogId={safetyModalState.vlogId}
+        initialVlogTitle={safetyModalState.vlogTitle}
+        onUnblockedCreator={() => setLocalRefreshBump((n) => n + 1)}
+        onSafeModeChange={(enabled) => setSafeModeEnabled(enabled)}
+        onRequireAuth={onOpenAuth}
+        seniorMode={seniorMode}
+      />
+
+      {/* Playlist Picker Sheet */}
+      {playlistSheetVideo && (
+        <div
+          className="fixed inset-0 z-[105] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-4"
+          onClick={() => setPlaylistSheetVideo(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white rounded-3xl p-4 shadow-2xl border border-pink-100 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-black text-slate-900">Save to Playlist</h3>
+              <button
+                type="button"
+                onClick={() => setPlaylistSheetVideo(null)}
+                className="p-1 rounded-full hover:bg-slate-100 text-slate-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-1.5 max-h-48 overflow-y-auto">
+              {customPlaylists.map((pl) => {
+                const inPl = playlistService.isVideoInPlaylist(pl, playlistSheetVideo.id);
+                return (
+                  <button
+                    key={pl.id}
+                    type="button"
+                    onClick={() => {
+                      const res = playlistService.toggleVideoInPlaylist(pl.id, playlistSheetVideo.id);
+                      setCustomPlaylists(res.updated);
+                      showToast(res.isAdded ? `Saved to ${pl.name}` : `Removed from ${pl.name}`);
+                    }}
+                    className={`w-full px-3 py-2.5 rounded-xl border text-left text-xs font-bold flex items-center justify-between ${
+                      inPl
+                        ? 'bg-pink-50 border-[#ec0078] text-[#831843]'
+                        : 'bg-white border-slate-200 text-slate-800'
+                    }`}
+                  >
+                    <span>
+                      {pl.emoji} {pl.name}
+                    </span>
+                    <span className="text-[11px]">{inPl ? '✓ Saved' : 'Add'}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!newPlaylistName.trim()) return;
+                playlistService.createPlaylist(newPlaylistName, '🎬', playlistSheetVideo.id);
+                setCustomPlaylists(playlistService.getPlaylists());
+                setNewPlaylistName('');
+                showToast('Playlist created & video saved!');
+              }}
+              className="flex items-center gap-2 pt-1"
+            >
+              <input
+                type="text"
+                maxLength={40}
+                value={newPlaylistName}
+                onChange={(e) => setNewPlaylistName(e.target.value)}
+                placeholder="New playlist name..."
+                className="flex-1 rounded-xl border border-pink-200 px-3 py-2 text-xs outline-hidden focus:border-[#ec0078]"
+              />
+              <button
+                type="submit"
+                className="px-3 py-2 rounded-xl bg-[#ec0078] text-white text-xs font-black flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Create</span>
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Social Activity Notifications Sheet */}
+      {socialActivityOpen && (
+        <div
+          className="fixed inset-0 z-[105] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-4"
+          onClick={() => setSocialActivityOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-3xl p-4 shadow-2xl border border-pink-100 max-h-[75vh] flex flex-col space-y-3"
+          >
+            <div className="flex items-center justify-between border-b border-pink-100 pb-2.5">
+              <h3 className="text-sm font-black text-slate-900">Creator &amp; Video Activity</h3>
+              <button
+                type="button"
+                onClick={() => setSocialActivityOpen(false)}
+                className="p-1.5 rounded-full hover:bg-pink-50 text-slate-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto space-y-2">
+              {socialNotifications.length === 0 ? (
+                <p className="py-8 text-center text-xs text-slate-500">
+                  No new comments, replies, mentions, or follower notifications yet.
+                </p>
+              ) : (
+                socialNotifications.map((n) => (
+                  <div
+                    key={n.id}
+                    className="p-3 rounded-2xl border border-pink-100 bg-pink-50/40 space-y-0.5"
+                  >
+                    <p className="text-xs font-extrabold text-[#831843]">{n.title}</p>
+                    <p className="text-xs text-slate-700">{n.message}</p>
+                    <p className="text-[10px] text-slate-400">
+                      {new Date(n.createdAt).toLocaleString()}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

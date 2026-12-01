@@ -11,9 +11,22 @@ import {
   Scissors,
   Globe,
   Lock,
+  EyeOff,
+  Pause,
+  Play,
+  Bookmark,
+  Eye,
+  Hash,
+  Captions,
+  ImagePlus,
 } from 'lucide-react';
 import { AppUser } from '../types';
-import { submitVlog, VlogItem } from '../services/vlogService';
+import {
+  submitVlog,
+  VLOG_CATEGORIES,
+  VlogCategory,
+  VlogItem,
+} from '../services/vlogService';
 import {
   validateSelectedMediaFile,
   MAX_VIDEO_FILE_BYTES,
@@ -22,29 +35,41 @@ import { generateVideoThumbnail, getVideoMetadata } from '../services/videoStora
 import { soundService } from '../services/soundService';
 import { VideoEditorModal } from './VideoEditorModal';
 import { adMobManager } from '../services/adMobService';
+import { ChunkedUploadController } from '../services/platformApiService';
+import {
+  extractHashtagsFromText,
+  parseHashtagsInput,
+  saveStudioDraft,
+  StudioDraft,
+} from '../services/vlogStudioService';
 
 interface GalleryUploadModalProps {
   isOpen: boolean;
   onClose: () => void;
   currentUser?: AppUser | null;
   initialFile?: File | null;
+  initialDraft?: StudioDraft | null;
   onPublished?: (vlog: VlogItem) => void;
   onRequireAuth?: () => void;
 }
 
 const MAX_VIDEO_MB = Math.round(MAX_VIDEO_FILE_BYTES / (1024 * 1024));
+const DEFAULT_STUDIO_VISIBILITY = { visibility: 'public' as const };
 
 export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
   isOpen,
   onClose,
   currentUser,
   initialFile = null,
+  initialDraft = null,
   onPublished,
   onRequireAuth,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const thumbInputRef = useRef<HTMLInputElement | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const publishLockRef = useRef<boolean>(false);
+  const uploadControllerRef = useRef<ChunkedUploadController | null>(null);
 
   const [selectedBlob, setSelectedBlob] = useState<Blob | null>(null);
   const [selectedFileName, setSelectedFileName] = useState<string>('');
@@ -54,10 +79,22 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
   const [isShortVideo, setIsShortVideo] = useState<boolean>(true);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
+  const [hashtagsInput, setHashtagsInput] = useState('');
+  const [captionsText, setCaptionsText] = useState('');
+  const [category, setCategory] = useState<VlogCategory>('other');
+  const [visibility, setVisibility] = useState<'public' | 'private' | 'unlisted'>(
+    DEFAULT_STUDIO_VISIBILITY.visibility
+  );
   const [commentPrivacy, setCommentPrivacy] = useState<'public' | 'private'>('public');
   const [isEditorOpen, setIsEditorOpen] = useState(false);
+  const [showPublishPreview, setShowPublishPreview] = useState(false);
+  const [activeDraftId, setActiveDraftId] = useState<string | undefined>(undefined);
 
   const [isUploading, setIsUploading] = useState(false);
+  const [isUploadPaused, setIsUploadPaused] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<
+    'idle' | 'uploading' | 'paused' | 'processing' | 'ready' | 'cancelled' | 'error'
+  >('idle');
   const [uploadProgress, setUploadProgress] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -119,14 +156,26 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
     }
   };
 
-  // Sync initial file passed directly from 1-tap WatchPage Gallery shortcut
+  // Sync initial file or draft
   useEffect(() => {
+    if (isOpen && initialDraft) {
+      setActiveDraftId(initialDraft.id);
+      setTitle(initialDraft.title || '');
+      setDescription(initialDraft.description || '');
+      setHashtagsInput((initialDraft.hashtags || []).join(' '));
+      setCaptionsText(initialDraft.captionsText || '');
+      setCategory(initialDraft.category || 'other');
+      setVisibility(initialDraft.visibility || 'public');
+      setCommentPrivacy(initialDraft.commentPrivacy || 'public');
+      if (initialDraft.thumbnailUrl) setThumbnailDataUrl(initialDraft.thumbnailUrl);
+    }
     if (isOpen && initialFile) {
       loadVideoFileIntoPreview(initialFile, initialFile.name);
     }
     if (!isOpen) {
       revokePreview(previewUrl);
       publishLockRef.current = false;
+      uploadControllerRef.current = null;
       setSelectedBlob(null);
       setSelectedFileName('');
       setPreviewUrl(null);
@@ -134,17 +183,32 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
       setVideoDuration('');
       setTitle('');
       setDescription('');
+      setHashtagsInput('');
+      setCaptionsText('');
+      setCategory('other');
+      setVisibility('public');
       setCommentPrivacy('public');
+      setActiveDraftId(undefined);
+      setShowPublishPreview(false);
       setUploadProgress(0);
       setIsUploading(false);
+      setIsUploadPaused(false);
+      setUploadStatus('idle');
       setIsEditorOpen(false);
       setErrorMsg(null);
       setSuccessMsg(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, initialFile]);
+  }, [isOpen, initialFile, initialDraft]);
 
   if (!isOpen) return null;
+
+  const parsedHashtags = Array.from(
+    new Set([
+      ...parseHashtagsInput(hashtagsInput),
+      ...extractHashtagsFromText(`${title} ${description}`),
+    ])
+  ).slice(0, 12);
 
   const triggerSystemGalleryPicker = () => {
     if (isUploading) return;
@@ -163,6 +227,19 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
     loadVideoFileIntoPreview(file, file.name);
   };
 
+  const handleCustomThumbnailChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setThumbnailDataUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleMetadataLoaded = (e: React.SyntheticEvent<HTMLVideoElement>) => {
     const dur = e.currentTarget.duration;
     if (!Number.isFinite(dur) || dur <= 0) return;
@@ -171,6 +248,59 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
     const rem = secs % 60;
     setVideoDuration(`${mins}:${rem.toString().padStart(2, '0')}`);
     setIsShortVideo(secs <= 60);
+  };
+
+  const handleSaveDraft = async () => {
+    if (!currentUser?.uid || currentUser.uid === 'guest') {
+      setErrorMsg('Please sign in with Google to save drafts.');
+      onRequireAuth?.();
+      return;
+    }
+    soundService.playClick();
+    const saved = await saveStudioDraft({
+      id: activeDraftId,
+      uid: currentUser.uid,
+      title: title.trim() || 'Untitled Studio Draft',
+      description: description.trim(),
+      hashtags: parsedHashtags,
+      captionsText: captionsText.trim(),
+      category,
+      visibility,
+      commentPrivacy,
+      thumbnailUrl: thumbnailDataUrl || undefined,
+      duration: videoDuration || undefined,
+    });
+    setActiveDraftId(saved.id);
+    setSuccessMsg('Draft saved to Creator Studio.');
+    setErrorMsg(null);
+  };
+
+  const handleTogglePauseUpload = () => {
+    const ctrl = uploadControllerRef.current;
+    if (!ctrl || !isUploading) return;
+    soundService.playClick();
+    if (ctrl.isPaused()) {
+      ctrl.resume();
+      setIsUploadPaused(false);
+      setUploadStatus('uploading');
+    } else {
+      ctrl.pause();
+      setIsUploadPaused(true);
+      setUploadStatus('paused');
+    }
+  };
+
+  const handleCancelActiveUpload = async () => {
+    const ctrl = uploadControllerRef.current;
+    if (!ctrl) return;
+    soundService.playClick();
+    await ctrl.cancel();
+    publishLockRef.current = false;
+    setIsUploading(false);
+    setIsUploadPaused(false);
+    setUploadStatus('cancelled');
+    setUploadProgress(0);
+    setErrorMsg('Upload cancelled.');
   };
 
   const handlePublish = async () => {
@@ -189,12 +319,16 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
     }
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      setErrorMsg('You appear to be offline. Connect to the internet and tap Retry Post.');
+      setErrorMsg('You appear to be offline. Connect to the internet and tap Retry Upload.');
       return;
     }
 
     publishLockRef.current = true;
+    const ctrl = new ChunkedUploadController();
+    uploadControllerRef.current = ctrl;
     setIsUploading(true);
+    setIsUploadPaused(false);
+    setUploadStatus('uploading');
     setUploadProgress(2);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -207,16 +341,23 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
         creatorPhotoURL: currentUser.photoURL || '',
         title: cleanTitle,
         description: description.trim() || cleanTitle,
-        category: 'other',
+        category,
+        hashtags: parsedHashtags,
+        captionsText: captionsText.trim() || undefined,
         videoType: 'upload',
         videoBlob: selectedBlob,
         thumbnailUrl: thumbnailDataUrl || undefined,
         duration: videoDuration || 'Video',
         isShort: isShortVideo,
         fileSizeMb: Number((selectedBlob.size / (1024 * 1024)).toFixed(2)),
-        visibility: 'public',
+        visibility,
         commentPrivacy,
+        uploadController: ctrl,
         onUploadProgress: (pct) => setUploadProgress(pct),
+        onUploadStatusChange: (st) => {
+          setUploadStatus(st);
+          setIsUploadPaused(st === 'paused');
+        },
       });
 
       if (!res.success || !res.vlog) {
@@ -228,6 +369,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
 
       soundService.playFanfare();
       setUploadProgress(100);
+      setUploadStatus('ready');
       setSuccessMsg('Your vlog has been uploaded successfully.');
       onPublished?.(res.vlog);
 
@@ -235,7 +377,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
         publishLockRef.current = false;
         setIsUploading(false);
         onClose();
-      }, 1200);
+      }, 1100);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Network interruption during upload. Tap Retry Upload.');
       setIsUploading(false);
@@ -256,9 +398,9 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
                 <Images className="w-5 h-5 text-white" />
               </div>
               <div>
-                <h2 className="text-base font-black leading-tight">Create Vlog</h2>
+                <h2 className="text-base font-black leading-tight">JoyEarn Studio Upload</h2>
                 <p className="text-[11px] text-pink-100 font-medium">
-                  {previewUrl ? 'Preview, add title & upload' : 'Choose a video from Gallery'}
+                  {previewUrl ? 'Edit, preview, draft or publish' : 'Choose a video from Gallery'}
                 </p>
               </div>
             </div>
@@ -273,12 +415,19 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
             </button>
           </div>
 
-          {/* Dedicated System Video Gallery Picker (NEVER Camera capture) */}
+          {/* Dedicated System Video Gallery Picker */}
           <input
             ref={fileInputRef}
             type="file"
             accept="video/mp4,video/quicktime,video/webm,video/3gpp,video/x-matroska,video/*"
             onChange={handleFileInputChange}
+            className="hidden"
+          />
+          <input
+            ref={thumbInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            onChange={handleCustomThumbnailChange}
             className="hidden"
           />
 
@@ -308,8 +457,8 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
               </div>
             ) : (
               <div className="space-y-3.5">
-                {/* Adaptive Video Preview (handles both Portrait 9:16 and Landscape 16:9 cleanly) */}
-                <div className="relative rounded-2xl overflow-hidden bg-black max-h-64 flex items-center justify-center border border-slate-200 dark:border-slate-800">
+                {/* Adaptive Video Preview + Captions Overlay */}
+                <div className="relative rounded-2xl overflow-hidden bg-black max-h-60 flex items-center justify-center border border-slate-200 dark:border-slate-800">
                   <video
                     ref={previewVideoRef}
                     key={previewUrl}
@@ -317,12 +466,19 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
                     controls
                     playsInline
                     onLoadedMetadata={handleMetadataLoaded}
-                    className="w-full max-h-64 object-contain"
+                    className="w-full max-h-60 object-contain"
                   />
+                  {captionsText.trim() && (
+                    <div className="pointer-events-none absolute bottom-10 inset-x-3 text-center">
+                      <span className="inline-block bg-black/75 text-white text-[11px] font-semibold px-2.5 py-1 rounded-lg max-w-full truncate">
+                        {captionsText.trim()}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
-                {/* Clean Preview Status + Edit / Change Video */}
-                <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+                {/* Action Strip: Thumbnail, Trim/Edit, Change Video, Preview */}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
                   <div className="flex items-center gap-2 min-w-0">
                     {thumbnailDataUrl && (
                       <img
@@ -331,9 +487,15 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
                         className="w-9 h-9 rounded-lg object-cover border border-pink-200 shrink-0"
                       />
                     )}
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                      {videoDuration ? `Ready • ${videoDuration}` : 'Video Ready'}
-                    </span>
+                    <button
+                      type="button"
+                      disabled={isUploading}
+                      onClick={() => thumbInputRef.current?.click()}
+                      className="px-2 py-1 rounded-lg bg-pink-50 text-[#831843] font-bold inline-flex items-center gap-1 hover:bg-pink-100"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5 text-[#ec0078]" />
+                      <span>Thumbnail</span>
+                    </button>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
@@ -347,111 +509,241 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
                     </button>
                     <button
                       type="button"
+                      onClick={() => setShowPublishPreview((p) => !p)}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold inline-flex items-center gap-1"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>{showPublishPreview ? 'Form' : 'Preview'}</span>
+                    </button>
+                    <button
+                      type="button"
                       disabled={isUploading}
                       onClick={triggerSystemGalleryPicker}
                       className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold inline-flex items-center gap-1 hover:bg-slate-200 disabled:opacity-50"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
-                      <span>Change Video</span>
+                      <span>Change</span>
                     </button>
                   </div>
                 </div>
 
-                {/* Title */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label
-                      htmlFor="gallery-video-title"
-                      className="text-xs font-extrabold text-slate-800 dark:text-slate-200"
-                    >
-                      Title *
-                    </label>
-                    <span className="text-[11px] text-slate-400 tabular-nums">{title.length}/120</span>
+                {showPublishPreview ? (
+                  <div className="rounded-2xl border border-pink-200 bg-pink-50/40 p-3.5 space-y-2">
+                    <p className="text-[11px] font-black uppercase tracking-wide text-[#ec0078]">
+                      Feed Card Preview ({visibility})
+                    </p>
+                    <h3 className="text-sm font-black text-slate-900">
+                      {title.trim() || 'Untitled Video'}
+                    </h3>
+                    {description.trim() && (
+                      <p className="text-xs text-slate-600">{description.trim()}</p>
+                    )}
+                    {parsedHashtags.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {parsedHashtags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="text-[11px] font-bold text-[#ec0078] bg-pink-100 px-2 py-0.5 rounded-md"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <p className="text-[11px] text-slate-500">
+                      Creator: {currentUser?.displayName || 'JoyEarn Creator'} • {videoDuration || 'Video'} • Comments: {commentPrivacy}
+                    </p>
                   </div>
-                  <input
-                    id="gallery-video-title"
-                    type="text"
-                    maxLength={120}
-                    disabled={isUploading}
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="Enter your video title..."
-                    className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white font-semibold focus:outline-none focus:border-[#ec0078]"
-                  />
-                </div>
+                ) : (
+                  <>
+                    {/* Title */}
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label
+                          htmlFor="gallery-video-title"
+                          className="text-xs font-extrabold text-slate-800 dark:text-slate-200"
+                        >
+                          Title *
+                        </label>
+                        <span className="text-[11px] text-slate-400 tabular-nums">{title.length}/120</span>
+                      </div>
+                      <input
+                        id="gallery-video-title"
+                        type="text"
+                        maxLength={120}
+                        disabled={isUploading}
+                        value={title}
+                        onChange={(e) => setTitle(e.target.value)}
+                        placeholder="Enter your video title..."
+                        className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white font-semibold focus:outline-none focus:border-[#ec0078]"
+                      />
+                    </div>
 
-                {/* Description */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label
-                      htmlFor="gallery-video-desc"
-                      className="text-xs font-extrabold text-slate-800 dark:text-slate-200"
-                    >
-                      Description
-                    </label>
-                    <span className="text-[11px] text-slate-400 tabular-nums">{description.length}/400</span>
-                  </div>
-                  <textarea
-                    id="gallery-video-desc"
-                    maxLength={400}
-                    rows={3}
-                    disabled={isUploading}
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder="Write a short description or caption..."
-                    className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-sm text-slate-900 dark:text-white font-medium resize-none focus:outline-none focus:border-[#ec0078]"
-                  />
-                </div>
+                    {/* Description */}
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label
+                          htmlFor="gallery-video-desc"
+                          className="text-xs font-extrabold text-slate-800 dark:text-slate-200"
+                        >
+                          Description
+                        </label>
+                        <span className="text-[11px] text-slate-400 tabular-nums">{description.length}/400</span>
+                      </div>
+                      <textarea
+                        id="gallery-video-desc"
+                        maxLength={400}
+                        rows={2}
+                        disabled={isUploading}
+                        value={description}
+                        onChange={(e) => setDescription(e.target.value)}
+                        placeholder="Write a short description..."
+                        className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-sm text-slate-900 dark:text-white font-medium resize-none focus:outline-none focus:border-[#ec0078]"
+                      />
+                    </div>
 
-                {/* Comments Privacy Control (Public vlog stays public) */}
-                <div className="rounded-xl border border-pink-100 dark:border-slate-700 bg-pink-50/50 dark:bg-slate-800/60 p-3 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
-                      Who can view &amp; post comments?
-                    </span>
-                    <span className="text-[10px] font-bold text-[#ec0078]">
-                      Video stays Public
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={isUploading}
-                      onClick={() => setCommentPrivacy('public')}
-                      className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors ${
-                        commentPrivacy === 'public'
-                          ? 'bg-[#ec0078] text-white border-[#ec0078]'
-                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-pink-200 dark:border-slate-700'
-                      }`}
-                    >
-                      <Globe className="w-3.5 h-3.5" />
-                      <span>Public Comments</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isUploading}
-                      onClick={() => setCommentPrivacy('private')}
-                      className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors ${
-                        commentPrivacy === 'private'
-                          ? 'bg-slate-900 text-white border-slate-900 dark:bg-pink-950 dark:border-pink-500'
-                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-pink-200 dark:border-slate-700'
-                      }`}
-                    >
-                      <Lock className="w-3.5 h-3.5" />
-                      <span>Private (Only Me)</span>
-                    </button>
-                  </div>
-                </div>
+                    {/* Optional Hashtags */}
+                    <div>
+                      <label
+                        htmlFor="gallery-video-hashtags"
+                        className="text-xs font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-1 mb-1"
+                      >
+                        <Hash className="w-3.5 h-3.5 text-[#ec0078]" />
+                        <span>Hashtags (Optional)</span>
+                      </label>
+                      <input
+                        id="gallery-video-hashtags"
+                        type="text"
+                        maxLength={140}
+                        disabled={isUploading}
+                        value={hashtagsInput}
+                        onChange={(e) => setHashtagsInput(e.target.value)}
+                        placeholder="#study #travel #creative"
+                        className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs text-slate-900 dark:text-white font-semibold focus:outline-none focus:border-[#ec0078]"
+                      />
+                    </div>
+
+                    {/* Optional Captions & Category */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block mb-1">
+                          Category
+                        </label>
+                        <select
+                          disabled={isUploading}
+                          value={category}
+                          onChange={(e) => setCategory(e.target.value as VlogCategory)}
+                          className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-bold text-slate-900 dark:text-white"
+                        >
+                          {VLOG_CATEGORIES.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.icon} {c.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-1 mb-1">
+                          <Captions className="w-3.5 h-3.5 text-[#ec0078]" />
+                          <span>Captions (Optional)</span>
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={400}
+                          disabled={isUploading}
+                          value={captionsText}
+                          onChange={(e) => setCaptionsText(e.target.value)}
+                          placeholder="Subtitle line..."
+                          className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Video Visibility (Public / Unlisted / Private) */}
+                    <div className="rounded-xl border border-pink-100 dark:border-slate-700 bg-pink-50/40 dark:bg-slate-800/50 p-3 space-y-2">
+                      <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100 block">
+                        Video Visibility
+                      </span>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'public', label: 'Public', Icon: Globe },
+                            { id: 'unlisted', label: 'Unlisted', Icon: EyeOff },
+                            { id: 'private', label: 'Private', Icon: Lock },
+                          ] as const
+                        ).map(({ id, label, Icon }) => (
+                          <button
+                            key={id}
+                            type="button"
+                            disabled={isUploading}
+                            onClick={() => setVisibility(id)}
+                            className={`px-2 py-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border transition-colors ${
+                              visibility === id
+                                ? 'bg-[#ec0078] text-white border-[#ec0078]'
+                                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-pink-200 dark:border-slate-700'
+                            }`}
+                          >
+                            <Icon className="w-3 h-3" />
+                            <span>{label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Comments Privacy Control */}
+                    <div className="rounded-xl border border-pink-100 dark:border-slate-700 bg-pink-50/50 dark:bg-slate-800/60 p-3 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                          Who can view &amp; post comments?
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={isUploading}
+                          onClick={() => setCommentPrivacy('public')}
+                          className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors ${
+                            commentPrivacy === 'public'
+                              ? 'bg-[#ec0078] text-white border-[#ec0078]'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-pink-200 dark:border-slate-700'
+                          }`}
+                        >
+                          <Globe className="w-3.5 h-3.5" />
+                          <span>Public Comments</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isUploading}
+                          onClick={() => setCommentPrivacy('private')}
+                          className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors ${
+                            commentPrivacy === 'private'
+                              ? 'bg-slate-900 text-white border-slate-900 dark:bg-pink-950 dark:border-pink-500'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-pink-200 dark:border-slate-700'
+                          }`}
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Private (Only Me)</span>
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
-            {/* Real Upload Progress */}
+            {/* Real Upload Progress + Pause / Resume / Cancel */}
             {isUploading && (
-              <div className="bg-pink-50 dark:bg-slate-800 border border-pink-200 dark:border-slate-700 rounded-xl p-3 space-y-1.5">
+              <div className="bg-pink-50 dark:bg-slate-800 border border-pink-200 dark:border-slate-700 rounded-xl p-3 space-y-2">
                 <div className="flex items-center justify-between text-xs font-black text-[#ec0078]">
                   <span className="flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 animate-pulse" />
-                    Uploading video...
+                    <span>
+                      {uploadStatus === 'paused'
+                        ? 'Upload Paused'
+                        : uploadStatus === 'processing'
+                        ? 'Processing video...'
+                        : 'Uploading video...'}
+                    </span>
                   </span>
                   <span className="tabular-nums">{uploadProgress}%</span>
                 </div>
@@ -461,10 +753,35 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
                     style={{ width: `${Math.max(4, uploadProgress)}%` }}
                   />
                 </div>
+                <div className="flex items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={handleTogglePauseUpload}
+                    className="flex-1 py-1.5 rounded-lg bg-white border border-pink-200 text-[#831843] text-[11px] font-bold flex items-center justify-center gap-1"
+                  >
+                    {isUploadPaused ? (
+                      <>
+                        <Play className="w-3 h-3" />
+                        <span>Resume</span>
+                      </>
+                    ) : (
+                      <>
+                        <Pause className="w-3 h-3" />
+                        <span>Pause</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCancelActiveUpload}
+                    className="flex-1 py-1.5 rounded-lg bg-rose-100 text-rose-700 text-[11px] font-bold"
+                  >
+                    Cancel Upload
+                  </button>
+                </div>
               </div>
             )}
 
-            {/* Honest Error & Retry */}
             {errorMsg && (
               <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl p-3 flex items-start gap-2 text-xs text-red-700 dark:text-red-300 font-semibold">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
@@ -472,7 +789,6 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
               </div>
             )}
 
-            {/* Real Post Confirmation */}
             {successMsg && (
               <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl p-3 flex items-start gap-2 text-xs text-emerald-700 dark:text-emerald-300 font-bold">
                 <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-500" />
@@ -482,20 +798,21 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
           </div>
 
           {/* Footer Actions */}
-          <div className="px-5 py-3.5 bg-slate-50 dark:bg-slate-950 border-t border-pink-100 dark:border-slate-800 flex items-center gap-2.5 shrink-0">
+          <div className="px-5 py-3.5 bg-slate-50 dark:bg-slate-950 border-t border-pink-100 dark:border-slate-800 flex items-center gap-2 shrink-0">
             <button
               type="button"
               disabled={isUploading}
-              onClick={onClose}
-              className="flex-1 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold text-sm hover:bg-slate-100 disabled:opacity-50"
+              onClick={handleSaveDraft}
+              className="px-3.5 py-3 rounded-xl border border-pink-200 bg-pink-50 text-[#831843] font-bold text-xs flex items-center gap-1 disabled:opacity-50"
             >
-              Cancel
+              <Bookmark className="w-3.5 h-3.5 text-[#ec0078]" />
+              <span>Save Draft</span>
             </button>
             <button
               type="button"
               disabled={!selectedBlob || isUploading}
               onClick={handlePublish}
-              className="flex-[1.7] py-3 rounded-xl bg-gradient-to-r from-[#ec0078] to-pink-500 hover:brightness-105 text-white font-black text-sm shadow-sm flex items-center justify-center gap-1.5 disabled:opacity-50 tap-bounce"
+              className="flex-1 py-3 rounded-xl bg-gradient-to-r from-[#ec0078] to-pink-500 hover:brightness-105 text-white font-black text-sm shadow-sm flex items-center justify-center gap-1.5 disabled:opacity-50 tap-bounce"
             >
               <Upload className="w-4 h-4" />
               <span>
@@ -510,7 +827,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
         </div>
       </div>
 
-      {/* Optional Video Editor */}
+      {/* Real Video Editor */}
       <VideoEditorModal
         isOpen={isEditorOpen}
         sourceBlob={selectedBlob}

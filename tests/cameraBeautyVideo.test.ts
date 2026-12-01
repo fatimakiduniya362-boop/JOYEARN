@@ -29,6 +29,10 @@ import {
   extractHardwareCapabilities,
   findMatchingCameraDevice,
   openNativeAndroidCameraBridge,
+  hasLiveVideoTrack,
+  stopMediaStreamTracks,
+  getOptimalCameraCanvasDimensions,
+  classifyCameraError,
 } from '../src/services/cameraPermissionService';
 import {
   BEAUTY_PRESETS,
@@ -250,6 +254,92 @@ async function runTests() {
     assert.deepEqual(called, ['video', 'environment']);
     delete (globalThis as any).window.AndroidCameraBridge;
     assert.equal(openNativeAndroidCameraBridge('photo', 'user'), false);
+  });
+
+  // 7. Phase 1 Camera Repair: Stream teardown, 720p dimensions, error classification, Android native fixes
+  test('hasLiveVideoTrack and stopMediaStreamTracks cleanly stop all live tracks', () => {
+    let vidStopped = false;
+    let audStopped = false;
+    const fakeStream = {
+      getVideoTracks: () => [{ readyState: vidStopped ? 'ended' : 'live', stop: () => { vidStopped = true; } }],
+      getTracks: () => [
+        { readyState: vidStopped ? 'ended' : 'live', stop: () => { vidStopped = true; } },
+        { readyState: audStopped ? 'ended' : 'live', stop: () => { audStopped = true; } },
+      ],
+    } as unknown as MediaStream;
+    assert.equal(hasLiveVideoTrack(fakeStream), true);
+    assert.equal(stopMediaStreamTracks(fakeStream), true);
+    assert.equal(vidStopped, true);
+    assert.equal(audStopped, true);
+    assert.equal(hasLiveVideoTrack(fakeStream), false);
+    assert.equal(stopMediaStreamTracks(null), false);
+  });
+
+  test('getOptimalCameraCanvasDimensions preserves portrait vs landscape 720p ratios', () => {
+    assert.deepEqual(getOptimalCameraCanvasDimensions(720, 1280, '720p'), { width: 720, height: 1280 });
+    assert.deepEqual(getOptimalCameraCanvasDimensions(1280, 720, '720p'), { width: 1280, height: 720 });
+    assert.deepEqual(getOptimalCameraCanvasDimensions(640, 480, '480p'), { width: 854, height: 480 });
+    assert.deepEqual(getOptimalCameraCanvasDimensions(480, 640, '480p'), { width: 480, height: 854 });
+  });
+
+  test('classifyCameraError maps permission, security policy, busy, missing, and timeout errors accurately', () => {
+    const baseEnv = {
+      isSecureContext: true,
+      hasGetUserMedia: true,
+      hasMediaRecorder: true,
+      isEmbeddedIframe: true,
+      isAndroid: true,
+      isIOS: false,
+      supportedVideoMimeTypes: [],
+      preferredVideoMimeType: '',
+      supportsPauseResume: true,
+      hasNativeAndroidBridge: true,
+    };
+    assert.equal(
+      classifyCameraError({ name: 'NotAllowedError' }, { env: baseEnv, browserPermState: 'denied' }).state,
+      'permanently_blocked'
+    );
+    assert.equal(
+      classifyCameraError({ name: 'NotAllowedError' }, { env: baseEnv, browserPermState: 'prompt' }).state,
+      'denied'
+    );
+    assert.equal(
+      classifyCameraError({ name: 'NotFoundError' }, { env: baseEnv, browserPermState: 'unknown' }).state,
+      'camera_unavailable'
+    );
+    assert.equal(
+      classifyCameraError({ name: 'CameraTimeoutError' }, { env: baseEnv, browserPermState: 'unknown' }).state,
+      'init_failed'
+    );
+  });
+
+  test('Android WebView camera bridge, FileProvider paths, photo intent & permission grants are properly wired', () => {
+    const root = process.cwd();
+    const filePathsXml = fs.readFileSync(
+      path.join(root, 'android-studio-project/app/src/main/res/xml/file_paths.xml'),
+      'utf8'
+    );
+    const webViewJava = fs.readFileSync(
+      path.join(root, 'android-studio-project/app/src/main/java/com/joyearn/rewards/learning/JoyEarnWebViewActivity.java'),
+      'utf8'
+    );
+    const chromeJava = fs.readFileSync(
+      path.join(root, 'android-studio-project/app/src/main/java/com/joyearn/rewards/learning/JoyEarnWebChromeClient.java'),
+      'utf8'
+    );
+    const nativeCamJava = fs.readFileSync(
+      path.join(root, 'android-studio-project/app/src/main/java/com/joyearn/rewards/learning/NativeCameraActivity.java'),
+      'utf8'
+    );
+
+    assert.ok(filePathsXml.includes('path="camera_uploads/"'), 'file_paths.xml must expose camera_uploads/');
+    assert.ok(webViewJava.includes('AndroidCameraBridge'), 'WebView must register AndroidCameraBridge');
+    assert.ok(webViewJava.includes('buildSystemPhotoCameraIntent'), 'Photo capture must use photo intent');
+    assert.ok(webViewJava.includes('resolveGrantedWebResources'), 'WebView must grant selective permissions');
+    assert.ok(chromeJava.includes('ACTION_IMAGE_CAPTURE'), 'WebChromeClient must provide ACTION_IMAGE_CAPTURE');
+    assert.ok(chromeJava.includes('"file".equalsIgnoreCase(originScheme)'), 'WebChromeClient must allow bundled file:// origin');
+    assert.ok(nativeCamJava.includes('EXTRA_LENS_FACING'), 'NativeCameraActivity must accept EXTRA_LENS_FACING');
+    assert.ok(nativeCamJava.includes('EXTRA_MIME_TYPE'), 'NativeCameraActivity must return EXTRA_MIME_TYPE');
   });
 
   console.log(`\nALL ${passed} TESTS PASSED`);

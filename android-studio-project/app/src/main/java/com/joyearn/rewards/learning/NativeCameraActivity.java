@@ -69,7 +69,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class NativeCameraActivity extends AppCompatActivity {
 
     public static final String EXTRA_CAPTURE_MODE = "joyearn_capture_mode";
+    public static final String EXTRA_LENS_FACING = "joyearn_lens_facing";
     public static final String EXTRA_RESULT_URI = "joyearn_result_uri";
+    public static final String EXTRA_MIME_TYPE = "joyearn_mime_type";
 
     private PreviewView previewView;
     private TextView txtTimer;
@@ -85,6 +87,8 @@ public class NativeCameraActivity extends AppCompatActivity {
     private VideoView reviewVideoView;
     private File pendingMediaFile;
     private Uri pendingMediaUri;
+    private String pendingMediaMimeType = "image/jpeg";
+    private String initialCaptureMode = "video";
 
     private Camera camera;
     private ProcessCameraProvider cameraProvider;
@@ -154,6 +158,23 @@ public class NativeCameraActivity extends AppCompatActivity {
         Button btnAcceptMedia = findViewById(R.id.btnAcceptMedia);
         Button btnClose = findViewById(R.id.btnCloseCamera);
         Button btnSwitch = findViewById(R.id.btnSwitchLens);
+
+        String reqMode = getIntent() != null ? getIntent().getStringExtra(EXTRA_CAPTURE_MODE) : null;
+        if ("photo".equalsIgnoreCase(reqMode) || "video".equalsIgnoreCase(reqMode)) {
+            initialCaptureMode = reqMode.toLowerCase(Locale.US);
+        }
+        String reqFacing = getIntent() != null ? getIntent().getStringExtra(EXTRA_LENS_FACING) : null;
+        if ("environment".equalsIgnoreCase(reqFacing) || "back".equalsIgnoreCase(reqFacing)) {
+            lensFacing = CameraSelector.LENS_FACING_BACK;
+        } else if ("user".equalsIgnoreCase(reqFacing) || "front".equalsIgnoreCase(reqFacing)) {
+            lensFacing = CameraSelector.LENS_FACING_FRONT;
+        }
+
+        if ("photo".equals(initialCaptureMode)) {
+            txtTimer.setText("PHOTO");
+            btnSnapPhoto.setAlpha(1.0f);
+            btnRecordToggle.setAlpha(0.82f);
+        }
 
         cameraExecutor = Executors.newSingleThreadExecutor();
         faceDetector = FaceDetection.getClient(
@@ -485,6 +506,7 @@ public class NativeCameraActivity extends AppCompatActivity {
         if (isClosing.get() || isFinishing() || isDestroyed()) return;
         pendingMediaFile = file;
         pendingMediaUri = uri;
+        pendingMediaMimeType = isVideo ? "video/mp4" : "image/jpeg";
         reviewOverlay.setVisibility(View.VISIBLE);
         if (isVideo) {
             reviewImageView.setVisibility(View.GONE);
@@ -537,6 +559,7 @@ public class NativeCameraActivity extends AppCompatActivity {
         Intent result = new Intent();
         result.setData(pendingMediaUri);
         result.putExtra(EXTRA_RESULT_URI, pendingMediaUri.toString());
+        result.putExtra(EXTRA_MIME_TYPE, pendingMediaMimeType);
         result.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         pendingMediaFile = null;
         pendingMediaUri = null;

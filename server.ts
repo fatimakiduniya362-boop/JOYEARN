@@ -1,0 +1,1818 @@
+import 'dotenv/config';
+import express, { Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import type { Server } from 'http';
+
+export interface VerifiedCaller {
+  uid: string;
+  email: string | null;
+  emailVerified: boolean;
+  name: string;
+  photoURL: string;
+  isAdmin: boolean;
+  authSource: 'firebase' | 'session';
+}
+
+const FIREBASE_PROJECT_ID = 'gen-lang-client-0919717194';
+const ADMIN_EMAIL = 'joyearnlearner@gmail.com';
+const MAX_VIDEO_UPLOAD_BYTES = 150 * 1024 * 1024; // 150 MB
+const MAX_THUMB_UPLOAD_BYTES = 3 * 1024 * 1024; // 3 MB
+
+const SESSION_SIGNING_SECRET =
+  process.env.JOYEARN_SESSION_SECRET && process.env.JOYEARN_SESSION_SECRET.length >= 16
+    ? process.env.JOYEARN_SESSION_SECRET
+    : crypto.randomBytes(32).toString('hex');
+
+const STRICT_PROHIBITED_KEYWORDS = [
+  'nude', 'naked', 'sex', 'sexy', 'erotic', 'porn', 'nsfw', 'adult', 'breast', 'dick', 'pussy',
+  'kill', 'murder', 'blood', 'gore', 'suicide', 'death', 'weapon', 'gun', 'violent', 'terror',
+  'hate', 'racist', 'gamble', 'casino', 'betting', 'tobacco', 'smoke', 'vape', 'alcohol',
+  'beer', 'wine', 'drugs', 'weed', 'cocaine', 'curse', 'swear', 'fuck', 'shit', 'bitch', 'bastard', 'cunt',
+];
+
+const VALID_CATEGORIES = new Set([
+  'cooking',
+  'gardening',
+  'home and family',
+  'health',
+  'nature',
+  'learning',
+  'travel',
+  'funny and wholesome',
+  'other',
+]);
+
+const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{3,120}$/;
+
+function isContentSafe(text: string): { isSafe: boolean; reason?: string } {
+  const lower = (text || '').toLowerCase();
+  for (const word of STRICT_PROHIBITED_KEYWORDS) {
+    const regex = new RegExp(`\\b${word}\\b`, 'i');
+    if (regex.test(lower)) {
+      return {
+        isSafe: false,
+        reason: `Content contains prohibited keyword "${word}". JoyEarn is strictly family-friendly.`,
+      };
+    }
+  }
+  return { isSafe: true };
+}
+
+function sanitizeHashtags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item
+      .trim()
+      .replace(/^#+/, '')
+      .replace(/[^a-zA-Z0-9_]/g, '')
+      .toLowerCase()
+      .slice(0, 32);
+    if (cleaned && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      out.push(`#${cleaned}`);
+      if (out.length >= 12) break;
+    }
+  }
+  return out;
+}
+
+function extractMentions(text: string): string[] {
+  const matches = text.match(/@([a-zA-Z0-9_.-]{2,40})/g) || [];
+  return Array.from(new Set(matches.map((m) => m.slice(1).toLowerCase()))).slice(0, 10);
+}
+
+// Cached Google public X.509 certs for Firebase ID token RS256 verification
+let cachedGoogleCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function fetchGoogleFirebaseCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (cachedGoogleCerts && now < cachedGoogleCerts.expiresAt) {
+    return cachedGoogleCerts.certs;
+  }
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!resp.ok) {
+    throw new Error(`Unable to fetch Google public keys (${resp.status})`);
+  }
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
+  const ttlMs = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) * 1000 : 3600 * 1000;
+  const certs = (await resp.json()) as Record<string, string>;
+  cachedGoogleCerts = { certs, expiresAt: now + ttlMs };
+  return certs;
+}
+
+function base64UrlDecode(segment: string): Buffer {
+  const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (padded.length % 4)) % 4;
+  return Buffer.from(padded + '='.repeat(padLen), 'base64');
+}
+
+export function issueVerifiedSessionToken(user: {
+  uid: string;
+  email?: string | null;
+  emailVerified?: boolean;
+  name?: string;
+  photoURL?: string;
+}): string {
+  const payload = {
+    uid: user.uid,
+    email: user.email || null,
+    emailVerified: Boolean(user.emailVerified),
+    name: (user.name || 'JoyEarn Creator').slice(0, 80),
+    photoURL: (user.photoURL || '').slice(0, 500),
+    iat: Math.floor(Date.now() / 1000),
+    exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7, // 7 days
+  };
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SIGNING_SECRET).update(encoded).digest('base64url');
+  return `jes_${encoded}.${sig}`;
+}
+
+function verifySignedSessionToken(token: string): VerifiedCaller | null {
+  if (!token.startsWith('jes_')) return null;
+  const raw = token.slice(4);
+  const dotIdx = raw.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const encoded = raw.slice(0, dotIdx);
+  const sig = raw.slice(dotIdx + 1);
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const decoded = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!decoded?.uid || typeof decoded.uid !== 'string' || decoded.exp <= nowSec) {
+      return null;
+    }
+    const email = typeof decoded.email === 'string' ? decoded.email : null;
+    const emailVerified = Boolean(decoded.emailVerified);
+    return {
+      uid: decoded.uid,
+      email,
+      emailVerified,
+      name: typeof decoded.name === 'string' ? decoded.name : 'JoyEarn Creator',
+      photoURL: typeof decoded.photoURL === 'string' ? decoded.photoURL : '',
+      isAdmin: Boolean(email && email.toLowerCase() === ADMIN_EMAIL && emailVerified),
+      authSource: 'session',
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function verifyFirebaseIdToken(token: string): Promise<VerifiedCaller | null> {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const header = JSON.parse(base64UrlDecode(parts[0]).toString('utf8'));
+    const payload = JSON.parse(base64UrlDecode(parts[1]).toString('utf8'));
+    if (header?.alg !== 'RS256' || typeof header?.kid !== 'string') return null;
+
+    const certs = await fetchGoogleFirebaseCerts();
+    const pem = certs[header.kid];
+    if (!pem) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    const signature = base64UrlDecode(parts[2]);
+    if (!verifier.verify(pem, signature)) return null;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      payload.aud !== FIREBASE_PROJECT_ID ||
+      payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}` ||
+      typeof payload.sub !== 'string' ||
+      !payload.sub ||
+      typeof payload.exp !== 'number' ||
+      payload.exp <= nowSec ||
+      typeof payload.iat !== 'number' ||
+      payload.iat > nowSec + 300
+    ) {
+      return null;
+    }
+
+    const email = typeof payload.email === 'string' ? payload.email : null;
+    const emailVerified = Boolean(payload.email_verified);
+    return {
+      uid: payload.sub,
+      email,
+      emailVerified,
+      name: typeof payload.name === 'string' ? payload.name : 'JoyEarn Creator',
+      photoURL: typeof payload.picture === 'string' ? payload.picture : '',
+      isAdmin: Boolean(email && email.toLowerCase() === ADMIN_EMAIL && emailVerified),
+      authSource: 'firebase',
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function resolveCaller(req: Request): Promise<VerifiedCaller | null> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token) return null;
+
+  if (token.startsWith('jes_')) {
+    return verifySignedSessionToken(token);
+  }
+  return verifyFirebaseIdToken(token);
+}
+
+// Persistent atomic JSON + blob repository
+class JoyEarnDiskStore {
+  readonly rootDir: string;
+  readonly mediaDir: string;
+  readonly thumbsDir: string;
+  readonly uploadsDir: string;
+  private cache = new Map<string, { data: any; loadedAt: number }>();
+
+  constructor(baseDir: string) {
+    this.rootDir = path.resolve(baseDir);
+    this.mediaDir = path.join(this.rootDir, 'media');
+    this.thumbsDir = path.join(this.rootDir, 'thumbs');
+    this.uploadsDir = path.join(this.rootDir, 'uploads');
+    fs.mkdirSync(this.rootDir, { recursive: true });
+    fs.mkdirSync(this.mediaDir, { recursive: true });
+    fs.mkdirSync(this.thumbsDir, { recursive: true });
+    fs.mkdirSync(this.uploadsDir, { recursive: true });
+  }
+
+  resolveConfined(dir: string, filename: string): string {
+    const safeName = path.basename(filename);
+    const target = path.resolve(dir, safeName);
+    if (!target.startsWith(dir + path.sep)) {
+      throw new Error('Invalid storage path');
+    }
+    return target;
+  }
+
+  readCollection<T>(name: string, defaultValue: T): T {
+    const cached = this.cache.get(name);
+    if (cached && Date.now() - cached.loadedAt < 3000) {
+      return cached.data as T;
+    }
+    const filePath = this.resolveConfined(this.rootDir, `${name}.json`);
+    if (!fs.existsSync(filePath)) {
+      this.writeCollection(name, defaultValue);
+      return structuredClone(defaultValue);
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      this.cache.set(name, { data: parsed, loadedAt: Date.now() });
+      return parsed as T;
+    } catch {
+      return structuredClone(defaultValue);
+    }
+  }
+
+  writeCollection<T>(name: string, value: T): void {
+    const filePath = this.resolveConfined(this.rootDir, `${name}.json`);
+    const tmpPath = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(value, null, 2), 'utf8');
+    fs.renameSync(tmpPath, filePath);
+    this.cache.set(name, { data: structuredClone(value), loadedAt: Date.now() });
+  }
+}
+
+export interface ServerVlogRecord {
+  id: string;
+  uid: string;
+  creatorName: string;
+  creatorPhotoURL?: string;
+  title: string;
+  description: string;
+  category: string;
+  hashtags: string[];
+  captionsText?: string;
+  videoType: 'youtube' | 'upload' | 'recorded';
+  videoId?: string;
+  videoUrl?: string;
+  mediaId?: string;
+  thumbnail: string;
+  duration?: string;
+  isShort?: boolean;
+  fileSizeMb?: number;
+  status: 'approved' | 'pending' | 'rejected' | 'removed';
+  visibility: 'public' | 'private' | 'unlisted';
+  commentPrivacy: 'public' | 'private';
+  processingStatus: 'uploading' | 'processing' | 'ready' | 'failed';
+  reportCount: number;
+  likeCount: number;
+  commentCount: number;
+  viewCount: number;
+  totalWatchSeconds: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ServerCommentRecord {
+  id: string;
+  vlogId: string;
+  uid: string;
+  authorName: string;
+  authorPhotoURL?: string;
+  text: string;
+  parentId?: string;
+  mentions?: string[];
+  reportCount: number;
+  createdAt: string;
+}
+
+export interface ServerChannelRecord {
+  uid: string;
+  channelName: string;
+  handle: string;
+  bio: string;
+  photoURL: string;
+  bannerUrl: string;
+  followers: string[];
+  following: string[];
+  joinedAt: string;
+  verifiedAdPartner: boolean;
+}
+
+export interface ServerNotificationRecord {
+  id: string;
+  targetUid: string;
+  actorUid: string;
+  actorName: string;
+  type: 'comment' | 'reply' | 'mention' | 'follow' | 'like' | 'safety' | 'appeal';
+  title: string;
+  message: string;
+  vlogId?: string;
+  read: boolean;
+  createdAt: string;
+}
+
+export interface ServerAnalyticsRecord {
+  vlogId: string;
+  creatorUid: string;
+  totalViews: number;
+  uniqueViewers: string[];
+  totalWatchSeconds: number;
+  completedViews: number;
+  lastViewedAt: string;
+}
+
+export interface ServerSafetyStore {
+  reports: Array<{
+    id: string;
+    targetType: 'vlog' | 'comment';
+    vlogId: string;
+    commentId?: string;
+    reporterUid: string;
+    reason: string;
+    details?: string;
+    createdAt: string;
+  }>;
+  copyrightClaims: Array<{
+    id: string;
+    vlogId: string;
+    claimantUid: string;
+    claimantName: string;
+    claimantEmail?: string;
+    originalWorkDescription: string;
+    referenceUrl?: string;
+    status: 'submitted' | 'under_review' | 'upheld' | 'dismissed';
+    createdAt: string;
+  }>;
+  blockedByUser: Record<string, string[]>;
+  appeals: Array<{
+    id: string;
+    vlogId: string;
+    creatorUid: string;
+    creatorName: string;
+    reason: string;
+    status: 'pending' | 'approved' | 'denied';
+    reviewerNote?: string;
+    createdAt: string;
+    reviewedAt?: string;
+  }>;
+}
+
+export interface UploadSessionRecord {
+  uploadId: string;
+  uid: string;
+  fileName: string;
+  mimeType: string;
+  totalBytes: number;
+  receivedBytes: number;
+  status: 'uploading' | 'paused' | 'processing' | 'ready' | 'cancelled' | 'failed';
+  mediaId?: string;
+  ext: string;
+  createdAt: string;
+}
+
+export async function createJoyEarnServer(options?: {
+  dataDir?: string;
+  attachVite?: boolean;
+}): Promise<{ app: express.Express; store: JoyEarnDiskStore }> {
+  const app = express();
+  const dataDir =
+    options?.dataDir ||
+    process.env.JOYEARN_DATA_DIR ||
+    path.join(process.cwd(), '.joyearn_data');
+  const store = new JoyEarnDiskStore(dataDir);
+
+  // Sliding-window rate limiter per IP
+  const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+  const apiRateLimiter = (maxRequests: number, windowMs: number) => {
+    return (req: Request, res: Response, next: NextFunction) => {
+      if (process.env.NODE_ENV === 'test' || process.env.VITEST) {
+        return next();
+      }
+      const key = `${req.ip || 'local'}:${req.method === 'GET' ? 'r' : 'w'}`;
+      const now = Date.now();
+      const bucket = rateBuckets.get(key);
+      if (!bucket || now > bucket.resetAt) {
+        rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+        return next();
+      }
+      bucket.count += 1;
+      if (bucket.count > maxRequests) {
+        return res.status(429).json({ error: 'Too many requests. Please slow down briefly.' });
+      }
+      next();
+    };
+  };
+
+  app.use('/api/v1/uploads/:uploadId/chunk', express.raw({ type: '*/*', limit: '25mb' }));
+  app.use(express.json({ limit: '6mb' }));
+
+  const requireAuth = async (req: Request, res: Response, next: NextFunction) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      return res.status(401).json({ error: 'Authentication required. Please sign in to continue.' });
+    }
+    (req as any).caller = caller;
+    next();
+  };
+
+  const getCaller = (req: Request): VerifiedCaller | null => (req as any).caller || null;
+
+  const ensureChannel = (uid: string, name?: string, photoURL?: string): ServerChannelRecord => {
+    const channels = store.readCollection<Record<string, ServerChannelRecord>>('channels', {});
+    if (!channels[uid]) {
+      const cleanName = (name || 'JoyEarn Creator').trim().slice(0, 80) || 'JoyEarn Creator';
+      const handleBase = cleanName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20) || 'creator';
+      channels[uid] = {
+        uid,
+        channelName: cleanName,
+        handle: `${handleBase}_${uid.slice(-4).toLowerCase()}`,
+        bio: 'Sharing family-friendly vlogs & creative stories on JoyEarn.',
+        photoURL: photoURL || '',
+        bannerUrl: '',
+        followers: [],
+        following: [],
+        joinedAt: new Date().toISOString(),
+        verifiedAdPartner: false,
+      };
+      store.writeCollection('channels', channels);
+    }
+    return channels[uid];
+  };
+
+  const pushNotification = (notif: Omit<ServerNotificationRecord, 'id' | 'read' | 'createdAt'>) => {
+    if (!notif.targetUid || notif.targetUid === notif.actorUid || notif.targetUid === 'system_curated') {
+      return;
+    }
+    const list = store.readCollection<ServerNotificationRecord[]>('notifications', []);
+    list.unshift({
+      ...notif,
+      id: `notif_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      read: false,
+      createdAt: new Date().toISOString(),
+    });
+    store.writeCollection('notifications', list.slice(0, 1000));
+  };
+
+  // Serve dynamic app-ads.txt matching Vite dev middleware parity
+  app.get('/app-ads.txt', (_req, res) => {
+    const rawPub = (process.env.VITE_ADMOB_PUBLISHER_ID || process.env.ADMOB_PUBLISHER_ID || '').trim();
+    const rawAppId = (process.env.VITE_ADMOB_APP_ID || process.env.ADMOB_APP_ID || '').trim();
+    let resolvedPub = '';
+    if (rawPub && !rawPub.includes('0000000000') && !rawPub.includes('3940256099942544')) {
+      const m = rawPub.match(/pub-\d{10,20}/i);
+      resolvedPub = m ? m[0].toLowerCase() : `pub-${rawPub.replace(/^ca-app-/i, '').replace(/^pub-/i, '')}`;
+    } else if (rawAppId && !rawAppId.includes('3940256099942544')) {
+      const m = rawAppId.match(/ca-app-(pub-\d{10,20})~/i);
+      if (m?.[1]) resolvedPub = m[1].toLowerCase();
+    }
+    if (resolvedPub && /^pub-\d{10,20}$/.test(resolvedPub)) {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      return res.end(`google.com, ${resolvedPub}, DIRECT, f08c47fec0942fa0\n`);
+    }
+    const appAdsFile = path.join(process.cwd(), 'public', 'app-ads.txt');
+    if (fs.existsSync(appAdsFile)) {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      return res.end(fs.readFileSync(appAdsFile, 'utf8'));
+    }
+    return res.status(404).end();
+  });
+
+  // Health Check
+  app.get('/api/v1/health', (_req, res) => {
+    res.json({ ok: true, storageReady: true, timestamp: new Date().toISOString() });
+  });
+
+  // Exchange a verified Firebase ID token for a scoped JoyEarn API session token
+  app.post('/api/v1/auth/session', apiRateLimiter(30, 60_000), async (req, res) => {
+    const caller = await resolveCaller(req);
+    if (!caller) {
+      return res.status(401).json({ error: 'Valid Firebase authentication token required.' });
+    }
+    ensureChannel(caller.uid, caller.name, caller.photoURL);
+    const sessionToken = issueVerifiedSessionToken(caller);
+    res.json({ token: sessionToken, uid: caller.uid, isAdmin: caller.isAdmin });
+  });
+
+  // ============================================================================
+  // MEDIA UPLOAD (RESUMABLE CHUNKED) & HTTP RANGE STREAMING
+  // ============================================================================
+
+  app.post('/api/v1/uploads/init', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { fileName, mimeType, totalBytes } = req.body || {};
+    const size = Number(totalBytes || 0);
+    if (!Number.isFinite(size) || size <= 0 || size > MAX_VIDEO_UPLOAD_BYTES) {
+      return res.status(400).json({ error: 'File size must be between 1 byte and 150 MB.' });
+    }
+    const cleanMime = typeof mimeType === 'string' ? mimeType.toLowerCase() : 'video/mp4';
+    const ext = cleanMime.includes('webm')
+      ? 'webm'
+      : cleanMime.includes('quicktime') || cleanMime.includes('mov')
+      ? 'mov'
+      : cleanMime.includes('3gpp')
+      ? '3gp'
+      : 'mp4';
+
+    const uploadId = `upl_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
+    const partPath = store.resolveConfined(store.uploadsDir, `${uploadId}.part`);
+    fs.writeFileSync(partPath, Buffer.alloc(0));
+
+    const sessions = store.readCollection<Record<string, UploadSessionRecord>>('uploads', {});
+    sessions[uploadId] = {
+      uploadId,
+      uid: caller.uid,
+      fileName: String(fileName || `${uploadId}.${ext}`).slice(0, 120),
+      mimeType: cleanMime,
+      totalBytes: size,
+      receivedBytes: 0,
+      status: 'uploading',
+      ext,
+      createdAt: new Date().toISOString(),
+    };
+    store.writeCollection('uploads', sessions);
+    res.status(201).json({ uploadId, chunkSize: 1024 * 1024, status: 'uploading' });
+  });
+
+  app.put('/api/v1/uploads/:uploadId/chunk', apiRateLimiter(120, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { uploadId } = req.params;
+    if (!SAFE_ID_REGEX.test(uploadId)) {
+      return res.status(400).json({ error: 'Invalid uploadId' });
+    }
+    const sessions = store.readCollection<Record<string, UploadSessionRecord>>('uploads', {});
+    const session = sessions[uploadId];
+    if (!session) return res.status(404).json({ error: 'Upload session not found.' });
+    if (session.uid !== caller.uid && !caller.isAdmin) {
+      return res.status(403).json({ error: 'Not authorized for this upload session.' });
+    }
+    if (session.status === 'cancelled' || session.status === 'ready') {
+      return res.status(409).json({ error: `Upload already ${session.status}.` });
+    }
+
+    const chunkBuf = Buffer.isBuffer(req.body)
+      ? req.body
+      : typeof req.body?.chunkBase64 === 'string'
+      ? Buffer.from(req.body.chunkBase64, 'base64')
+      : Buffer.alloc(0);
+
+    if (chunkBuf.length === 0) {
+      return res.status(400).json({ error: 'Empty chunk payload.' });
+    }
+
+    const offsetHeader = Number(req.headers['x-upload-offset'] ?? req.query.offset ?? session.receivedBytes);
+    const partPath = store.resolveConfined(store.uploadsDir, `${uploadId}.part`);
+
+    if (session.receivedBytes + chunkBuf.length > MAX_VIDEO_UPLOAD_BYTES) {
+      return res.status(413).json({ error: 'Upload exceeds 150 MB limit.' });
+    }
+
+    const fd = fs.openSync(partPath, 'a+');
+    try {
+      fs.writeSync(fd, chunkBuf, 0, chunkBuf.length, Number.isFinite(offsetHeader) ? offsetHeader : session.receivedBytes);
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    const stat = fs.statSync(partPath);
+    session.receivedBytes = stat.size;
+    session.status = 'uploading';
+    sessions[uploadId] = session;
+    store.writeCollection('uploads', sessions);
+
+    res.json({
+      uploadId,
+      receivedBytes: session.receivedBytes,
+      totalBytes: session.totalBytes,
+      percent: Math.min(100, Math.round((session.receivedBytes / Math.max(1, session.totalBytes)) * 100)),
+    });
+  });
+
+  app.post('/api/v1/uploads/:uploadId/complete', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { uploadId } = req.params;
+    if (!SAFE_ID_REGEX.test(uploadId)) return res.status(400).json({ error: 'Invalid uploadId' });
+
+    const sessions = store.readCollection<Record<string, UploadSessionRecord>>('uploads', {});
+    const session = sessions[uploadId];
+    if (!session) return res.status(404).json({ error: 'Upload session not found.' });
+    if (session.uid !== caller.uid && !caller.isAdmin) {
+      return res.status(403).json({ error: 'Not authorized.' });
+    }
+
+    const partPath = store.resolveConfined(store.uploadsDir, `${uploadId}.part`);
+    if (!fs.existsSync(partPath) || fs.statSync(partPath).size === 0) {
+      return res.status(400).json({ error: 'No uploaded video bytes found.' });
+    }
+
+    session.status = 'processing';
+    const mediaId = `med_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
+    const finalFileName = `${mediaId}.${session.ext}`;
+    const finalPath = store.resolveConfined(store.mediaDir, finalFileName);
+    fs.renameSync(partPath, finalPath);
+
+    // Record media manifest metadata so Range streaming knows exact mimeType & owner
+    const mediaMeta = store.readCollection<Record<string, { fileName: string; mimeType: string; uid: string; sizeBytes: number }>>('media_manifest', {});
+    mediaMeta[mediaId] = {
+      fileName: finalFileName,
+      mimeType: session.mimeType || 'video/mp4',
+      uid: caller.uid,
+      sizeBytes: fs.statSync(finalPath).size,
+    };
+    store.writeCollection('media_manifest', mediaMeta);
+
+    session.status = 'ready';
+    session.mediaId = mediaId;
+    sessions[uploadId] = session;
+    store.writeCollection('uploads', sessions);
+
+    res.json({
+      uploadId,
+      mediaId,
+      processingStatus: 'ready',
+      videoUrl: `/api/v1/media/${mediaId}`,
+      sizeBytes: mediaMeta[mediaId].sizeBytes,
+    });
+  });
+
+  app.delete('/api/v1/uploads/:uploadId', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { uploadId } = req.params;
+    if (!SAFE_ID_REGEX.test(uploadId)) return res.status(400).json({ error: 'Invalid uploadId' });
+    const sessions = store.readCollection<Record<string, UploadSessionRecord>>('uploads', {});
+    const session = sessions[uploadId];
+    if (!session) return res.status(404).json({ error: 'Upload session not found.' });
+    if (session.uid !== caller.uid && !caller.isAdmin) {
+      return res.status(403).json({ error: 'Not authorized.' });
+    }
+    const partPath = store.resolveConfined(store.uploadsDir, `${uploadId}.part`);
+    if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+    session.status = 'cancelled';
+    sessions[uploadId] = session;
+    store.writeCollection('uploads', sessions);
+    res.json({ cancelled: true });
+  });
+
+  app.post('/api/v1/media/thumbnail', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const { dataUrl } = req.body || {};
+    if (typeof dataUrl !== 'string' || !/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(dataUrl)) {
+      return res.status(400).json({ error: 'Thumbnail must be a valid PNG/JPEG/WebP data URL.' });
+    }
+    const base64Part = dataUrl.split(',')[1] || '';
+    const buf = Buffer.from(base64Part, 'base64');
+    if (buf.length === 0 || buf.length > MAX_THUMB_UPLOAD_BYTES) {
+      return res.status(400).json({ error: 'Thumbnail must be under 3 MB.' });
+    }
+    const ext = dataUrl.startsWith('data:image/png') ? 'png' : 'jpg';
+    const thumbId = `th_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const filePath = store.resolveConfined(store.thumbsDir, `${thumbId}.${ext}`);
+    fs.writeFileSync(filePath, buf);
+    res.status(201).json({ thumbId, thumbnailUrl: `/api/v1/thumbs/${thumbId}.${ext}` });
+  });
+
+  app.get('/api/v1/thumbs/:fileName', (req, res) => {
+    const raw = req.params.fileName;
+    if (!/^[a-zA-Z0-9_-]{4,100}\.(jpg|png|webp)$/.test(raw)) {
+      return res.status(400).end();
+    }
+    const filePath = store.resolveConfined(store.thumbsDir, raw);
+    if (!fs.existsSync(filePath)) return res.status(404).end();
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    res.sendFile(filePath);
+  });
+
+  app.get('/api/v1/media/:mediaId', (req, res) => {
+    const { mediaId } = req.params;
+    if (!SAFE_ID_REGEX.test(mediaId)) {
+      return res.status(400).json({ error: 'Invalid media ID' });
+    }
+    const manifest = store.readCollection<Record<string, { fileName: string; mimeType: string; uid: string; sizeBytes: number }>>('media_manifest', {});
+    const entry = manifest[mediaId];
+    if (!entry) return res.status(404).json({ error: 'Media not found' });
+
+    const filePath = store.resolveConfined(store.mediaDir, entry.fileName);
+    if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'Media file missing' });
+
+    const stat = fs.statSync(filePath);
+    const total = stat.size;
+    const range = req.headers.range;
+    const contentType = entry.mimeType || 'video/mp4';
+
+    if (range) {
+      const parts = range.replace(/bytes=/, '').split('-');
+      const start = Math.max(0, parseInt(parts[0], 10) || 0);
+      const end = parts[1] ? Math.min(total - 1, parseInt(parts[1], 10)) : total - 1;
+      if (start >= total || end < start) {
+        return res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+      }
+      const chunkSize = end - start + 1;
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${total}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': chunkSize,
+        'Content-Type': contentType,
+        'Cache-Control': 'public, max-age=86400',
+      });
+      fs.createReadStream(filePath, { start, end }).pipe(res);
+    } else {
+      res.writeHead(200, {
+        'Content-Length': total,
+        'Content-Type': contentType,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'public, max-age=86400',
+      });
+      fs.createReadStream(filePath).pipe(res);
+    }
+  });
+
+  // ============================================================================
+  // VLOGS CRUD & DISCOVERY FEEDS
+  // ============================================================================
+
+  app.get('/api/v1/vlogs', apiRateLimiter(120, 60_000), async (req, res) => {
+    const caller = await resolveCaller(req);
+    const feed = String(req.query.feed || 'latest');
+    const category = String(req.query.category || '').trim().toLowerCase();
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const hashtag = String(req.query.hashtag || '').trim().toLowerCase().replace(/^#+/, '');
+    const creatorUid = String(req.query.creatorUid || '').trim();
+    const includeOwn = req.query.includeOwn === 'true';
+    const limitNum = Math.min(50, Math.max(1, Number(req.query.limit || 20)));
+    const offsetNum = Math.max(0, Number(req.query.offset || 0));
+
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const safety = store.readCollection<ServerSafetyStore>('safety', {
+      reports: [],
+      copyrightClaims: [],
+      blockedByUser: {},
+      appeals: [],
+    });
+    const blockedSet = new Set(caller ? safety.blockedByUser[caller.uid] || [] : []);
+
+    let followingSet = new Set<string>();
+    if (caller && feed === 'following') {
+      const channels = store.readCollection<Record<string, ServerChannelRecord>>('channels', {});
+      followingSet = new Set(channels[caller.uid]?.following || []);
+    }
+
+    let filtered = allVlogs.filter((v) => {
+      if (blockedSet.has(v.uid)) return false;
+      const isOwner = Boolean(caller && (caller.uid === v.uid || caller.isAdmin));
+      if (includeOwn && isOwner && (!creatorUid || creatorUid === v.uid)) {
+        return true;
+      }
+      // Public discovery strictly hides private, unlisted, removed, rejected, pending, or >=3-reported videos
+      if (v.status !== 'approved') return false;
+      if (v.visibility !== 'public') return false;
+      if ((v.reportCount || 0) >= 3) return false;
+      return true;
+    });
+
+    if (creatorUid) {
+      filtered = filtered.filter((v) => v.uid === creatorUid);
+    }
+    if (category && category !== 'all') {
+      filtered = filtered.filter((v) => v.category.toLowerCase() === category);
+    }
+    if (hashtag) {
+      filtered = filtered.filter((v) =>
+        (v.hashtags || []).some((h) => h.replace(/^#+/, '').toLowerCase() === hashtag)
+      );
+    }
+    if (q) {
+      const cleanQ = q.replace(/^[@#]+/, '');
+      filtered = filtered.filter(
+        (v) =>
+          v.title.toLowerCase().includes(cleanQ) ||
+          v.description.toLowerCase().includes(cleanQ) ||
+          v.creatorName.toLowerCase().includes(cleanQ) ||
+          (v.hashtags || []).some((h) => h.toLowerCase().includes(cleanQ))
+      );
+    }
+    if (feed === 'following') {
+      filtered = filtered.filter((v) => followingSet.has(v.uid));
+    }
+
+    // Feed ranking
+    if (feed === 'trending') {
+      filtered.sort((a, b) => {
+        const scoreA = (a.viewCount || 0) * 1 + (a.likeCount || 0) * 4 + (a.commentCount || 0) * 6;
+        const scoreB = (b.viewCount || 0) * 1 + (b.likeCount || 0) * 4 + (b.commentCount || 0) * 6;
+        return scoreB - scoreA || b.createdAt.localeCompare(a.createdAt);
+      });
+    } else if (feed === 'recommended' || feed === 'for_you') {
+      filtered.sort((a, b) => {
+        const engagementA = (a.likeCount || 0) * 3 + (a.commentCount || 0) * 4 + (a.viewCount || 0);
+        const engagementB = (b.likeCount || 0) * 3 + (b.commentCount || 0) * 4 + (b.viewCount || 0);
+        const recencyA = Date.parse(a.createdAt) || 0;
+        const recencyB = Date.parse(b.createdAt) || 0;
+        return engagementB * 1000 + recencyB - (engagementA * 1000 + recencyA);
+      });
+    } else {
+      filtered.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    }
+
+    const total = filtered.length;
+    const page = filtered.slice(offsetNum, offsetNum + limitNum);
+    res.json({
+      vlogs: page,
+      total,
+      hasMore: offsetNum + page.length < total,
+      nextOffset: offsetNum + page.length,
+    });
+  });
+
+  app.get('/api/v1/vlogs/:vlogId', apiRateLimiter(120, 60_000), async (req, res) => {
+    const caller = await resolveCaller(req);
+    const { vlogId } = req.params;
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const vlog = allVlogs.find((v) => v.id === vlogId);
+    if (!vlog) return res.status(404).json({ error: 'Video not found.' });
+
+    const isOwnerOrAdmin = Boolean(caller && (caller.uid === vlog.uid || caller.isAdmin));
+    if (
+      !isOwnerOrAdmin &&
+      (vlog.status !== 'approved' || vlog.visibility === 'private' || (vlog.reportCount || 0) >= 3)
+    ) {
+      return res.status(403).json({ error: 'This video is private or unavailable.' });
+    }
+    res.json({ vlog });
+  });
+
+  app.post('/api/v1/vlogs', apiRateLimiter(30, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const body = req.body || {};
+    const title = String(body.title || '').trim().slice(0, 120);
+    const description = String(body.description || '').trim().slice(0, 400);
+    if (!title) return res.status(400).json({ error: 'Video title is required.' });
+
+    const safety = isContentSafe(`${title} ${description}`);
+    if (!safety.isSafe) return res.status(400).json({ error: safety.reason });
+
+    const category = VALID_CATEGORIES.has(String(body.category)) ? String(body.category) : 'other';
+    const visibility =
+      body.visibility === 'private' || body.visibility === 'unlisted' ? body.visibility : 'public';
+    const commentPrivacy = body.commentPrivacy === 'private' ? 'private' : 'public';
+    const videoUrl = typeof body.videoUrl === 'string' ? body.videoUrl.trim().slice(0, 1000) : '';
+    const videoId = typeof body.videoId === 'string' ? body.videoId.trim().slice(0, 20) : undefined;
+    if (!videoUrl && (!videoId || videoId.length !== 11)) {
+      return res.status(400).json({ error: 'A valid video source is required.' });
+    }
+
+    ensureChannel(caller.uid, body.creatorName || caller.name, body.creatorPhotoURL || caller.photoURL);
+    const now = new Date().toISOString();
+    const record: ServerVlogRecord = {
+      id: typeof body.id === 'string' && SAFE_ID_REGEX.test(body.id)
+        ? body.id
+        : `vlog_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      uid: caller.uid,
+      creatorName: String(body.creatorName || caller.name || 'JoyEarn Creator').slice(0, 80),
+      creatorPhotoURL: String(body.creatorPhotoURL || caller.photoURL || '').slice(0, 500),
+      title,
+      description,
+      category,
+      hashtags: sanitizeHashtags(body.hashtags),
+      captionsText: typeof body.captionsText === 'string' ? body.captionsText.slice(0, 2000) : undefined,
+      videoType: body.videoType === 'youtube' ? 'youtube' : body.videoType === 'recorded' ? 'recorded' : 'upload',
+      videoId,
+      videoUrl: videoUrl || undefined,
+      mediaId: typeof body.mediaId === 'string' ? body.mediaId : undefined,
+      thumbnail: typeof body.thumbnail === 'string' ? body.thumbnail.slice(0, 2000) : '',
+      duration: typeof body.duration === 'string' ? body.duration.slice(0, 16) : undefined,
+      isShort: Boolean(body.isShort ?? true),
+      fileSizeMb: typeof body.fileSizeMb === 'number' ? body.fileSizeMb : undefined,
+      status: 'approved',
+      visibility,
+      commentPrivacy,
+      processingStatus: 'ready',
+      reportCount: 0,
+      likeCount: 0,
+      commentCount: 0,
+      viewCount: 0,
+      totalWatchSeconds: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const existingIdx = allVlogs.findIndex((v) => v.id === record.id);
+    if (existingIdx >= 0) {
+      if (allVlogs[existingIdx].uid !== caller.uid && !caller.isAdmin) {
+        return res.status(403).json({ error: 'Cannot overwrite another creator’s vlog.' });
+      }
+      allVlogs[existingIdx] = record;
+    } else {
+      allVlogs.unshift(record);
+    }
+    store.writeCollection('vlogs', allVlogs);
+    res.status(201).json({ vlog: record });
+  });
+
+  app.patch('/api/v1/vlogs/:vlogId', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { vlogId } = req.params;
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const idx = allVlogs.findIndex((v) => v.id === vlogId);
+    if (idx < 0) return res.status(404).json({ error: 'Video not found.' });
+
+    const existing = allVlogs[idx];
+    if (existing.uid !== caller.uid && !caller.isAdmin) {
+      return res.status(403).json({ error: 'Only the creator who published this video can edit it.' });
+    }
+
+    const body = req.body || {};
+    const nextTitle = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : existing.title;
+    const nextDesc = typeof body.description === 'string' ? body.description.trim().slice(0, 400) : existing.description;
+    const safety = isContentSafe(`${nextTitle} ${nextDesc}`);
+    if (!safety.isSafe) return res.status(400).json({ error: safety.reason });
+
+    const updated: ServerVlogRecord = {
+      ...existing,
+      title: nextTitle || existing.title,
+      description: nextDesc,
+      category: typeof body.category === 'string' && VALID_CATEGORIES.has(body.category)
+        ? body.category
+        : existing.category,
+      visibility:
+        body.visibility === 'public' || body.visibility === 'private' || body.visibility === 'unlisted'
+          ? body.visibility
+          : existing.visibility,
+      commentPrivacy:
+        body.commentPrivacy === 'public' || body.commentPrivacy === 'private'
+          ? body.commentPrivacy
+          : existing.commentPrivacy,
+      hashtags: Array.isArray(body.hashtags) ? sanitizeHashtags(body.hashtags) : existing.hashtags,
+      thumbnail: typeof body.thumbnail === 'string' ? body.thumbnail.slice(0, 2000) : existing.thumbnail,
+      captionsText: typeof body.captionsText === 'string' ? body.captionsText.slice(0, 2000) : existing.captionsText,
+      updatedAt: new Date().toISOString(),
+    };
+
+    allVlogs[idx] = updated;
+    store.writeCollection('vlogs', allVlogs);
+    res.json({ vlog: updated });
+  });
+
+  app.delete('/api/v1/vlogs/:vlogId', apiRateLimiter(30, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { vlogId } = req.params;
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const target = allVlogs.find((v) => v.id === vlogId);
+    if (!target) return res.status(404).json({ error: 'Video not found.' });
+    if (target.uid !== caller.uid && !caller.isAdmin) {
+      return res.status(403).json({ error: 'Only the creator who published this video can delete it.' });
+    }
+
+    store.writeCollection('vlogs', allVlogs.filter((v) => v.id !== vlogId));
+    const commentsMap = store.readCollection<Record<string, ServerCommentRecord[]>>('comments', {});
+    delete commentsMap[vlogId];
+    store.writeCollection('comments', commentsMap);
+
+    const likesMap = store.readCollection<Record<string, string[]>>('likes', {});
+    delete likesMap[vlogId];
+    store.writeCollection('likes', likesMap);
+
+    res.json({ deleted: true, vlogId });
+  });
+
+  // ============================================================================
+  // STUDIO DRAFTS (PERSISTENT PER-USER)
+  // ============================================================================
+
+  app.get('/api/v1/drafts', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const allDrafts = store.readCollection<Record<string, any[]>>('drafts', {});
+    res.json({ drafts: allDrafts[caller.uid] || [] });
+  });
+
+  app.put('/api/v1/drafts/:draftId', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { draftId } = req.params;
+    if (!SAFE_ID_REGEX.test(draftId)) return res.status(400).json({ error: 'Invalid draft ID' });
+    const allDrafts = store.readCollection<Record<string, any[]>>('drafts', {});
+    const list = allDrafts[caller.uid] || [];
+    const draft = {
+      ...(req.body || {}),
+      id: draftId,
+      uid: caller.uid,
+      updatedAt: new Date().toISOString(),
+    };
+    const idx = list.findIndex((d) => d.id === draftId);
+    if (idx >= 0) list[idx] = draft;
+    else list.unshift(draft);
+    allDrafts[caller.uid] = list.slice(0, 30);
+    store.writeCollection('drafts', allDrafts);
+    res.json({ draft });
+  });
+
+  app.delete('/api/v1/drafts/:draftId', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { draftId } = req.params;
+    const allDrafts = store.readCollection<Record<string, any[]>>('drafts', {});
+    allDrafts[caller.uid] = (allDrafts[caller.uid] || []).filter((d) => d.id !== draftId);
+    store.writeCollection('drafts', allDrafts);
+    res.json({ deleted: true });
+  });
+
+  // ============================================================================
+  // CREATOR CHANNELS & FOLLOW GRAPH
+  // ============================================================================
+
+  app.get('/api/v1/channels/:uid', apiRateLimiter(120, 60_000), async (req, res) => {
+    const caller = await resolveCaller(req);
+    const { uid } = req.params;
+    const channels = store.readCollection<Record<string, ServerChannelRecord>>('channels', {});
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const creatorVlogs = allVlogs.filter((v) => {
+      if (v.uid !== uid) return false;
+      if (caller && (caller.uid === uid || caller.isAdmin)) return true;
+      return v.status === 'approved' && v.visibility === 'public' && (v.reportCount || 0) < 3;
+    });
+
+    const sampleCreator = creatorVlogs[0];
+    const channel = channels[uid] || {
+      uid,
+      channelName: sampleCreator?.creatorName || 'JoyEarn Creator',
+      handle: `creator_${uid.slice(-4).toLowerCase()}`,
+      bio: 'Creating family-friendly vlogs on JoyEarn.',
+      photoURL: sampleCreator?.creatorPhotoURL || '',
+      bannerUrl: '',
+      followers: [],
+      following: [],
+      joinedAt: sampleCreator?.createdAt || new Date().toISOString(),
+      verifiedAdPartner: false,
+    };
+
+    const totalViews = creatorVlogs.reduce((sum, v) => sum + (v.viewCount || 0), 0);
+    res.json({
+      channel: {
+        uid: channel.uid,
+        channelName: channel.channelName,
+        handle: channel.handle,
+        bio: channel.bio,
+        photoURL: channel.photoURL,
+        bannerUrl: channel.bannerUrl,
+        followersCount: channel.followers.length,
+        followingCount: channel.following.length,
+        totalViews,
+        joinedAt: channel.joinedAt,
+        verifiedAdPartner: channel.verifiedAdPartner,
+        isFollowing: Boolean(caller && channel.followers.includes(caller.uid)),
+      },
+      videos: creatorVlogs,
+    });
+  });
+
+  app.put('/api/v1/channels/:uid', apiRateLimiter(30, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { uid } = req.params;
+    if (caller.uid !== uid && !caller.isAdmin) {
+      return res.status(403).json({ error: 'Only the channel owner can edit channel profile settings.' });
+    }
+    const existing = ensureChannel(uid, caller.name, caller.photoURL);
+    const body = req.body || {};
+    const channelName =
+      typeof body.channelName === 'string' && body.channelName.trim()
+        ? body.channelName.trim().slice(0, 80)
+        : existing.channelName;
+    const bio = typeof body.bio === 'string' ? body.bio.trim().slice(0, 400) : existing.bio;
+    const safety = isContentSafe(`${channelName} ${bio}`);
+    if (!safety.isSafe) return res.status(400).json({ error: safety.reason });
+
+    const channels = store.readCollection<Record<string, ServerChannelRecord>>('channels', {});
+    channels[uid] = {
+      ...existing,
+      channelName,
+      bio,
+      handle:
+        typeof body.handle === 'string' && body.handle.trim()
+          ? body.handle.trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '').slice(0, 32)
+          : existing.handle,
+      bannerUrl: typeof body.bannerUrl === 'string' ? body.bannerUrl.slice(0, 1000) : existing.bannerUrl,
+      photoURL: typeof body.photoURL === 'string' ? body.photoURL.slice(0, 500) : existing.photoURL,
+    };
+    store.writeCollection('channels', channels);
+    res.json({ channel: channels[uid] });
+  });
+
+  app.post('/api/v1/channels/:uid/follow', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const targetUid = req.params.uid;
+    if (!targetUid || targetUid === caller.uid) {
+      return res.status(400).json({ error: 'Cannot follow your own channel.' });
+    }
+    ensureChannel(caller.uid, caller.name, caller.photoURL);
+    ensureChannel(targetUid, req.body?.channelName || 'JoyEarn Creator');
+
+    const channels = store.readCollection<Record<string, ServerChannelRecord>>('channels', {});
+    const target = channels[targetUid];
+    const actor = channels[caller.uid];
+    const already = target.followers.includes(caller.uid);
+
+    if (already) {
+      target.followers = target.followers.filter((id) => id !== caller.uid);
+      actor.following = actor.following.filter((id) => id !== targetUid);
+    } else {
+      target.followers.push(caller.uid);
+      if (!actor.following.includes(targetUid)) actor.following.push(targetUid);
+      pushNotification({
+        targetUid,
+        actorUid: caller.uid,
+        actorName: caller.name,
+        type: 'follow',
+        title: 'New Follower',
+        message: `${caller.name} started following your channel.`,
+      });
+    }
+
+    channels[targetUid] = target;
+    channels[caller.uid] = actor;
+    store.writeCollection('channels', channels);
+
+    res.json({
+      following: !already,
+      followersCount: target.followers.length,
+    });
+  });
+
+  // ============================================================================
+  // SOCIAL: LIKES, COMMENTS, NESTED REPLIES, @MENTIONS, NOTIFICATIONS
+  // ============================================================================
+
+  app.post('/api/v1/vlogs/:vlogId/like', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { vlogId } = req.params;
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const idx = allVlogs.findIndex((v) => v.id === vlogId);
+    if (idx < 0) return res.status(404).json({ error: 'Video not found.' });
+
+    const likesMap = store.readCollection<Record<string, string[]>>('likes', {});
+    const list = likesMap[vlogId] || [];
+    const exists = list.includes(caller.uid);
+
+    if (exists) {
+      likesMap[vlogId] = list.filter((u) => u !== caller.uid);
+      allVlogs[idx].likeCount = Math.max(0, (allVlogs[idx].likeCount || 0) - 1);
+    } else {
+      likesMap[vlogId] = [...list, caller.uid];
+      allVlogs[idx].likeCount = (allVlogs[idx].likeCount || 0) + 1;
+      pushNotification({
+        targetUid: allVlogs[idx].uid,
+        actorUid: caller.uid,
+        actorName: caller.name,
+        type: 'like',
+        title: 'Video Liked',
+        message: `${caller.name} liked "${allVlogs[idx].title}"`,
+        vlogId,
+      });
+    }
+
+    store.writeCollection('likes', likesMap);
+    store.writeCollection('vlogs', allVlogs);
+    res.json({ liked: !exists, likeCount: allVlogs[idx].likeCount });
+  });
+
+  app.get('/api/v1/vlogs/:vlogId/comments', apiRateLimiter(120, 60_000), async (req, res) => {
+    const caller = await resolveCaller(req);
+    const { vlogId } = req.params;
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const vlog = allVlogs.find((v) => v.id === vlogId);
+    if (!vlog) return res.status(404).json({ error: 'Video not found.' });
+
+    const isOwner = Boolean(caller && (caller.uid === vlog.uid || caller.isAdmin));
+    if (vlog.commentPrivacy === 'private' && !isOwner) {
+      return res.status(403).json({
+        privacy: 'private',
+        canView: false,
+        canPost: false,
+        comments: [],
+        deniedMessage: 'Comments are private for this vlog.',
+      });
+    }
+
+    const commentsMap = store.readCollection<Record<string, ServerCommentRecord[]>>('comments', {});
+    const comments = (commentsMap[vlogId] || []).filter((c) => (c.reportCount || 0) < 3);
+    res.json({
+      privacy: vlog.commentPrivacy,
+      canView: true,
+      canPost: vlog.commentPrivacy === 'public' || isOwner,
+      comments,
+      totalCount: comments.length,
+    });
+  });
+
+  app.post('/api/v1/vlogs/:vlogId/comments', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { vlogId } = req.params;
+    const text = String(req.body?.text || '').trim().slice(0, 400);
+    const parentId = typeof req.body?.parentId === 'string' ? req.body.parentId.slice(0, 120) : undefined;
+    if (!text) return res.status(400).json({ error: 'Comment text is required.' });
+
+    const safety = isContentSafe(text);
+    if (!safety.isSafe) {
+      return res.status(400).json({ error: 'Comment blocked by Family Safety Guidelines.' });
+    }
+
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const vIdx = allVlogs.findIndex((v) => v.id === vlogId);
+    if (vIdx < 0) return res.status(404).json({ error: 'Video not found.' });
+
+    const vlog = allVlogs[vIdx];
+    const isOwner = caller.uid === vlog.uid || caller.isAdmin;
+    if (vlog.commentPrivacy === 'private' && !isOwner) {
+      return res.status(403).json({ error: 'Comments are private for this vlog.' });
+    }
+
+    const mentions = extractMentions(text);
+    const newComment: ServerCommentRecord = {
+      id: `c_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      vlogId,
+      uid: caller.uid,
+      authorName: String(req.body?.authorName || caller.name || 'JoyEarn Learner').slice(0, 80),
+      authorPhotoURL: String(req.body?.authorPhotoURL || caller.photoURL || '').slice(0, 500),
+      text,
+      parentId,
+      mentions,
+      reportCount: 0,
+      createdAt: new Date().toISOString(),
+    };
+
+    const commentsMap = store.readCollection<Record<string, ServerCommentRecord[]>>('comments', {});
+    const existing = commentsMap[vlogId] || [];
+    commentsMap[vlogId] = [newComment, ...existing];
+    store.writeCollection('comments', commentsMap);
+
+    allVlogs[vIdx].commentCount = commentsMap[vlogId].length;
+    store.writeCollection('vlogs', allVlogs);
+
+    if (parentId) {
+      const parentComment = existing.find((c) => c.id === parentId);
+      if (parentComment) {
+        pushNotification({
+          targetUid: parentComment.uid,
+          actorUid: caller.uid,
+          actorName: caller.name,
+          type: 'reply',
+          title: 'New Reply',
+          message: `${caller.name} replied to your comment on "${vlog.title}"`,
+          vlogId,
+        });
+      }
+    } else {
+      pushNotification({
+        targetUid: vlog.uid,
+        actorUid: caller.uid,
+        actorName: caller.name,
+        type: 'comment',
+        title: 'New Comment',
+        message: `${caller.name} commented: "${text.slice(0, 80)}"`,
+        vlogId,
+      });
+    }
+
+    // Notify @mentioned creators
+    if (mentions.length > 0) {
+      const channels = store.readCollection<Record<string, ServerChannelRecord>>('channels', {});
+      for (const handle of mentions) {
+        const matched = Object.values(channels).find(
+          (ch) =>
+            ch.handle.toLowerCase() === handle ||
+            ch.channelName.toLowerCase().replace(/\s+/g, '') === handle
+        );
+        if (matched) {
+          pushNotification({
+            targetUid: matched.uid,
+            actorUid: caller.uid,
+            actorName: caller.name,
+            type: 'mention',
+            title: 'You were mentioned',
+            message: `${caller.name} mentioned @${handle} on "${vlog.title}"`,
+            vlogId,
+          });
+        }
+      }
+    }
+
+    res.status(201).json({ comment: newComment, commentCount: allVlogs[vIdx].commentCount });
+  });
+
+  app.delete('/api/v1/vlogs/:vlogId/comments/:commentId', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { vlogId, commentId } = req.params;
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const vIdx = allVlogs.findIndex((v) => v.id === vlogId);
+    if (vIdx < 0) return res.status(404).json({ error: 'Video not found.' });
+
+    const commentsMap = store.readCollection<Record<string, ServerCommentRecord[]>>('comments', {});
+    const list = commentsMap[vlogId] || [];
+    const target = list.find((c) => c.id === commentId);
+    if (!target) return res.status(404).json({ error: 'Comment not found.' });
+
+    if (target.uid !== caller.uid && allVlogs[vIdx].uid !== caller.uid && !caller.isAdmin) {
+      return res.status(403).json({ error: 'You can only delete your own comments or comments on your own vlog.' });
+    }
+
+    commentsMap[vlogId] = list.filter((c) => c.id !== commentId);
+    store.writeCollection('comments', commentsMap);
+
+    allVlogs[vIdx].commentCount = commentsMap[vlogId].length;
+    store.writeCollection('vlogs', allVlogs);
+
+    res.json({ deleted: true, commentCount: allVlogs[vIdx].commentCount });
+  });
+
+  app.get('/api/v1/notifications', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const list = store.readCollection<ServerNotificationRecord[]>('notifications', []);
+    const mine = list.filter((n) => n.targetUid === caller.uid).slice(0, 60);
+    res.json({ notifications: mine, unreadCount: mine.filter((n) => !n.read).length });
+  });
+
+  app.post('/api/v1/notifications/read', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const list = store.readCollection<ServerNotificationRecord[]>('notifications', []);
+    const updated = list.map((n) => (n.targetUid === caller.uid ? { ...n, read: true } : n));
+    store.writeCollection('notifications', updated);
+    res.json({ ok: true });
+  });
+
+  // ============================================================================
+  // REAL TRACKED VIDEO & CREATOR ANALYTICS (ZERO FABRICATED STATS)
+  // ============================================================================
+
+  app.post('/api/v1/analytics/view', apiRateLimiter(120, 60_000), async (req, res) => {
+    const caller = await resolveCaller(req);
+    const { vlogId, watchSecondsDelta, viewerSessionId, completed } = req.body || {};
+    if (typeof vlogId !== 'string' || !vlogId) {
+      return res.status(400).json({ error: 'vlogId is required.' });
+    }
+    const deltaSec = Math.max(0, Math.min(300, Number(watchSecondsDelta || 0)));
+    const viewerKey = caller?.uid || (typeof viewerSessionId === 'string' && viewerSessionId.slice(0, 64)) || `ip_${req.ip || 'anon'}`;
+
+    const analytics = store.readCollection<Record<string, ServerAnalyticsRecord>>('analytics', {});
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const vIdx = allVlogs.findIndex((v) => v.id === vlogId);
+
+    const existing = analytics[vlogId] || {
+      vlogId,
+      creatorUid: vIdx >= 0 ? allVlogs[vIdx].uid : 'unknown',
+      totalViews: 0,
+      uniqueViewers: [],
+      totalWatchSeconds: 0,
+      completedViews: 0,
+      lastViewedAt: new Date().toISOString(),
+    };
+
+    const isNewViewStart = deltaSec === 0 || req.body?.isViewStart === true;
+    if (isNewViewStart) {
+      existing.totalViews += 1;
+    }
+    if (!existing.uniqueViewers.includes(viewerKey)) {
+      existing.uniqueViewers.push(viewerKey);
+    }
+    existing.totalWatchSeconds = Number((existing.totalWatchSeconds + deltaSec).toFixed(2));
+    if (completed) {
+      existing.completedViews += 1;
+    }
+    existing.lastViewedAt = new Date().toISOString();
+    analytics[vlogId] = existing;
+    store.writeCollection('analytics', analytics);
+
+    if (vIdx >= 0) {
+      allVlogs[vIdx].viewCount = existing.totalViews;
+      allVlogs[vIdx].totalWatchSeconds = existing.totalWatchSeconds;
+      store.writeCollection('vlogs', allVlogs);
+    }
+
+    res.json({
+      vlogId,
+      totalViews: existing.totalViews,
+      uniqueViewers: existing.uniqueViewers.length,
+      totalWatchSeconds: existing.totalWatchSeconds,
+    });
+  });
+
+  app.get('/api/v1/analytics/creator/:uid', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { uid } = req.params;
+    if (caller.uid !== uid && !caller.isAdmin) {
+      return res.status(403).json({ error: 'Analytics are private to the channel owner.' });
+    }
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []).filter((v) => v.uid === uid);
+    const analytics = store.readCollection<Record<string, ServerAnalyticsRecord>>('analytics', {});
+    const channels = store.readCollection<Record<string, ServerChannelRecord>>('channels', {});
+    const channel = channels[uid];
+
+    const perVideo = allVlogs.map((v) => {
+      const a = analytics[v.id];
+      const totalViews = a?.totalViews ?? v.viewCount ?? 0;
+      const totalWatchSeconds = a?.totalWatchSeconds ?? v.totalWatchSeconds ?? 0;
+      const avgViewDurationSeconds = totalViews > 0 ? Number((totalWatchSeconds / totalViews).toFixed(1)) : 0;
+      return {
+        vlogId: v.id,
+        title: v.title,
+        visibility: v.visibility,
+        views: totalViews,
+        uniqueViewers: a?.uniqueViewers?.length ?? 0,
+        totalWatchSeconds,
+        avgViewDurationSeconds,
+        completedViews: a?.completedViews ?? 0,
+        likes: v.likeCount || 0,
+        comments: v.commentCount || 0,
+      };
+    });
+
+    const totalViews = perVideo.reduce((s, x) => s + x.views, 0);
+    const totalWatchSeconds = perVideo.reduce((s, x) => s + x.totalWatchSeconds, 0);
+    const totalLikes = perVideo.reduce((s, x) => s + x.likes, 0);
+    const totalComments = perVideo.reduce((s, x) => s + x.comments, 0);
+
+    res.json({
+      uid,
+      totalVideos: allVlogs.length,
+      totalViews,
+      totalWatchSeconds,
+      averageViewDurationSeconds: totalViews > 0 ? Number((totalWatchSeconds / totalViews).toFixed(1)) : 0,
+      totalLikes,
+      totalComments,
+      followersCount: channel?.followers?.length || 0,
+      verifiedPartnerRevenueUsd: 0, // Strictly zero until verified Google AdMob / IMA partner monetization is enabled
+      monetizationStatus: 'unverified_partner',
+      perVideo,
+    });
+  });
+
+  // ============================================================================
+  // SAFETY, COPYRIGHT COMPLAINTS, USER BLOCKING & CREATOR APPEALS
+  // ============================================================================
+
+  app.post('/api/v1/safety/report', apiRateLimiter(30, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { targetType, vlogId, commentId, reason, details } = req.body || {};
+    if (typeof vlogId !== 'string' || !vlogId) {
+      return res.status(400).json({ error: 'vlogId is required.' });
+    }
+    const safety = store.readCollection<ServerSafetyStore>('safety', {
+      reports: [],
+      copyrightClaims: [],
+      blockedByUser: {},
+      appeals: [],
+    });
+
+    const report = {
+      id: `rep_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      targetType: targetType === 'comment' ? ('comment' as const) : ('vlog' as const),
+      vlogId,
+      commentId: typeof commentId === 'string' ? commentId : undefined,
+      reporterUid: caller.uid,
+      reason: String(reason || 'other').slice(0, 100),
+      details: typeof details === 'string' ? details.slice(0, 400) : undefined,
+      createdAt: new Date().toISOString(),
+    };
+    safety.reports.unshift(report);
+    store.writeCollection('safety', safety);
+
+    let autoHidden = false;
+    if (report.targetType === 'vlog') {
+      const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+      const idx = allVlogs.findIndex((v) => v.id === vlogId);
+      if (idx >= 0) {
+        allVlogs[idx].reportCount = (allVlogs[idx].reportCount || 0) + 1;
+        if (allVlogs[idx].reportCount >= 3) {
+          autoHidden = true;
+          allVlogs[idx].status = 'removed';
+          pushNotification({
+            targetUid: allVlogs[idx].uid,
+            actorUid: 'system',
+            actorName: 'JoyEarn Safety',
+            type: 'safety',
+            title: 'Video Under Review',
+            message: `Your video "${allVlogs[idx].title}" was temporarily removed after safety reports. You may submit an appeal.`,
+            vlogId,
+          });
+        }
+        store.writeCollection('vlogs', allVlogs);
+      }
+    } else if (commentId) {
+      const commentsMap = store.readCollection<Record<string, ServerCommentRecord[]>>('comments', {});
+      const list = commentsMap[vlogId] || [];
+      const cIdx = list.findIndex((c) => c.id === commentId);
+      if (cIdx >= 0) {
+        list[cIdx].reportCount = (list[cIdx].reportCount || 0) + 1;
+        if (list[cIdx].reportCount >= 3) autoHidden = true;
+        commentsMap[vlogId] = list;
+        store.writeCollection('comments', commentsMap);
+      }
+    }
+
+    res.status(201).json({ reported: true, autoHidden, reportId: report.id });
+  });
+
+  app.post('/api/v1/safety/copyright', apiRateLimiter(15, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { vlogId, claimantName, originalWorkDescription, referenceUrl } = req.body || {};
+    if (typeof vlogId !== 'string' || !vlogId || typeof originalWorkDescription !== 'string' || originalWorkDescription.trim().length < 10) {
+      return res.status(400).json({ error: 'Please specify the video and describe your original copyrighted work (min 10 chars).' });
+    }
+    const safety = store.readCollection<ServerSafetyStore>('safety', {
+      reports: [],
+      copyrightClaims: [],
+      blockedByUser: {},
+      appeals: [],
+    });
+    const claim = {
+      id: `cr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      vlogId,
+      claimantUid: caller.uid,
+      claimantName: String(claimantName || caller.name || 'Rights Holder').slice(0, 120),
+      claimantEmail: caller.email || undefined,
+      originalWorkDescription: originalWorkDescription.trim().slice(0, 500),
+      referenceUrl: typeof referenceUrl === 'string' ? referenceUrl.slice(0, 300) : undefined,
+      status: 'submitted' as const,
+      createdAt: new Date().toISOString(),
+    };
+    safety.copyrightClaims.unshift(claim);
+    store.writeCollection('safety', safety);
+    res.status(201).json({ claim });
+  });
+
+  app.get('/api/v1/safety/copyright', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const safety = store.readCollection<ServerSafetyStore>('safety', {
+      reports: [],
+      copyrightClaims: [],
+      blockedByUser: {},
+      appeals: [],
+    });
+    const visible = caller.isAdmin
+      ? safety.copyrightClaims
+      : safety.copyrightClaims.filter((c) => c.claimantUid === caller.uid);
+    res.json({ claims: visible });
+  });
+
+  app.post('/api/v1/safety/block', apiRateLimiter(30, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const targetUid = String(req.body?.targetUid || '').trim();
+    if (!targetUid || targetUid === caller.uid) {
+      return res.status(400).json({ error: 'Invalid creator ID to block.' });
+    }
+    const safety = store.readCollection<ServerSafetyStore>('safety', {
+      reports: [],
+      copyrightClaims: [],
+      blockedByUser: {},
+      appeals: [],
+    });
+    const current = new Set(safety.blockedByUser[caller.uid] || []);
+    current.add(targetUid);
+    safety.blockedByUser[caller.uid] = Array.from(current);
+    store.writeCollection('safety', safety);
+    res.json({ blockedUids: safety.blockedByUser[caller.uid] });
+  });
+
+  app.delete('/api/v1/safety/block/:targetUid', apiRateLimiter(30, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const safety = store.readCollection<ServerSafetyStore>('safety', {
+      reports: [],
+      copyrightClaims: [],
+      blockedByUser: {},
+      appeals: [],
+    });
+    safety.blockedByUser[caller.uid] = (safety.blockedByUser[caller.uid] || []).filter(
+      (id) => id !== req.params.targetUid
+    );
+    store.writeCollection('safety', safety);
+    res.json({ blockedUids: safety.blockedByUser[caller.uid] });
+  });
+
+  app.post('/api/v1/safety/appeal', apiRateLimiter(20, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { vlogId, reason } = req.body || {};
+    if (typeof vlogId !== 'string' || !vlogId || typeof reason !== 'string' || reason.trim().length < 10) {
+      return res.status(400).json({ error: 'Please explain why your content complies with JoyEarn Community Guidelines (min 10 chars).' });
+    }
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const vlog = allVlogs.find((v) => v.id === vlogId);
+    if (vlog && vlog.uid !== caller.uid && !caller.isAdmin) {
+      return res.status(403).json({ error: 'Only the content owner can submit an appeal.' });
+    }
+
+    const safety = store.readCollection<ServerSafetyStore>('safety', {
+      reports: [],
+      copyrightClaims: [],
+      blockedByUser: {},
+      appeals: [],
+    });
+    const appeal = {
+      id: `app_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      vlogId,
+      creatorUid: caller.uid,
+      creatorName: caller.name,
+      reason: reason.trim().slice(0, 600),
+      status: 'pending' as const,
+      createdAt: new Date().toISOString(),
+    };
+    safety.appeals.unshift(appeal);
+    store.writeCollection('safety', safety);
+    res.status(201).json({ appeal });
+  });
+
+  app.get('/api/v1/safety/appeal', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const safety = store.readCollection<ServerSafetyStore>('safety', {
+      reports: [],
+      copyrightClaims: [],
+      blockedByUser: {},
+      appeals: [],
+    });
+    const appeals = caller.isAdmin
+      ? safety.appeals
+      : safety.appeals.filter((a) => a.creatorUid === caller.uid);
+    res.json({ appeals });
+  });
+
+  app.patch('/api/v1/safety/appeal/:appealId', apiRateLimiter(20, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    if (!caller.isAdmin) {
+      return res.status(403).json({ error: 'Only the verified platform administrator can resolve appeals.' });
+    }
+    const { appealId } = req.params;
+    const decision = req.body?.status === 'approved' ? 'approved' : 'denied';
+    const safety = store.readCollection<ServerSafetyStore>('safety', {
+      reports: [],
+      copyrightClaims: [],
+      blockedByUser: {},
+      appeals: [],
+    });
+    const idx = safety.appeals.findIndex((a) => a.id === appealId);
+    if (idx < 0) return res.status(404).json({ error: 'Appeal not found.' });
+
+    safety.appeals[idx].status = decision;
+    safety.appeals[idx].reviewerNote = String(req.body?.reviewerNote || '').slice(0, 300);
+    safety.appeals[idx].reviewedAt = new Date().toISOString();
+    store.writeCollection('safety', safety);
+
+    if (decision === 'approved') {
+      const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+      const vIdx = allVlogs.findIndex((v) => v.id === safety.appeals[idx].vlogId);
+      if (vIdx >= 0) {
+        allVlogs[vIdx].status = 'approved';
+        allVlogs[vIdx].reportCount = 0;
+        store.writeCollection('vlogs', allVlogs);
+      }
+      pushNotification({
+        targetUid: safety.appeals[idx].creatorUid,
+        actorUid: caller.uid,
+        actorName: 'JoyEarn Moderation',
+        type: 'appeal',
+        title: 'Appeal Approved',
+        message: 'Your content appeal was approved and your video is live again.',
+        vlogId: safety.appeals[idx].vlogId,
+      });
+    }
+
+    res.json({ appeal: safety.appeals[idx] });
+  });
+
+  // Safe Export Backup (Admin-only, read-only snapshot)
+  app.get('/api/v1/backup', apiRateLimiter(10, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    if (!caller.isAdmin) {
+      return res.status(403).json({ error: 'Admin access required.' });
+    }
+    res.json({
+      exportedAt: new Date().toISOString(),
+      vlogs: store.readCollection('vlogs', []),
+      channels: store.readCollection('channels', {}),
+      analytics: store.readCollection('analytics', {}),
+      safety: store.readCollection('safety', {}),
+    });
+  });
+
+  // Mount Vite middleware in dev OR serve dist/ in production
+  const attachVite = options?.attachVite ?? true;
+  if (attachVite) {
+    if (process.env.NODE_ENV === 'production') {
+      const distDir = path.join(process.cwd(), 'dist');
+      if (fs.existsSync(distDir)) {
+        app.use(express.static(distDir));
+        app.use((_req, res) => {
+          res.sendFile(path.join(distDir, 'index.html'));
+        });
+      }
+    } else {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: false,
+          ws: false,
+          watch: process.env.DISABLE_HMR === 'true' ? null : undefined,
+        },
+        appType: 'spa',
+      });
+      app.use(async (req, res, next) => {
+        if (req.url?.split('?')[0] === '/@vite/client') {
+          try {
+            const transformed = await vite.transformRequest('/@vite/client');
+            if (transformed?.code) {
+              const sanitized = transformed.code
+                .replace(
+                  'transport.connect(createHMRHandler(handleMessage));',
+                  '/* HMR WebSocket disabled in middleware preview */'
+                )
+                .replace(
+                  /createConnection:\s*\(\)\s*=>\s*new WebSocket\([^)]*\)/g,
+                  'createConnection: () => ({ readyState: 3, close() {}, send() {}, addEventListener() {}, removeEventListener() {} })'
+                );
+              res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-cache');
+              res.status(200).send(sanitized);
+              return;
+            }
+          } catch {
+            // Fall through to Vite middleware if transform fails
+          }
+        }
+        next();
+      });
+      app.use(vite.middlewares);
+    }
+  }
+
+  return { app, store };
+}
+
+let activeHttpServer: Server | null = null;
+
+async function main() {
+  const port = Number(process.env.PORT || 3000);
+  const { app } = await createJoyEarnServer({ attachVite: true });
+  activeHttpServer = app.listen(port, '0.0.0.0', () => {
+    console.log(`[JoyEarn Server] Running on http://0.0.0.0:${port}`);
+  });
+}
+
+const isDirectEntry =
+  typeof process !== 'undefined' &&
+  Array.isArray(process.argv) &&
+  process.argv[1] &&
+  (process.argv[1].endsWith('server.ts') || process.argv[1].endsWith('server.js')) &&
+  process.env.NODE_ENV !== 'test' &&
+  !process.env.VITEST;
+
+if (isDirectEntry) {
+  main().catch((err) => {
+    console.error('[JoyEarn Server] Fatal startup error:', err);
+    process.exit(1);
+  });
+}
+
+export { activeHttpServer };

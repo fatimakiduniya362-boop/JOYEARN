@@ -62,7 +62,8 @@ export function detectCameraEnvironment(): CameraEnvironmentInfo {
     }
   }
 
-  const isSecureContext = hasWindow ? window.isSecureContext !== false : true;
+  const isFileOrigin = hasWindow && window.location?.protocol === 'file:';
+  const isSecureContext = hasWindow ? (window.isSecureContext !== false || isFileOrigin) : true;
   const hasGetUserMedia = Boolean(
     hasNavigator &&
       navigator.mediaDevices &&
@@ -212,6 +213,49 @@ export function openNativeAndroidCameraBridge(
     }
   }
   return false;
+}
+
+export function hasLiveVideoTrack(stream: MediaStream | null | undefined): boolean {
+  if (!stream || typeof stream.getVideoTracks !== 'function') return false;
+  return stream.getVideoTracks().some((t) => t.readyState === 'live');
+}
+
+export function stopMediaStreamTracks(stream: MediaStream | null | undefined): boolean {
+  if (!stream || typeof stream.getTracks !== 'function') return false;
+  let stoppedLive = false;
+  stream.getTracks().forEach((track) => {
+    if (track.readyState === 'live') {
+      stoppedLive = true;
+    }
+    try {
+      track.stop();
+    } catch {
+      // ignore already-stopped track errors
+    }
+  });
+  return stoppedLive;
+}
+
+export function getOptimalCameraCanvasDimensions(
+  videoWidth: number,
+  videoHeight: number,
+  resolutionPreset: '480p' | '720p' | '1080p' = '720p'
+): { width: number; height: number } {
+  const isLandscapeSource =
+    Number.isFinite(videoWidth) &&
+    Number.isFinite(videoHeight) &&
+    videoWidth > 0 &&
+    videoHeight > 0 &&
+    videoWidth > videoHeight;
+
+  if (resolutionPreset === '480p') {
+    return isLandscapeSource ? { width: 854, height: 480 } : { width: 480, height: 854 };
+  }
+  if (resolutionPreset === '1080p') {
+    // Cap real-time canvas compositor at 720p-class pixels for 30fps mobile thermals, 1080p on still
+    return isLandscapeSource ? { width: 1280, height: 720 } : { width: 720, height: 1280 };
+  }
+  return isLandscapeSource ? { width: 1280, height: 720 } : { width: 720, height: 1280 };
 }
 
 export async function queryBrowserPermission(

@@ -2,7 +2,7 @@
 // 🔒 SAFE DIAGNOSTIC LOGGER (Zero Secret, Token, API Key, or PII Exposure)
 // ============================================================================
 
-export type JoyEarnLogDomain = 'Ads' | 'Camera' | 'Upload' | 'Wallet' | 'Security' | 'Auth';
+export type JoyEarnLogDomain = 'Ads' | 'Camera' | 'Upload' | 'Wallet' | 'Security' | 'Auth' | 'Firestore' | 'Storage' | 'API';
 export type JoyEarnLogLevel = 'info' | 'warn' | 'error';
 
 const EMAIL_REGEX = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;

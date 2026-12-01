@@ -12,3 +12,5 @@ coverage/
 *.keystore
 *service-account*.json
 .firebase/
+.joyearn_data/
+
