@@ -4,9 +4,7 @@ import {
   Plus,
   Play,
   Trash2,
-  Sparkles,
-  Layers,
-  ChevronRight
+  Layers
 } from 'lucide-react';
 import { CustomPlaylist, VideoContent } from '../types';
 import { soundService } from '../services/soundService';

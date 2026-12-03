@@ -112,6 +112,7 @@ type AtomicPointsTxHandler = (params: {
   email?: string | null;
   displayName?: string | null;
   streakDays?: number;
+  isOfflineReplay?: boolean;
 }) => Promise<{ status: string }>;
 
 let registeredAtomicPointsTxHandler: AtomicPointsTxHandler | null = null;
@@ -507,11 +508,16 @@ export async function flushOfflineWriteQueue(): Promise<{ synced: number; remain
           pointsDelta: item.payload.pointsDelta,
           reason: item.payload.reason || 'Offline reward sync',
           activityRef: item.payload.activityRef || 'offline_sync',
+          category: item.payload.category,
+          sdkVerified: item.payload.sdkVerified,
+          adStatus: item.payload.adStatus,
+          adFormat: item.payload.adFormat,
           email: item.payload.email || null,
           displayName: item.payload.displayName || null,
           streakDays: item.payload.streakDays,
+          isOfflineReplay: true,
         });
-        if (res.status === 'committed' || res.status === 'duplicate') {
+        if (res.status === 'committed' || res.status === 'duplicate' || res.status === 'rejected') {
           synced++;
         } else if (res.status === 'queued_offline') {
           remaining.push(item);
@@ -539,6 +545,8 @@ export interface UserCloudData {
   streakDays: number;
   todayPoints: number;
   totalEarned?: number;
+  approvedBalanceUSD?: number;
+  convertedDollarBalance?: number;
   lastActiveDate: string;
   updatedAt: string;
   welcomeBonusClaimed?: boolean;
@@ -1008,7 +1016,7 @@ export async function submitWithdrawalRequestToCloud(
 
           if (withdrawableUsd < normalizedCashAmount) {
             throw new Error(
-              `Insufficient verified balance: You have $${withdrawableUsd.toFixed(2)} USD verified, but requested $${normalizedCashAmount.toFixed(2)} USD. Only completed verified ads (10,000 pts = $1, $100 min = 1,000,000 pts) count toward cash withdrawals.`
+              `Insufficient verified balance: You have $${withdrawableUsd.toFixed(2)} USD verified, but requested $${normalizedCashAmount.toFixed(2)} USD. Minimum withdrawal is $100.00 USD in verified/approved balance.`
             );
           }
 
@@ -1037,7 +1045,7 @@ export async function submitWithdrawalRequestToCloud(
               balanceAfter: nextPoints,
               reason: `Withdrawal submitted ($${normalizedCashAmount} USD via ${request.paymentMethod || 'Wallet'})`,
               activityRef: `withdrawal_${newId}`,
-              category: 'verified_rewarded_ad',
+              category: 'general',
               sdkVerified: false,
               status: 'verified',
               createdAt: nowIso,
@@ -1999,9 +2007,9 @@ export async function recordAdRewardVerificationInFirestore(params: {
         txId,
         format,
         placement: placement.slice(0, 100),
-        perkType: perkType.slice(0, 60),
+        perkType: (perkType === 'eligible_reward_point' ? 'in_app_perk' : perkType || 'in_app_perk').slice(0, 60),
         perkAmount: Math.max(0, Math.min(10, Math.floor(perkAmount || 1))),
-        walletPointsDelta: 1,
+        walletPointsDelta: 0,
         cashValueUsd: 0,
         sdkVerified: Boolean(sdkVerified),
         adStatus: 'reward_earned',

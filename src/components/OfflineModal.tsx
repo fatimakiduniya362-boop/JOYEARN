@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { WifiOff, Play, Trash2, HardDrive, Wifi, ShieldCheck, Zap } from 'lucide-react';
+import { WifiOff, Play, Trash2, HardDrive, ShieldCheck } from 'lucide-react';
 import { VideoContent } from '../types';
 import { VideoThumbnail } from './VideoThumbnail';
 

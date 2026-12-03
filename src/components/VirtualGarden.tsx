@@ -8,11 +8,11 @@ interface VirtualGardenProps {
 }
 
 const AVAILABLE_SEEDS = [
-  { type: 'Rose', emoji: '🌹', cost: 'Free Daily' },
-  { type: 'Sunflower', emoji: '🌻', cost: 'Free Daily' },
-  { type: 'Tulip', emoji: '🌷', cost: 'Free Daily' },
-  { type: 'Lavender', emoji: '🪻', cost: 'Free Daily' },
-  { type: 'Apple Tree', emoji: '🌳', cost: 'Free Daily' },
+  { type: 'Rose', emoji: '🌹' },
+  { type: 'Sunflower', emoji: '🌻' },
+  { type: 'Tulip', emoji: '🌷' },
+  { type: 'Lavender', emoji: '🪻' },
+  { type: 'Apple Tree', emoji: '🌳' },
 ] as const;
 
 export const VirtualGarden: React.FC<VirtualGardenProps> = ({ onClose, seniorMode }) => {
@@ -68,7 +68,7 @@ export const VirtualGarden: React.FC<VirtualGardenProps> = ({ onClose, seniorMod
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3">
-      <div className="bg-white rounded-3xl w-full max-w-md max-h-[92vh] flex flex-col shadow-2xl overflow-hidden border-4 border-emerald-300">
+      <div className="bg-white rounded-3xl w-full max-w-md max-h-[92vh] flex flex-col shadow-2xl overflow-hidden border-4 border-emerald-300 animate-arcade-screen-in">
         {/* Header */}
         <div className="bg-gradient-to-r from-emerald-500 via-teal-500 to-green-600 p-4 text-white flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -77,7 +77,7 @@ export const VirtualGarden: React.FC<VirtualGardenProps> = ({ onClose, seniorMod
               <h2 className={`font-bold flex items-center gap-1.5 ${seniorMode ? 'text-2xl' : 'text-lg'}`}>
                 Joy Virtual Garden
               </h2>
-              <p className="text-xs text-emerald-100">100% Free cosmetic haven • Relax & grow flowers</p>
+              <p className="text-xs text-emerald-100">Cosmetic haven • Relax &amp; grow flowers</p>
             </div>
           </div>
           <button
@@ -148,7 +148,7 @@ export const VirtualGarden: React.FC<VirtualGardenProps> = ({ onClose, seniorMod
 
                 {/* Plant Visual */}
                 <div className="my-2 text-center">
-                  <div className="text-4xl animate-bounce-subtle">
+                  <div key={`${plant.id}_${plant.waterCount}`} className="text-4xl animate-game-tile-pop">
                     {plant.growthStage === 0 ? '🌱' : plant.growthStage === 1 ? '🌿' : plant.emoji}
                   </div>
                   <p className="text-xs font-bold text-gray-800 mt-1">{plant.seedType}</p>
@@ -186,7 +186,7 @@ export const VirtualGarden: React.FC<VirtualGardenProps> = ({ onClose, seniorMod
               <span>🏡</span> Safe Cosmetic Decor
             </p>
             <p>
-              Your virtual garden is a peaceful, harmless hobby area. It requires zero money to grow, unlocks with daily check-ins, and brings smiles to all ages.
+              Your virtual garden is a peaceful hobby area that unlocks with daily check-ins and brings smiles to all ages.
             </p>
           </div>
         </div>
@@ -210,7 +210,6 @@ export const VirtualGarden: React.FC<VirtualGardenProps> = ({ onClose, seniorMod
                   >
                     <div className="text-3xl">{s.emoji}</div>
                     <div className="text-xs font-bold text-gray-800 mt-1">{s.type}</div>
-                    <div className="text-[10px] text-emerald-600">Free Seed</div>
                   </button>
                 ))}
               </div>

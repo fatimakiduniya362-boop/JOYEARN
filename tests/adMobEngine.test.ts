@@ -289,11 +289,12 @@ async function runTests() {
 
   const rulesSrc = fs.readFileSync(path.join(root, 'firestore.rules'), 'utf8');
   assert.ok(rulesSrc.includes('ad_reward_verifications/{txId}'), 'Firestore rules must lock ad_reward_verifications');
-  assert.ok(rulesSrc.includes('walletPointsDelta == 0'), 'Firestore rules must block arbitrary ad wallet point minting');
   assert.ok(
-    rulesSrc.includes('request.resource.data.walletPointsDelta == 1 &&') &&
-      rulesSrc.includes('request.resource.data.sdkVerified == true'),
-    'Firestore rules must gate +1 eligible ad point on sdkVerified == true'
+    rulesSrc.includes('request.resource.data.walletPointsDelta == 0') &&
+      rulesSrc.includes('request.resource.data.cashValueUsd == 0') &&
+      rulesSrc.includes('request.resource.data.sdkVerified == true') &&
+      rulesSrc.includes("request.resource.data.perkType != 'eligible_reward_point'"),
+    'Firestore rules must enforce 0 walletPointsDelta, $0 cash, sdkVerified == true, and forbid eligible_reward_point'
   );
 
   const mainActivitySrc = fs.readFileSync(
@@ -382,7 +383,7 @@ async function runTests() {
     },
     showRewardedAd: (_unitId: string, placement: string, cbName: string) => {
       if (simRewardMode === 'earn') {
-        w[cbName]({ earned: true, perkType: 'eligible_reward_point', amount: 1, txId: `sim_tx_${placement}` });
+        w[cbName]({ earned: true, perkType: 'in_app_perk', amount: 1, txId: `sim_tx_${placement}` });
       } else if (simRewardMode === 'show_error') {
         w[cbName]({ earned: false, showError: true, errorCode: '0', errorDomain: 'com.google.android.gms.ads', error: 'Internal show failure' });
       } else {
@@ -431,43 +432,31 @@ async function runTests() {
   const errRew = await adMobManager.showNativeRewarded('wallet_err', `nonce_err_${Date.now()}`, { userUid: uid });
   assert.equal(errRew.status, 'unavailable');
 
-  // (c) Valid completed Rewarded Ad => strictly +1 eligible point
+  // (c) Valid completed Rewarded Ad => non-cash perk audit ONLY (0 wallet/eligible points added)
   simRewardMode = 'earn';
   const validNonce = `nonce_ok_${Date.now()}`;
-  const okRew = await adMobManager.showNativeRewarded('wallet_ok', validNonce, { userUid: uid });
+  const okRew = await adMobManager.showNativeRewarded('wallet_ok', validNonce, {
+    userUid: uid,
+    perkType: 'in_app_perk',
+  });
   assert.equal(okRew.status, 'reward_earned');
-  assert.equal(okRew.perkAmount, 1);
+  assert.equal(okRew.perkType, 'in_app_perk');
 
   const commit1 = await commitAtomicPointsTransaction({
     uid,
     txId: okRew.txId!,
     pointsDelta: 1,
-    reason: 'Verified Rewarded Ad',
+    reason: 'Attempted Ad Wallet Point Mint',
     activityRef: 'admob_rewarded_ad',
     category: 'verified_rewarded_ad',
     sdkVerified: true,
     adStatus: 'reward_earned',
     adFormat: 'rewarded',
   });
-  assert.ok(commit1.status === 'committed' || commit1.status === 'queued_offline');
-  assert.equal(commit1.eligiblePoints, startEligible + 1, 'Completed rewarded ad must credit strictly +1 eligible point');
+  assert.equal(commit1.status, 'rejected', 'Direct wallet point minting from rewarded ads must be rejected');
+  assert.equal(readLocalPointsVault(uid).eligiblePoints, startEligible, 'Rewarded ads must grant 0 eligible points');
 
-  // (d) Duplicate txId replay => blocked (0 extra points)
-  const dupTx = await commitAtomicPointsTransaction({
-    uid,
-    txId: okRew.txId!,
-    pointsDelta: 1,
-    reason: 'Duplicate replay',
-    activityRef: 'admob_rewarded_ad',
-    category: 'verified_rewarded_ad',
-    sdkVerified: true,
-    adStatus: 'reward_earned',
-    adFormat: 'rewarded',
-  });
-  assert.equal(dupTx.status, 'duplicate', 'Duplicate txId must be blocked');
-  assert.equal(readLocalPointsVault(uid).eligiblePoints, startEligible + 1);
-
-  // (e) Tampered delta (!== 1) => rejected
+  // (e) Tampered delta (100) => rejected
   const tamperedDelta = await commitAtomicPointsTransaction({
     uid,
     txId: `tx_tamper_${Date.now()}`,
@@ -479,7 +468,7 @@ async function runTests() {
     adStatus: 'reward_earned',
     adFormat: 'rewarded',
   });
-  assert.equal(tamperedDelta.status, 'rejected', 'Ad delta > 1 must be rejected');
+  assert.equal(tamperedDelta.status, 'rejected', 'Ad delta > 0 must be rejected');
 
   delete w.AndroidAdMob;
 
@@ -598,12 +587,13 @@ async function runTests() {
 
   assert.ok(adBannerSrc.includes('registerBannerMount') && adBannerSrc.includes('requestNativeAdAsset'));
   assert.ok(rewModalSrc.includes('Accept & Watch Ad') && rewModalSrc.includes('Decline'));
-  assert.ok(walletPageSrc.includes('REWARDED_VIDEO_COOLDOWN_SECONDS = 5') && walletPageSrc.includes('placement="wallet"'));
-  assert.ok(walletModalSrc.includes('REWARDED_VIDEO_COOLDOWN_SECONDS = 5'));
+  assert.ok(!rewModalSrc.includes('1 verified AdMob Rewarded Ad = 1 point'));
+  assert.ok(!walletPageSrc.includes('1 verified ad = 1 point') && !walletPageSrc.includes('Ad-funded rewards'));
+  assert.ok(!walletModalSrc.includes('1 verified ad = 1 point') && !walletModalSrc.includes('Ad-funded rewards'));
   assert.ok(watchPageSrc.includes('placement="vlogs"') && watchPageSrc.includes('native_card'));
   assert.ok(learnPageSrc.includes('placement="learn"') && learnPageSrc.includes('native_card'));
-  assert.ok(tasksPageSrc.includes('placement="tasks"') && tasksPageSrc.includes('onOpenRewardedAd'));
-  assert.ok(appTsxSrc.includes('placement="home"') && appTsxSrc.includes('showTasksRewardedModal'));
+  assert.ok(!tasksPageSrc.includes('onOpenRewardedAd') && !tasksPageSrc.includes('Watch Ad (+1 Pt)'));
+  assert.ok(appTsxSrc.includes('placement="home"') && !appTsxSrc.includes('showTasksRewardedModal'));
 
   // 22. Android Native Pending-Show Wait Queues, Cold-Start App Open, Banner/Native Recovery & Embedded WebView Host
   assert.ok(controllerSrc.includes('PendingInterstitialRequest') && controllerSrc.includes('PendingPerkRequest'));
@@ -652,7 +642,7 @@ async function runTests() {
   );
   assert.ok(
     webViewActivitySrc.includes('CookieManager') &&
-      webViewActivitySrc.includes('file:///android_asset/www/index.html') &&
+      webViewActivitySrc.includes('https://appassets.androidplatform.net/index.html') &&
       webViewActivitySrc.includes('attachBannerWhenContainerReady'),
     'JoyEarnWebViewActivity must configure CookieManager, offline asset fallback, and post-layout banner sizing'
   );

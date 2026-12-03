@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Volume2, VolumeX, Sparkles, CheckCircle2, RotateCcw, BookOpen, ArrowRight } from 'lucide-react';
+import { Volume2, VolumeX, Sparkles, ArrowRight } from 'lucide-react';
 import { ALPHABET_DATA, AlphabetLetter } from '../data/alphabetDatabase';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';

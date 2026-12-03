@@ -482,7 +482,7 @@ export const AdminAdMobAnalyticsPanel: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1 text-[11px] text-slate-400">
         <span className="flex items-center gap-1.5 text-emerald-400 font-bold">
           <ShieldCheck className="w-3.5 h-3.5" />
-          AdMob Verification Policy Active (1 Completed Ad = +1 Pt)
+          Non-Cash Ad Perk Policy Active (0 Cash / 0 Wallet Pts)
         </span>
         {report.lastError ? (
           <span className="flex items-center gap-1 text-amber-300 truncate">

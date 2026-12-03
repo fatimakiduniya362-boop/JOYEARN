@@ -62,7 +62,7 @@ export async function showMessyRewardedAd(params: {
       txId: outcome.txId || `messy_${adNonce}`,
       sdkVerified: Boolean(outcome.sdkVerified),
       placement,
-      message: 'Rewarded ad verified (+1 eligible point)!',
+      message: 'Rewarded ad completed! In-game perk unlocked (non-cash).',
     };
   }
   if (outcome.status === 'duplicate_blocked') {

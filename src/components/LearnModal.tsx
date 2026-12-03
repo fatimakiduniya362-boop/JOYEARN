@@ -15,27 +15,17 @@ import {
   BookOpen,
   CheckCircle,
   XCircle,
-  Award,
   Sparkles,
-  HelpCircle,
   Zap,
-  TrendingUp,
   Brain,
   RefreshCw,
-  Flame,
   ShieldCheck,
   Star,
   Clock,
-  Timer,
-  AlertCircle,
   Trophy,
-  Medal,
-  Crown,
-  Target,
-  Gauge,
-  Flag
+  Crown
 } from 'lucide-react';
-import { QuizItem, QuizLeaderboardPlayer } from '../types';
+import { QuizItem } from '../types';
 import { QUIZ_LEADERBOARD_MOCK } from '../data/mockData';
 import { hapticService } from '../services/haptics';
 import { soundService } from '../services/soundService';
@@ -138,12 +128,12 @@ export const LearnModal: React.FC<LearnModalProps> = ({
   const [isTimeExpired, setIsTimeExpired] = useState(false);
   const [awardedBonus, setAwardedBonus] = useState(0);
   const [completedQuizIds, setCompletedQuizIds] = useState<string[]>(initialCompletedQuizIds);
-  const [quizScore, setQuizScore] = useState(0);
+  const [, setQuizScore] = useState(0);
   const [showFireCelebration, setShowFireCelebration] = useState(false);
 
   // Daily 5-Question Quiz State
   const [quizSubTab, setQuizSubTab] = useState<'daily' | 'practice'>('daily');
-  const [dailyQuizzes, setDailyQuizzes] = useState<ShuffledQuizItem[]>(() => getDailyQuizForToday(quizzes));
+  const [dailyQuizzes] = useState<ShuffledQuizItem[]>(() => getDailyQuizForToday(quizzes));
   const [dailyIndex, setDailyIndex] = useState(0);
   const [dailySelectedOption, setDailySelectedOption] = useState<number | null>(null);
   const [isDailyAnswered, setIsDailyAnswered] = useState(false);
@@ -1325,7 +1315,7 @@ export const LearnModal: React.FC<LearnModalProps> = ({
         seniorMode={seniorMode}
       />
 
-      {/* AdMob Rewarded Interstitial Modal for Study Hint + 1 Verified Eligible Point */}
+      {/* AdMob Rewarded Interstitial Modal for Non-Cash Study Hint Perk */}
       <AdMobRewardedModal
         isOpen={showRewarded}
         onClose={() => setShowRewarded(false)}
@@ -1341,13 +1331,14 @@ export const LearnModal: React.FC<LearnModalProps> = ({
           } catch {}
           setShowRewarded(false);
         }}
-        baseRewardPoints={1}
+        baseRewardPoints={0}
+        perkLabel={seniorMode ? '1 اسٹڈی کوئز ہنٹ (غیر نقدی)' : '1 Study Quiz Hint (Non-Cash)'}
         format="rewarded_interstitial"
         placement="learn_modal_bonus_hint"
         seniorMode={seniorMode}
       />
 
-      {/* AdMob Rewarded Video Modal for Quiz Hint + 1 Verified Eligible Point */}
+      {/* AdMob Rewarded Video Modal for Non-Cash Quiz Hint Perk */}
       <AdMobRewardedModal
         isOpen={showHintRewardedModal}
         onClose={() => setShowHintRewardedModal(false)}
@@ -1372,7 +1363,8 @@ export const LearnModal: React.FC<LearnModalProps> = ({
           }
           setShowHintRewardedModal(false);
         }}
-        baseRewardPoints={1}
+        baseRewardPoints={0}
+        perkLabel={seniorMode ? '1 سوال ہنٹ پرک (غیر نقدی)' : '1 Quiz Answer Hint (Non-Cash)'}
         format="rewarded"
         placement="learn_modal_question_hint"
         seniorMode={seniorMode}

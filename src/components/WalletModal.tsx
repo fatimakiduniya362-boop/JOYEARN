@@ -1,26 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Sparkles,
-  Gift,
-  ShieldCheck,
   CheckCircle2,
   Clock,
   ShoppingBag,
-  Zap,
-  Star,
   Lock,
-  Tv,
-  HelpCircle,
-  Award,
   DollarSign,
   ArrowRight,
   AlertCircle,
-  Check,
-  CreditCard,
-  Building2,
-  Smartphone,
-  ChevronRight,
-  ShieldAlert
+  Check
 } from 'lucide-react';
 import { TransactionRecord, InAppProduct, PerkItem, AppUser, WithdrawalRequest, PaymentMethodType } from '../types';
 import { IN_APP_PERKS, IN_APP_PRODUCTS } from '../data/mockData';
@@ -28,7 +15,7 @@ import { soundService } from '../services/soundService';
 import { hapticService } from '../services/haptics';
 import { submitWithdrawalRequestToCloud, loadUserWithdrawals } from '../services/firestoreService';
 import { ADMIN_EMAIL } from './AdminWithdrawalModal';
-import { AdMobRewardedModal, VerifiedRewardedAdCallbackPayload } from './AdMobRewardedModal';
+import type { VerifiedRewardedAdCallbackPayload } from './AdMobRewardedModal';
 import { adMobManager } from '../services/adMobService';
 
 import {
@@ -47,11 +34,12 @@ export {
   DAILY_MAX_POINTS,
   MANDATORY_REWARDS_NOTICE,
 };
-export const REWARDED_VIDEO_COOLDOWN_SECONDS = 5;
 
 interface WalletModalProps {
   points: number;
   todayPoints: number;
+  convertedDollarBalance?: number;
+  approvedBalanceUSD?: number;
   transactions: TransactionRecord[];
   onRedeemPerk: (perkId: string, perkName: string, cost: number) => boolean;
   onEarnPoints: (points: number, reason: string) => void;
@@ -69,7 +57,8 @@ interface WalletModalProps {
 export const WalletModal: React.FC<WalletModalProps> = ({
   points,
   todayPoints,
-  transactions,
+  convertedDollarBalance = 0,
+  approvedBalanceUSD = 0,
   onRedeemPerk,
   onEarnPoints,
   onVerifiedRewardedAd,
@@ -111,9 +100,10 @@ export const WalletModal: React.FC<WalletModalProps> = ({
     }
   });
 
-  // Rewarded perk modal & cooldown state
-  const [showRewardedModal, setShowRewardedModal] = useState(false);
-  const [cooldownRemaining, setCooldownRemaining] = useState<number>(0);
+  // Preserve prop compatibility without ad-to-point crediting
+  void onVerifiedRewardedAd;
+
+  // UI notice states
   const [purchaseSuccessMessage, setPurchaseSuccessMessage] = useState<string | null>(null);
   const [actionErrorNotice, setActionErrorNotice] = useState<string | null>(null);
 
@@ -127,28 +117,19 @@ export const WalletModal: React.FC<WalletModalProps> = ({
     fetchHistory();
   }, [currentUser]);
 
-  // Check rewarded video cooldown
-  useEffect(() => {
-    const checkCooldown = () => {
-      const lastClaim = localStorage.getItem('joyearn_last_rewarded_video_time');
-      if (lastClaim) {
-        const elapsedSec = Math.floor((Date.now() - parseInt(lastClaim, 10)) / 1000);
-        const rem = Math.max(0, REWARDED_VIDEO_COOLDOWN_SECONDS - elapsedSec);
-        setCooldownRemaining(rem);
-      } else {
-        setCooldownRemaining(0);
-      }
-    };
-    checkCooldown();
-    const interval = setInterval(checkCooldown, 1000);
-    return () => clearInterval(interval);
-  }, []);
-
-  // Real Cash Value Calculations (strictly $1.00 USD per 10,000 eligible points; $0 below 10,000)
-  const cashValue = eligiblePointsToUsd(points).toFixed(2);
+  // Real Cash Value Calculations (preserves existing approved/converted USD alongside 10,000 eligible points = $1.00 USD)
+  const effectiveUsd = +Math.max(
+    typeof approvedBalanceUSD === 'number' && Number.isFinite(approvedBalanceUSD) ? Math.max(0, approvedBalanceUSD) : 0,
+    typeof convertedDollarBalance === 'number' && Number.isFinite(convertedDollarBalance) ? Math.max(0, convertedDollarBalance) : 0,
+    eligiblePointsToUsd(points)
+  ).toFixed(2);
+  const cashValue = effectiveUsd.toFixed(2);
   const minCashRequired = (MIN_WITHDRAW_POINTS / POINTS_PER_DOLLAR).toFixed(2);
-  const progressToMin = Math.min(100, Math.round((points / MIN_WITHDRAW_POINTS) * 100));
-  const canWithdraw = points >= MIN_WITHDRAW_POINTS;
+  const progressToMin = Math.min(
+    100,
+    Math.round(Math.max(points / MIN_WITHDRAW_POINTS, effectiveUsd / MIN_WITHDRAW_USD) * 100)
+  );
+  const canWithdraw = points >= MIN_WITHDRAW_POINTS || effectiveUsd >= MIN_WITHDRAW_USD;
 
   // Validation logic
   const validateWithdrawalInputs = (): string | null => {
@@ -277,20 +258,6 @@ export const WalletModal: React.FC<WalletModalProps> = ({
     }
   };
 
-  // Verified Rewarded Video Ad: grants +1 Eligible Wallet Point (10,000 pts = $1.00 USD) & +1 Study Quiz Hint
-  const handleWatchRewardedAd = () => {
-    if (cooldownRemaining > 0) {
-      soundService.playClick();
-      setActionErrorNotice(`Anti-cheat cooldown active: Please wait ${cooldownRemaining}s before opening another rewarded perk ad.`);
-      setTimeout(() => setActionErrorNotice(null), 4000);
-      return;
-    }
-
-    soundService.playClick();
-    hapticService.light();
-    setShowRewardedModal(true);
-  };
-
   // Preserve prop compatibility without awarding unverified or ad-funded wallet points
   void onEarnPoints;
 
@@ -349,7 +316,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
                 )}
               </h2>
               <p className="text-xs text-amber-100">
-                {POINTS_PER_DOLLAR.toLocaleString()} Points = $1.00 USD • Ad-funded rewards
+                {POINTS_PER_DOLLAR.toLocaleString()} Saved Points = $1.00 USD • Protected Wallet
               </p>
             </div>
           </div>
@@ -518,7 +485,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
                 </div>
 
                 <p className="text-xs text-emerald-100 leading-relaxed">
-                  Earn +1 Eligible Wallet Point per SDK-verified Rewarded Ad (10,000 eligible points = $1.00 USD). Daily quizzes and streaks grant Activity XP.
+                  Existing saved points and USD balances remain protected ({POINTS_PER_DOLLAR.toLocaleString()} saved eligible points = $1.00 USD). Optional ads unlock non-cash in-app perks only ($0.00 / 0 pts).
                 </p>
 
                 {/* Minimum withdrawal: $100 & Progress bar toward $100 */}
@@ -554,52 +521,6 @@ export const WalletModal: React.FC<WalletModalProps> = ({
                 </button>
               </div>
 
-              {/* Verified Rewarded Ad Card: +1 Eligible Wallet Point & +1 Study Quiz Hint */}
-              <div className="bg-white dark:bg-slate-800 border-2 border-amber-300 dark:border-slate-700 rounded-2xl p-3.5 space-y-2.5 shadow-sm">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 flex items-center justify-center text-lg">
-                      📺
-                    </div>
-                    <div>
-                      <h4 className="font-black text-xs text-slate-900 dark:text-white">
-                        {seniorMode
-                          ? 'مکمل اشتہار پر +1 اہل پوائنٹ اور +1 کوئز ہنٹ'
-                          : 'Watch Rewarded Ad (+1 Eligible Point)'}
-                      </h4>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                        {cooldownRemaining > 0
-                          ? `Cooldown: ${cooldownRemaining}s remaining`
-                          : '1 completed ad = 1 wallet point (10,000 pts = $1) + 1 Quiz Hint'}
-                      </p>
-                    </div>
-                  </div>
-
-                  <span className="text-[10px] font-black bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 px-2 py-0.5 rounded-full whitespace-nowrap">
-                    +1 Pt &amp; +1 Hint
-                  </span>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleWatchRewardedAd}
-                  disabled={cooldownRemaining > 0}
-                  className={`w-full py-2.5 rounded-xl font-black text-xs tap-bounce flex items-center justify-center gap-1.5 shadow-sm ${
-                    cooldownRemaining > 0
-                      ? 'bg-slate-200 dark:bg-slate-700 text-slate-400 cursor-not-allowed'
-                      : 'bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 hover:opacity-95'
-                  }`}
-                >
-                  <Tv className="w-3.5 h-3.5" />
-                  <span>
-                    {cooldownRemaining > 0
-                      ? `Wait ${cooldownRemaining}s`
-                      : seniorMode
-                      ? '+1 اہل پوائنٹ اور ہنٹ کے لیے اشتہار دیکھیں'
-                      : 'Watch Ad (+1 Eligible Pt & +1 Hint)'}
-                  </span>
-                </button>
-              </div>
             </div>
           )}
 
@@ -1054,14 +975,13 @@ export const WalletModal: React.FC<WalletModalProps> = ({
               </h4>
             </div>
             <ul className="space-y-0.5 text-[10.5px] font-semibold leading-snug list-disc pl-4">
-              <li>1 verified ad = 1 point</li>
-              <li>10,000 points = $1</li>
-              <li>$100 minimum withdrawal</li>
-              <li>1,000,000 points required for $100</li>
+              <li>Optional ads unlock non-cash in-app perks only (0 wallet points / $0.00)</li>
+              <li>Existing saved balances remain preserved (10,000 saved eligible points = $1)</li>
+              <li>$100 minimum withdrawal (1,000,000 saved eligible points required)</li>
               <li>Verification required before withdrawal</li>
             </ul>
             <p className="text-[10.5px] font-bold text-amber-900/90 leading-snug pt-1 border-t border-amber-200" dir="rtl">
-              اہم نوٹ: 1 تصدیق شدہ اشتہار = 1 پوائنٹ • 10,000 پوائنٹس = $1 • کم از کم رقم نکالنے کی حد $100 (1,000,000 پوائنٹس لازمی) • رقم نکالنے سے پہلے تصدیق ضروری ہے۔
+              اہم نوٹ: اشتہارات صرف غیر نقدی ان ایپ پرکس دیتے ہیں (0 پوائنٹس / $0.00) • آپ کے محفوظ پوائنٹس اور ڈالر بیلنس محفوظ ہیں • کم از کم رقم نکالنے کی حد $100 (1,000,000 پوائنٹس لازمی) • رقم نکالنے سے پہلے تصدیق ضروری ہے۔
             </p>
           </div>
         </div>
@@ -1088,7 +1008,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
               </div>
 
               <div className="p-3 bg-slate-50 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 text-[10px] text-slate-500 leading-snug">
-                Review period: up to 7 business days. Payouts are manually approved from real ad revenue.
+                Review period: up to 7 business days. All withdrawal requests undergo manual verification.
               </div>
 
               <button
@@ -1102,26 +1022,6 @@ export const WalletModal: React.FC<WalletModalProps> = ({
         )}
 
       </div>
-
-      <AdMobRewardedModal
-        isOpen={showRewardedModal}
-        onClose={() => setShowRewardedModal(false)}
-        onRewardEarned={(_pts, verified) => {
-          if (verified?.sdkVerified && verified.adStatus === 'reward_earned') {
-            onVerifiedRewardedAd?.(verified);
-          }
-          try {
-            localStorage.setItem('joyearn_last_rewarded_video_time', String(Date.now()));
-          } catch {}
-          setCooldownRemaining(REWARDED_VIDEO_COOLDOWN_SECONDS);
-          setPurchaseSuccessMessage('✓ +1 Eligible Point & +1 Quiz Hint unlocked via verified AdMob ad!');
-          setTimeout(() => setPurchaseSuccessMessage(null), 4000);
-        }}
-        format="rewarded"
-        placement="wallet_perk_hint"
-        userUid={currentUser?.uid || null}
-        seniorMode={seniorMode}
-      />
     </div>
   );
 };

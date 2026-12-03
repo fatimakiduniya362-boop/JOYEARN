@@ -151,7 +151,7 @@ public class AndroidAdMobBridge {
                 nonce,
                 new JoyEarnAdsController.NonCashPerkCallback() {
                     private boolean earned = false;
-                    private String unlockedPerkType = "eligible_reward_point";
+                    private String unlockedPerkType = "in_app_perk";
                     private int unlockedAmount = 1;
                     private String unlockedTxId = nonce;
                     private boolean settled = false;
@@ -213,7 +213,7 @@ public class AndroidAdMobBridge {
                 nonce,
                 new JoyEarnAdsController.NonCashPerkCallback() {
                     private boolean earned = false;
-                    private String unlockedPerkType = "eligible_reward_point";
+                    private String unlockedPerkType = "in_app_perk";
                     private int unlockedAmount = 1;
                     private String unlockedTxId = nonce;
                     private boolean settled = false;

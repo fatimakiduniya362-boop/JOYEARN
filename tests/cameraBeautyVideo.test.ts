@@ -340,6 +340,13 @@ async function runTests() {
     assert.ok(chromeJava.includes('"file".equalsIgnoreCase(originScheme)'), 'WebChromeClient must allow bundled file:// origin');
     assert.ok(nativeCamJava.includes('EXTRA_LENS_FACING'), 'NativeCameraActivity must accept EXTRA_LENS_FACING');
     assert.ok(nativeCamJava.includes('EXTRA_MIME_TYPE'), 'NativeCameraActivity must return EXTRA_MIME_TYPE');
+    assert.ok(webViewJava.includes('PREFS_CAMERA_PERM') && webViewJava.includes('openAppSettings'), 'JoyEarnWebViewActivity must track permanent block state and expose openAppSettings');
+    assert.ok(nativeCamJava.includes('ACTION_APPLICATION_DETAILS_SETTINGS') && nativeCamJava.includes('permissionBlockedOverlay'), 'NativeCameraActivity must show settings overlay instead of looping or closing blindly');
+    const cameraStudioSrc = fs.readFileSync(
+      path.join(root, 'src/components/CameraStudioModal.tsx'),
+      'utf8'
+    );
+    assert.ok(cameraStudioSrc.includes('__joyearnOnNativePermissionChange') && cameraStudioSrc.includes('Open App Settings'), 'CameraStudioModal must auto-recover on native grant and expose Open App Settings when blocked');
   });
 
   console.log(`\nALL ${passed} TESTS PASSED`);

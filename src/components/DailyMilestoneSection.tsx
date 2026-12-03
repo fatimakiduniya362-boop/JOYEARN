@@ -1,18 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import {
   Target,
-  Trophy,
   Crown,
   Award,
-  Sparkles,
   Flame,
   CheckCircle2,
-  Lock,
-  ChevronRight,
-  Star,
-  Zap,
-  ShieldCheck,
-  Calendar
+  Star
 } from 'lucide-react';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';
@@ -42,7 +35,7 @@ export const DailyMilestoneSection: React.FC<DailyMilestoneSectionProps> = ({
   claimedMilestoneIds = [],
   onTriggerConfetti,
 }) => {
-  const { light, success } = useHaptics();
+  const { success } = useHaptics();
 
   // Load and sync total count of 5/5 daily activity goal completions
   const [stats, setStats] = useState<Daily5GoalStats>(() => {

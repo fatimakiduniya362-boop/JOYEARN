@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Mail, CheckCircle2, ShieldCheck, LogOut, Sparkles, Send, AlertCircle, RefreshCw } from 'lucide-react';
+import { Mail, CheckCircle2, ShieldCheck, LogOut, Send, AlertCircle, RefreshCw } from 'lucide-react';
 import { googleSignIn, logout, sendConfirmationEmail } from '../services/googleAuth';
 import { AppUser } from '../types';
 

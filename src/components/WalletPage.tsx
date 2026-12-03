@@ -25,8 +25,7 @@ import {
   Calendar,
   History,
   Trophy,
-  Star,
-  Tv
+  Star
 } from 'lucide-react';
 import { TransactionRecord, AppUser, WithdrawalRequest } from '../types';
 import { soundService } from '../services/soundService';
@@ -53,7 +52,7 @@ import {
 } from '../config/paymentConfig';
 import { calculatePayoutFee } from '../services/monthlyPoolService';
 import { adMobManager } from '../services/adMobService';
-import { AdMobRewardedModal, VerifiedRewardedAdCallbackPayload } from './AdMobRewardedModal';
+import type { VerifiedRewardedAdCallbackPayload } from './AdMobRewardedModal';
 import { AdBannerSlot } from './AdBannerSlot';
 import { ADMIN_EMAIL } from './AdminWithdrawalModal';
 
@@ -72,8 +71,6 @@ export {
   PAYOUT_REVIEW_NOTICE,
 };
 
-const REWARDED_VIDEO_COOLDOWN_SECONDS = 5;
-
 export interface SavedPayoutProfile {
   method: 'Easypaisa' | 'JazzCash' | 'Bank' | 'PayPal';
   accountTitle: string;
@@ -90,6 +87,7 @@ interface WalletPageProps {
   totalJoyPointsEarned?: number;
   activityXp?: number;
   convertedDollarBalance?: number;
+  approvedBalanceUSD?: number;
   completedTasksCount?: number;
   transactions: TransactionRecord[];
   onEarnPoints: (points: number, reason: string) => void;
@@ -112,6 +110,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
   totalJoyPointsEarned = 0,
   activityXp = 0,
   convertedDollarBalance = 0,
+  approvedBalanceUSD: approvedBalanceUSDProp = 0,
   completedTasksCount = 0,
   transactions,
   onEarnPoints: _onEarnPoints,
@@ -135,20 +134,11 @@ export const WalletPage: React.FC<WalletPageProps> = ({
   const [walletSearchQuery, setWalletSearchQuery] = useState('');
   const tabContentRef = React.useRef<HTMLDivElement | null>(null);
 
+  // Preserve prop signature cleanly (ads grant non-cash perks only, handled centrally)
+  void onVerifiedRewardedAd;
+
   // Interactive 4 Summary Cards Modal State
   const [activeSummaryModal, setActiveSummaryModal] = useState<SummaryModalType>(null);
-
-  // Rewarded Video Cooldown state
-  const [cooldownRemaining, setCooldownRemaining] = useState<number>(() => {
-    try {
-      const last = localStorage.getItem('joyearn_last_rewarded_video_time');
-      if (last) {
-        const diffSeconds = Math.floor((Date.now() - parseInt(last, 10)) / 1000);
-        return Math.max(0, REWARDED_VIDEO_COOLDOWN_SECONDS - diffSeconds);
-      }
-    } catch {}
-    return 0;
-  });
 
   // Payout Method & Saved Details State
   const [withdrawalMethod, setWithdrawalMethod] = useState<'Easypaisa' | 'JazzCash' | 'Bank' | 'PayPal'>('Easypaisa');
@@ -173,25 +163,25 @@ export const WalletPage: React.FC<WalletPageProps> = ({
     }
   });
 
-  // Dollar balance ONLY converts strictly from valid eligible points (10,000 = $1.00 USD)
-  const maxEligibleUsdCap = eligiblePointsToUsd(Math.max(totalJoyPointsEarned, points));
-  const approvedBalanceUSD = Math.min(
-    maxEligibleUsdCap,
-    Math.max(
-      typeof convertedDollarBalance === 'number' ? convertedDollarBalance : 0,
-      eligiblePointsToUsd(points)
-    )
-  );
+  // Preserve verified/approved & converted dollar balances (including existing $2.50 user balances) without clamping to $0
+  const approvedBalanceUSD = +Math.max(
+    typeof approvedBalanceUSDProp === 'number' && Number.isFinite(approvedBalanceUSDProp)
+      ? Math.max(0, approvedBalanceUSDProp)
+      : 0,
+    typeof convertedDollarBalance === 'number' && Number.isFinite(convertedDollarBalance)
+      ? Math.max(0, convertedDollarBalance)
+      : 0,
+    eligiblePointsToUsd(points)
+  ).toFixed(2);
 
   // Withdrawal Amount State (in USD, min $100, max $500 per request)
   const [withdrawalAmountUSD, setWithdrawalAmountUSD] = useState<number>(() => {
     return Math.max(MIN_WITHDRAW_USD, Math.min(approvedBalanceUSD, MAX_WITHDRAW_USD_PER_REQUEST));
   });
 
-  // Review & Confirmation Step Modal + Verified Rewarded Ad Modal
+  // Review & Confirmation Step Modal
   const [showReviewStep, setShowReviewStep] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [showRewardedAdModal, setShowRewardedAdModal] = useState(false);
 
   useEffect(() => {
     adMobManager.setWorkflowBusy('checkout', showReviewStep || isSubmitting);
@@ -319,15 +309,6 @@ export const WalletPage: React.FC<WalletPageProps> = ({
     if (!currentUser?.displayName || !withdrawalAccountTitle) return false;
     return withdrawalAccountTitle.trim().toLowerCase() !== currentUser.displayName.trim().toLowerCase();
   }, [currentUser?.displayName, withdrawalAccountTitle]);
-
-  // Cooldown countdown timer
-  useEffect(() => {
-    if (cooldownRemaining <= 0) return;
-    const timer = setInterval(() => {
-      setCooldownRemaining((c) => Math.max(0, c - 1));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [cooldownRemaining]);
 
   // Load saved profile into form if available
   useEffect(() => {
@@ -626,7 +607,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
   const activePointsPerDollar = getConfiguredPointsPerDollar();
   const effectiveLifetimePoints = Math.max(totalJoyPointsEarned, points);
   const availablePointsUSD = approvedBalanceUSD;
-  const totalEarnedUSD = eligiblePointsToUsd(effectiveLifetimePoints);
+  const totalEarnedUSD = +Math.max(approvedBalanceUSD, eligiblePointsToUsd(effectiveLifetimePoints)).toFixed(2);
 
   const { thisWeekUSD, thisMonthUSD } = useMemo(() => {
     const now = Date.now();
@@ -1186,55 +1167,15 @@ export const WalletPage: React.FC<WalletPageProps> = ({
       {/* TAB 1: OVERVIEW & BOOSTS */}
       {activeTab === 'overview' && (
         <div className="p-3 space-y-3 animate-fadeIn">
-          {/* Policy & Rewarded Ad Earning Card */}
-          <div className="bg-gradient-to-br from-rose-50 via-pink-50 to-amber-50 rounded-3xl p-4 border-2 border-pink-200 space-y-2.5 shadow-xs">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Tv className="w-4 h-4 text-[#ec0078] shrink-0" />
-                <h3 className="text-xs font-black text-slate-900 uppercase tracking-wide">
-                  Watch Verified Rewarded Ad
-                </h3>
-              </div>
-              <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
-                +1 Eligible Pt / Ad
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-600 leading-relaxed">
-              Earn <strong className="text-[#ec0078]">+1 Eligible Point</strong> only when a Google AdMob Rewarded Ad finishes and verifies via SDK. Rate is locked at <strong className="text-[#ec0078]">{activePointsPerDollar.toLocaleString()} Eligible Points = $1.00 USD</strong>. Activity XP from quizzes, games, and check-ins stays non-cash ($0.00).
-            </p>
-            <button
-              type="button"
-              disabled={cooldownRemaining > 0}
-              onClick={() => {
-                soundService.playClick();
-                setShowRewardedAdModal(true);
-              }}
-              className={`w-full py-2.5 rounded-2xl font-black text-xs flex items-center justify-center gap-2 tap-bounce shadow-sm ${
-                cooldownRemaining > 0
-                  ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
-                  : 'bg-gradient-to-r from-[#ff1b8d] to-[#d9006c] text-white hover:brightness-105'
-              }`}
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>
-                {cooldownRemaining > 0
-                  ? `Next Ad Ready in ${cooldownRemaining}s`
-                  : seniorMode
-                  ? 'مکمل اشتہار دیکھیں (+1 اہل پوائنٹ)'
-                  : 'Watch Verified Rewarded Ad (+1 Eligible Pt)'}
-              </span>
-            </button>
-          </div>
-
           <div className="bg-[#fdf2f8] rounded-3xl p-4 border border-pink-100 space-y-1.5">
             <div className="flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-[#ec0078] shrink-0" />
               <h3 className="text-xs font-black text-slate-900 uppercase tracking-wide">
-                Verified Rewards &amp; Payout Policy
+                Saved Balance Protection &amp; Payout Policy
               </h3>
             </div>
             <p className="text-[11px] text-slate-600 leading-relaxed">
-              Fixed conversion rate: <strong className="text-[#ec0078]">{activePointsPerDollar.toLocaleString()} Eligible Points = $1.00 USD</strong> (20,000 = $2, 50,000 = $5, 100,000 = $10). Minimum withdrawal is strictly <strong>${MIN_WITHDRAW_USD}.00 USD</strong>, and all EasyPaisa, JazzCash, and Bank details require manual admin verification before payment.
+              Your existing saved points and approved USD balance remain protected ({activePointsPerDollar.toLocaleString()} saved eligible points = $1.00 USD). Optional ads unlock non-cash in-app perks only (0 wallet points / $0.00). Minimum withdrawal is strictly <strong>${MIN_WITHDRAW_USD}.00 USD</strong>, and all EasyPaisa, JazzCash, and Bank details require manual admin verification before payment.
             </p>
           </div>
 
@@ -2015,7 +1956,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                 <p className="text-[11px] text-slate-400">
                   {walletSearchQuery.trim()
                     ? `No ledger entries matched "${walletSearchQuery.trim()}".`
-                    : 'Watch completed, SDK-verified Google AdMob rewarded ads (+1 eligible point each) to start accumulating verified JoyPoints.'}
+                    : 'Your verified activity records, legacy saved balances, and payout history will appear here.'}
                 </p>
               </div>
             ) : (
@@ -2079,14 +2020,13 @@ export const WalletPage: React.FC<WalletPageProps> = ({
           </h3>
         </div>
         <ul className="space-y-1 text-[11px] font-semibold text-amber-950 leading-relaxed list-disc pl-4">
-          <li>1 verified ad = 1 point</li>
-          <li>10,000 points = $1</li>
-          <li>$100 minimum withdrawal</li>
-          <li>1,000,000 points required for $100</li>
-          <li>Verification required before withdrawal</li>
+          <li>Optional ads unlock non-cash in-app perks only (0 wallet points / $0.00 cash)</li>
+          <li>Existing saved balances remain strictly preserved ({activePointsPerDollar.toLocaleString()} saved eligible pts = $1)</li>
+          <li>$100 minimum withdrawal (1,000,000 saved eligible points required)</li>
+          <li>Verification required before any withdrawal payout</li>
         </ul>
         <p className="text-[11px] font-bold text-amber-900/90 leading-relaxed pt-1 border-t border-amber-200/80" dir="rtl">
-          اہم نوٹ: 1 تصدیق شدہ اشتہار = 1 پوائنٹ • 10,000 پوائنٹس = $1 • کم از کم رقم نکالنے کی حد $100 (1,000,000 پوائنٹس لازمی) • رقم نکالنے سے پہلے مکمل تصدیق ضروری ہے۔
+          اہم نوٹ: اشتہارات صرف غیر نقدی ان ایپ پرکس دیتے ہیں (0 پوائنٹس / $0.00) • آپ کے محفوظ پوائنٹس اور ڈالر بیلنس محفوظ ہیں • کم از کم رقم نکالنے کی حد $100 (1,000,000 اہل پوائنٹس لازمی) • رقم نکالنے سے پہلے مکمل تصدیق ضروری ہے۔
         </p>
       </section>
 
@@ -2370,25 +2310,6 @@ export const WalletPage: React.FC<WalletPageProps> = ({
           </div>
         </div>
       )}
-      <AdMobRewardedModal
-        isOpen={showRewardedAdModal}
-        onClose={() => setShowRewardedAdModal(false)}
-        onRewardEarned={(_pts, verified) => {
-          if (verified?.sdkVerified && verified.adStatus === 'reward_earned') {
-            onVerifiedRewardedAd?.(verified);
-            try {
-              localStorage.setItem('joyearn_last_rewarded_video_time', String(Date.now()));
-            } catch {}
-            setCooldownRemaining(REWARDED_VIDEO_COOLDOWN_SECONDS);
-            setWithdrawalNotice('+1 Verified Eligible Point credited to your wallet!');
-          }
-          setShowRewardedAdModal(false);
-        }}
-        format="rewarded"
-        placement="wallet_verified_rewarded"
-        userUid={currentUser?.uid || null}
-        seniorMode={seniorMode}
-      />
     </div>
   );
 };

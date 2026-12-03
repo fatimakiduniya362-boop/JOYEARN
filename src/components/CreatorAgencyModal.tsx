@@ -2,13 +2,9 @@ import React, { useState } from 'react';
 import {
   X,
   Briefcase,
-  Users,
-  TrendingUp,
   Award,
   Sparkles,
-  CheckCircle2,
-  ChevronRight,
-  ShieldCheck
+  CheckCircle2
 } from 'lucide-react';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';
@@ -26,7 +22,7 @@ export const CreatorAgencyModal: React.FC<CreatorAgencyModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'overview' | 'creators' | 'benefits'>('overview');
   const [joined, setJoined] = useState(false);
-  const { light, success } = useHaptics();
+  const { success } = useHaptics();
 
   if (!isOpen) return null;
 

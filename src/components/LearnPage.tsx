@@ -3,16 +3,11 @@ import {
   Sparkles,
   CheckCircle,
   ArrowRight,
-  Flame,
-  Award,
   Search,
   BookOpen,
-  Filter,
   ArrowLeft,
   X,
   Play,
-  RotateCcw,
-  ShieldCheck,
   CheckCircle2,
   Clock,
   Share2,
@@ -89,7 +84,6 @@ export const LearnPage: React.FC<LearnPageProps> = ({
   onCompleteQuiz,
   onDailyQuizCompleted,
   streakDays = 0,
-  onBackToHome,
   initialSection,
   initialView,
   navigationTrigger = 0,
@@ -1296,7 +1290,7 @@ export const LearnPage: React.FC<LearnPageProps> = ({
         </div>
       )}
 
-      {/* Rewarded Interstitial Modal for Non-Cash Study Hint Perk + 1 Verified Eligible Point */}
+      {/* Rewarded Interstitial Modal for Non-Cash Study Hint Perk */}
       <AdMobRewardedModal
         isOpen={showRewardedDouble}
         onClose={() => setShowRewardedDouble(false)}
@@ -1312,14 +1306,15 @@ export const LearnPage: React.FC<LearnPageProps> = ({
           } catch {}
           setShowRewardedDouble(false);
         }}
-        baseRewardPoints={1}
+        baseRewardPoints={0}
+        perkLabel={seniorMode ? '1 اسٹڈی کوئز ہنٹ (غیر نقدی)' : '1 Study Quiz Hint (Non-Cash)'}
         format="rewarded_interstitial"
         placement="learn_page_bonus_hint"
         userUid={userUid}
         seniorMode={seniorMode}
       />
 
-      {/* Rewarded Video Modal for Question Hint + 1 Verified Eligible Point */}
+      {/* Rewarded Video Modal for Non-Cash Question Hint Perk */}
       <AdMobRewardedModal
         isOpen={showHintRewarded}
         onClose={() => setShowHintRewarded(false)}
@@ -1344,7 +1339,8 @@ export const LearnPage: React.FC<LearnPageProps> = ({
           }
           setShowHintRewarded(false);
         }}
-        baseRewardPoints={1}
+        baseRewardPoints={0}
+        perkLabel={seniorMode ? '1 سوال ہنٹ پرک (غیر نقدی)' : '1 Quiz Answer Hint (Non-Cash)'}
         format="rewarded"
         placement="learn_page_question_hint"
         userUid={userUid}

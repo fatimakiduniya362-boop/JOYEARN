@@ -4,9 +4,7 @@ import {
   Sparkles,
   Gift,
   Calendar,
-  ChevronRight,
-  Flame,
-  CheckCircle2
+  ChevronRight
 } from 'lucide-react';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';
@@ -28,7 +26,7 @@ export const DailyGoalsWidget: React.FC<DailyGoalsWidgetProps> = ({
   onRewardsReadyClick,
   celebrateBurst = false,
 }) => {
-  const { light, success } = useHaptics();
+  const { light } = useHaptics();
 
   const count = Math.min(5, Math.max(0, completedActivitiesCount));
   const percentage = Math.round((count / 5) * 100);

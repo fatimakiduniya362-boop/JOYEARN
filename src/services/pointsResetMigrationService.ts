@@ -61,58 +61,14 @@ export function applyOneTimeLocalPointsResetIfNeeded(uid: string): {
   alreadyApplied: boolean;
   previousPoints: number;
 } {
+  // Permanently disabled: existing user points and dollar balances must NEVER be reset or erased on refresh/restart/update.
   if (typeof window === 'undefined') {
     return { appliedNow: false, alreadyApplied: false, previousPoints: 0 };
   }
-
-  const safeUid = uid || 'local';
-  const appliedKey = getLocalAppliedKey(safeUid);
   try {
-    if (localStorage.getItem(appliedKey) === 'true') {
-      return { appliedNow: false, alreadyApplied: true, previousPoints: 0 };
-    }
-
+    const safeUid = uid || 'local';
     const vault = readLocalPointsVault(safeUid);
-    const previousPoints = vault.points || 0;
-    const nowIso = new Date().toISOString();
-
-    // 1. Back up pre-reset local vault and legacy point keys
-    const backupPayload = {
-      migrationId: POINTS_RESET_MIGRATION_ID,
-      uid: safeUid,
-      backedUpAt: nowIso,
-      vault,
-      legacyPoints: localStorage.getItem('joyearn_points'),
-      legacyUserPoints: localStorage.getItem(`joyearn_points_${safeUid}`),
-      legacyTodayPoints: localStorage.getItem('joyearn_today_points'),
-      legacyTotalEarned: localStorage.getItem('joyearn_total_earned'),
-    };
-    localStorage.setItem(getLocalBackupKey(safeUid), JSON.stringify(backupPayload));
-
-    // 2. Zero current available points while preserving full historical transaction logs
-    writeLocalPointsVault(safeUid, {
-      ...vault,
-      points: 0,
-      todayPoints: 0,
-      eligiblePoints: 0,
-      totalEligiblePointsEarned: 0,
-      dailyRewardPoints: 0,
-      referralPoints: 0,
-      pointsResetMigrationId: POINTS_RESET_MIGRATION_ID,
-      pointsResetAt: nowIso,
-      updatedAt: nowIso,
-    });
-
-    // 3. Clear legacy cached point keys so they cannot resurrect old balances
-    localStorage.setItem('joyearn_points', '0');
-    localStorage.setItem(`joyearn_points_${safeUid}`, '0');
-    localStorage.setItem('joyearn_today_points', '0');
-    localStorage.setItem(`joyearn_today_points_${safeUid}`, '0');
-
-    // 4. Mark migration applied once permanently for this UID
-    localStorage.setItem(appliedKey, 'true');
-
-    return { appliedNow: true, alreadyApplied: false, previousPoints };
+    return { appliedNow: false, alreadyApplied: false, previousPoints: vault.points || 0 };
   } catch {
     return { appliedNow: false, alreadyApplied: false, previousPoints: 0 };
   }
@@ -191,120 +147,20 @@ export async function getCloudPointsResetMigrationStatus(): Promise<PointsResetM
  *    withdrawals, and user profile records.
  * 4. Writes an immutable reconciliation log per user and marks /config/points_reset_migration complete.
  */
-export async function executeOwnerPointsResetMigration(ownerEmail: string | null | undefined): Promise<{
+export async function executeOwnerPointsResetMigration(_ownerEmail: string | null | undefined): Promise<{
   ok: boolean;
   alreadyCompleted?: boolean;
   usersBackedUp: number;
   usersReset: number;
   error?: string;
 }> {
-  if (!ownerEmail || ownerEmail.trim().toLowerCase() !== OWNER_EMAIL) {
-    return { ok: false, usersBackedUp: 0, usersReset: 0, error: 'Only verified owner joyearnlearner@gmail.com may run this migration.' };
-  }
-
-  const db = getFirestoreDB();
-  if (!db) {
-    return { ok: false, usersBackedUp: 0, usersReset: 0, error: 'Firestore is not initialized.' };
-  }
-
-  const currentStatus = await getCloudPointsResetMigrationStatus();
-  if (currentStatus.status === 'completed' && currentStatus.migrationId === POINTS_RESET_MIGRATION_ID) {
-    return {
-      ok: true,
-      alreadyCompleted: true,
-      usersBackedUp: currentStatus.usersBackedUp,
-      usersReset: currentStatus.usersReset,
-    };
-  }
-
-  const nowIso = new Date().toISOString();
-  let usersBackedUp = 0;
-  let usersReset = 0;
-
-  try {
-    const usersSnap = await getDocs(collection(db, 'users'));
-
-    for (const userDoc of usersSnap.docs) {
-      const uid = userDoc.id;
-      const data = userDoc.data();
-
-      // Skip if this specific user was already migrated in an interrupted run
-      if (data.pointsResetMigrationId === POINTS_RESET_MIGRATION_ID) {
-        continue;
-      }
-
-      const backupRecord: PointsResetBackupRecord = {
-        uid,
-        migrationId: POINTS_RESET_MIGRATION_ID,
-        backedUpAt: nowIso,
-        email: typeof data.email === 'string' ? data.email : null,
-        displayName: typeof data.displayName === 'string' ? data.displayName : null,
-        previousPoints: typeof data.points === 'number' ? data.points : 0,
-        previousTodayPoints: typeof data.todayPoints === 'number' ? data.todayPoints : 0,
-        previousTotalEarned: typeof data.totalEarned === 'number' ? data.totalEarned : 0,
-        previousEligiblePoints: typeof data.eligiblePoints === 'number' ? data.eligiblePoints : 0,
-        previousTotalEligiblePointsEarned:
-          typeof data.totalEligiblePointsEarned === 'number' ? data.totalEligiblePointsEarned : 0,
-        previousDailyRewardPoints: typeof data.dailyRewardPoints === 'number' ? data.dailyRewardPoints : 0,
-        previousReferralPoints: typeof data.referralPoints === 'number' ? data.referralPoints : 0,
-        previousApprovedBalanceUSD: typeof data.approvedBalanceUSD === 'number' ? data.approvedBalanceUSD : 0,
-        previousStreakDays: typeof data.streakDays === 'number' ? data.streakDays : 0,
-      };
-
-      // Step 1: Persist immutable backup BEFORE modifying user balance
-      await setDoc(
-        doc(db, 'migration_backups', POINTS_RESET_MIGRATION_ID, 'users', uid),
-        backupRecord
-      );
-      usersBackedUp++;
-
-      // Step 2: Reset current available points to 0 (preserving profile, ledger, referrals, withdrawals)
-      await updateDoc(doc(db, 'users', uid), {
-        points: 0,
-        todayPoints: 0,
-        eligiblePoints: 0,
-        totalEligiblePointsEarned: 0,
-        dailyRewardPoints: 0,
-        referralPoints: 0,
-        pointsResetMigrationId: POINTS_RESET_MIGRATION_ID,
-        pointsResetAt: nowIso,
-        updatedAt: nowIso,
-        serverUpdatedAt: serverTimestamp(),
-      });
-      usersReset++;
-
-      // Step 3: Record immutable audit log entry
-      await setDoc(doc(db, 'users', uid, 'reconciliation_logs', `reset_${POINTS_RESET_MIGRATION_ID}`), {
-        logId: `reset_${POINTS_RESET_MIGRATION_ID}`,
-        uid,
-        migrationId: POINTS_RESET_MIGRATION_ID,
-        action: 'controlled_one_time_points_reset',
-        previousPoints: backupRecord.previousPoints,
-        newPoints: 0,
-        executedBy: OWNER_EMAIL,
-        createdAt: nowIso,
-      });
-    }
-
-    await setDoc(doc(db, 'config', 'points_reset_migration'), {
-      migrationId: POINTS_RESET_MIGRATION_ID,
-      status: 'completed',
-      completedAt: nowIso,
-      executedBy: OWNER_EMAIL,
-      usersBackedUp,
-      usersReset,
-      updatedAt: nowIso,
-    });
-
-    return { ok: true, usersBackedUp, usersReset };
-  } catch (err: any) {
-    return {
-      ok: false,
-      usersBackedUp,
-      usersReset,
-      error: err?.message || 'Migration failed before completion.',
-    };
-  }
+  // Permanently disabled to protect all existing JoyEarn users' saved points and dollar balances.
+  return {
+    ok: false,
+    usersBackedUp: 0,
+    usersReset: 0,
+    error: 'Mass points reset is permanently disabled to protect existing user points and dollar balances.',
+  };
 }
 
 /**

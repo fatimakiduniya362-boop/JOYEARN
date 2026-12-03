@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Clock, ShieldCheck, Sparkles, Building, ChevronRight } from 'lucide-react';
+import { CheckCircle2, Clock, ShieldCheck, ChevronRight } from 'lucide-react';
 import { SponsoredTask } from '../types';
 
 interface TasksModalProps {

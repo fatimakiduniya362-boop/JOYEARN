@@ -6,10 +6,9 @@ import {
   XAxis,
   YAxis,
   Tooltip,
-  Cell,
-  Legend
+  Cell
 } from 'recharts';
-import { Flame, CheckCircle2, XCircle, TrendingUp, Calendar } from 'lucide-react';
+import { Flame, CheckCircle2, XCircle, TrendingUp } from 'lucide-react';
 
 export interface DayActivityData {
   day: string;

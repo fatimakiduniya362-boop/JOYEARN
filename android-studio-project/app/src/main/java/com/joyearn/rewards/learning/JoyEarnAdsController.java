@@ -1478,7 +1478,7 @@ public final class JoyEarnAdsController {
     }
 
     /**
-     * Shows a rewarded ad and unlocks strictly +1 Eligible Point upon Google SDK
+     * Shows a rewarded ad and unlocks a non-cash in-app perk (0 wallet points / $0.00) upon Google SDK
      * onUserEarnedReward completion. Never blocked by Interstitial cooldowns; if ad
      * is currently loading, waits up to 8s and displays immediately on load.
      */
@@ -1583,7 +1583,7 @@ public final class JoyEarnAdsController {
             if ((rewardItem.getAmount() > 0 || rewardItem.getType() != null)
                 && consumedRewardNonces.add(rewardNonce)) {
                 getOrCreateDiag(FORMAT_REWARDED).rewardVerificationStatus = "sdk_verified_nonce";
-                callback.onPerkUnlocked("eligible_reward_point", 1, rewardNonce);
+                callback.onPerkUnlocked("in_app_perk", 1, rewardNonce);
             }
         });
         return true;
@@ -1781,7 +1781,7 @@ public final class JoyEarnAdsController {
             if ((rewardItem.getAmount() > 0 || rewardItem.getType() != null)
                 && consumedRewardNonces.add(rewardNonce)) {
                 getOrCreateDiag(FORMAT_REWARDED_INTERSTITIAL).rewardVerificationStatus = "sdk_verified_nonce";
-                callback.onPerkUnlocked("eligible_reward_point", 1, rewardNonce);
+                callback.onPerkUnlocked("in_app_perk", 1, rewardNonce);
             }
         });
         return true;

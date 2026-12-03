@@ -982,7 +982,7 @@ export const CannonBlastGameModal: React.FC<CannonBlastGameModalProps> = ({
       {/* 3. ACTIVE PHYSICS GAMEPLAY ARENA                                    */}
       {/* =================================================================== */}
       {screen === 'playing' && stats && (
-        <div className="flex-1 flex flex-col max-w-md w-full mx-auto overflow-hidden">
+        <div className="flex-1 flex flex-col max-w-md w-full mx-auto overflow-hidden animate-arcade-screen-in">
           {/* HUD Header */}
           <header className="px-3 py-2 bg-slate-950/70 border-b border-white/15 flex items-center justify-between gap-2 shrink-0">
             <button
@@ -1005,7 +1005,7 @@ export const CannonBlastGameModal: React.FC<CannonBlastGameModalProps> = ({
               <div
                 className={`rounded-xl px-2.5 py-1 border ${
                   stats.ballsRemaining <= 4
-                    ? 'bg-rose-500/35 border-rose-300 text-rose-100'
+                    ? 'bg-rose-500/35 border-rose-300 text-rose-100 animate-pulse-subtle'
                     : 'bg-amber-400/20 border-amber-300/40 text-amber-200'
                 }`}
               >
@@ -1103,7 +1103,7 @@ export const CannonBlastGameModal: React.FC<CannonBlastGameModalProps> = ({
       {/* =================================================================== */}
       {screen === 'playing' && stats?.status === 'won' && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-sm rounded-[28px] bg-gradient-to-b from-[#1E3A8A] to-[#0F172A] border-2 border-amber-300 p-5 text-center shadow-2xl space-y-3">
+          <div className="w-full max-w-sm rounded-[28px] bg-gradient-to-b from-[#1E3A8A] to-[#0F172A] border-2 border-amber-300 p-5 text-center shadow-2xl space-y-3 animate-badge-pop">
             <Trophy className="w-12 h-12 text-amber-300 mx-auto" />
             <h2 className="text-2xl font-black text-white">LEVEL {stats.levelNumber} CLEARED!</h2>
             <p className="text-xs text-sky-200">
@@ -1139,7 +1139,7 @@ export const CannonBlastGameModal: React.FC<CannonBlastGameModalProps> = ({
       {/* =================================================================== */}
       {screen === 'playing' && stats?.status === 'lost_out_of_balls' && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-sm rounded-[28px] bg-gradient-to-b from-[#450A0A] to-[#0F172A] border-2 border-rose-400/70 p-5 text-center shadow-2xl space-y-3">
+          <div className="w-full max-w-sm rounded-[28px] bg-gradient-to-b from-[#450A0A] to-[#0F172A] border-2 border-rose-400/70 p-5 text-center shadow-2xl space-y-3 animate-badge-pop">
             <h2 className="text-2xl font-black text-rose-200">OUT OF BALLS!</h2>
             <p className="text-xs text-slate-200">
               {stats.targetsRemaining} target block(s) remaining. Watch an optional Ad for +5 Extra Balls or Restart!

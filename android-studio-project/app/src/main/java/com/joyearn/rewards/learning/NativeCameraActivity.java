@@ -3,11 +3,13 @@ package com.joyearn.rewards.learning;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.Range;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
@@ -15,6 +17,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.VideoView;
@@ -24,6 +27,7 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.OptIn;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
 import androidx.camera.core.Camera;
 import androidx.camera.core.CameraSelector;
 import androidx.camera.core.ExperimentalGetImage;
@@ -73,6 +77,10 @@ public class NativeCameraActivity extends AppCompatActivity {
     public static final String EXTRA_RESULT_URI = "joyearn_result_uri";
     public static final String EXTRA_MIME_TYPE = "joyearn_mime_type";
 
+    private static final String PREFS_CAMERA_PERM = "joyearn_camera_perm_prefs";
+    private static final String KEY_CAM_REQUESTED = "camera_perm_requested";
+    private static final String KEY_CAM_PERM_BLOCKED = "camera_perm_blocked";
+
     private PreviewView previewView;
     private TextView txtTimer;
     private TextView txtFaceStatus;
@@ -85,6 +93,10 @@ public class NativeCameraActivity extends AppCompatActivity {
     private FrameLayout reviewOverlay;
     private ImageView reviewImageView;
     private VideoView reviewVideoView;
+    private LinearLayout permissionBlockedOverlay;
+    private TextView txtPermissionTitle;
+    private TextView txtPermissionDesc;
+    private Button btnRetryCameraPermission;
     private File pendingMediaFile;
     private Uri pendingMediaUri;
     private String pendingMediaMimeType = "image/jpeg";
@@ -126,13 +138,26 @@ public class NativeCameraActivity extends AppCompatActivity {
 
     private final ActivityResultLauncher<String[]> permissionLauncher =
         registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), result -> {
-            boolean camGranted = Boolean.TRUE.equals(result.get(Manifest.permission.CAMERA));
+            boolean camGranted = Boolean.TRUE.equals(result.get(Manifest.permission.CAMERA))
+                || hasRequiredPermissions();
+            SharedPreferences prefs = getSharedPreferences(PREFS_CAMERA_PERM, MODE_PRIVATE);
             if (camGranted) {
+                prefs.edit()
+                    .putBoolean(KEY_CAM_REQUESTED, true)
+                    .putBoolean(KEY_CAM_PERM_BLOCKED, false)
+                    .apply();
+                hidePermissionBlockedUi();
                 startCamera();
             } else {
-                Toast.makeText(this, "Camera permission is required to record videos.", Toast.LENGTH_LONG).show();
-                setResult(RESULT_CANCELED);
-                finish();
+                boolean permanentlyBlocked = !ActivityCompat.shouldShowRequestPermissionRationale(
+                    this,
+                    Manifest.permission.CAMERA
+                );
+                prefs.edit()
+                    .putBoolean(KEY_CAM_REQUESTED, true)
+                    .putBoolean(KEY_CAM_PERM_BLOCKED, permanentlyBlocked)
+                    .apply();
+                showPermissionBlockedUi(permanentlyBlocked);
             }
         });
 
@@ -154,6 +179,12 @@ public class NativeCameraActivity extends AppCompatActivity {
         reviewOverlay = findViewById(R.id.reviewOverlay);
         reviewImageView = findViewById(R.id.reviewImageView);
         reviewVideoView = findViewById(R.id.reviewVideoView);
+        permissionBlockedOverlay = findViewById(R.id.permissionBlockedOverlay);
+        txtPermissionTitle = findViewById(R.id.txtPermissionTitle);
+        txtPermissionDesc = findViewById(R.id.txtPermissionDesc);
+        Button btnOpenCameraSettings = findViewById(R.id.btnOpenCameraSettings);
+        btnRetryCameraPermission = findViewById(R.id.btnRetryCameraPermission);
+        Button btnCancelCameraPermission = findViewById(R.id.btnCancelCameraPermission);
         Button btnRetakeMedia = findViewById(R.id.btnRetakeMedia);
         Button btnAcceptMedia = findViewById(R.id.btnAcceptMedia);
         Button btnClose = findViewById(R.id.btnCloseCamera);
@@ -240,13 +271,84 @@ public class NativeCameraActivity extends AppCompatActivity {
         btnRetakeMedia.setOnClickListener(v -> discardPendingMedia());
         btnAcceptMedia.setOnClickListener(v -> acceptPendingMedia());
 
+        if (btnOpenCameraSettings != null) {
+            btnOpenCameraSettings.setOnClickListener(v -> {
+                try {
+                    Intent settingsIntent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    settingsIntent.setData(Uri.fromParts("package", getPackageName(), null));
+                    settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(settingsIntent);
+                } catch (Exception ignored) {
+                    Toast.makeText(this, "Open Android Settings -> Apps -> JoyEarn -> Permissions.", Toast.LENGTH_LONG).show();
+                }
+            });
+        }
+        if (btnRetryCameraPermission != null) {
+            btnRetryCameraPermission.setOnClickListener(v -> {
+                if (hasRequiredPermissions()) {
+                    hidePermissionBlockedUi();
+                    startCamera();
+                } else {
+                    permissionLauncher.launch(new String[]{
+                        Manifest.permission.CAMERA,
+                        Manifest.permission.RECORD_AUDIO
+                    });
+                }
+            });
+        }
+        if (btnCancelCameraPermission != null) {
+            btnCancelCameraPermission.setOnClickListener(v -> {
+                setResult(RESULT_CANCELED);
+                finish();
+            });
+        }
+
         if (hasRequiredPermissions()) {
+            SharedPreferences prefs = getSharedPreferences(PREFS_CAMERA_PERM, MODE_PRIVATE);
+            prefs.edit().putBoolean(KEY_CAM_PERM_BLOCKED, false).apply();
+            hidePermissionBlockedUi();
             startCamera();
         } else {
-            permissionLauncher.launch(new String[]{
-                Manifest.permission.CAMERA,
-                Manifest.permission.RECORD_AUDIO
-            });
+            SharedPreferences prefs = getSharedPreferences(PREFS_CAMERA_PERM, MODE_PRIVATE);
+            boolean wasRequested = prefs.getBoolean(KEY_CAM_REQUESTED, false);
+            boolean wasBlocked = prefs.getBoolean(KEY_CAM_PERM_BLOCKED, false)
+                || (wasRequested && !ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.CAMERA));
+            if (wasBlocked) {
+                prefs.edit().putBoolean(KEY_CAM_PERM_BLOCKED, true).apply();
+                showPermissionBlockedUi(true);
+            } else {
+                prefs.edit().putBoolean(KEY_CAM_REQUESTED, true).apply();
+                permissionLauncher.launch(new String[]{
+                    Manifest.permission.CAMERA,
+                    Manifest.permission.RECORD_AUDIO
+                });
+            }
+        }
+    }
+
+    private void showPermissionBlockedUi(boolean permanentlyBlocked) {
+        if (permissionBlockedOverlay == null) return;
+        permissionBlockedOverlay.setVisibility(View.VISIBLE);
+        if (txtPermissionTitle != null) {
+            txtPermissionTitle.setText(
+                permanentlyBlocked ? "Camera Permission Blocked" : "Camera Permission Needed"
+            );
+        }
+        if (txtPermissionDesc != null) {
+            txtPermissionDesc.setText(
+                permanentlyBlocked
+                    ? "Camera access is disabled in Android settings. Tap \"Open App Settings\" -> Permissions -> Camera -> Allow, then return here."
+                    : "Allow Camera permission so you can capture photos and record videos."
+            );
+        }
+        if (btnRetryCameraPermission != null) {
+            btnRetryCameraPermission.setVisibility(permanentlyBlocked ? View.GONE : View.VISIBLE);
+        }
+    }
+
+    private void hidePermissionBlockedUi() {
+        if (permissionBlockedOverlay != null) {
+            permissionBlockedOverlay.setVisibility(View.GONE);
         }
     }
 
@@ -571,6 +673,14 @@ public class NativeCameraActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         JoyEarnAdsController.getInstance().setWorkflowBusy("camera", true);
+        if (hasRequiredPermissions()) {
+            SharedPreferences prefs = getSharedPreferences(PREFS_CAMERA_PERM, MODE_PRIVATE);
+            prefs.edit().putBoolean(KEY_CAM_PERM_BLOCKED, false).apply();
+            hidePermissionBlockedUi();
+            if (cameraProvider == null) {
+                startCamera();
+            }
+        }
     }
 
     @Override

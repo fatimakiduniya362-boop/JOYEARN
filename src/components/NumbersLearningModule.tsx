@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Volume2, Sparkles, CheckCircle2, RotateCcw, Hash, ArrowRight } from 'lucide-react';
+import { Volume2, ArrowRight } from 'lucide-react';
 import { NUMBERS_1_TO_100, NumberItem } from '../data/numbersDatabase';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';

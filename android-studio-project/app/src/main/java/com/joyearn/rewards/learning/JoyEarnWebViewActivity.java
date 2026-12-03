@@ -3,9 +3,11 @@ package com.joyearn.rewards.learning;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
@@ -25,6 +27,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.browser.customtabs.CustomTabsIntent;
+import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
@@ -51,7 +54,8 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
 
     protected static final String APP_ORIGIN =
         "https://ais-pre-yu4imjtkrbbrtd3hcg63dd-498458785197.asia-east1.run.app";
-    private static final String BUNDLED_FALLBACK_URL = "file:///android_asset/www/index.html";
+    private static final String BUNDLED_FALLBACK_URL =
+        "https://appassets.androidplatform.net/index.html";
 
     protected WebView webView;
     protected FrameLayout bannerContainer;
@@ -127,17 +131,77 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
             deliverNativeMediaToWeb(webMediaUrl, mimeType);
         });
 
+    private static final String PREFS_CAMERA_PERM = "joyearn_camera_perm_prefs";
+    private static final String KEY_CAM_REQUESTED = "camera_requested_before";
+    private static final String KEY_CAM_PERM_BLOCKED = "camera_permanently_blocked";
+
+    private String computeCameraPermissionStatus() {
+        boolean hasCamera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+            == PackageManager.PERMISSION_GRANTED;
+        SharedPreferences prefs = getSharedPreferences(PREFS_CAMERA_PERM, MODE_PRIVATE);
+        if (hasCamera) {
+            if (prefs.getBoolean(KEY_CAM_PERM_BLOCKED, false)) {
+                prefs.edit().putBoolean(KEY_CAM_PERM_BLOCKED, false).apply();
+            }
+            return "granted";
+        }
+        if (prefs.getBoolean(KEY_CAM_PERM_BLOCKED, false)) {
+            return "permanently_blocked";
+        }
+        if (prefs.getBoolean(KEY_CAM_REQUESTED, false)) {
+            if (!ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.CAMERA)) {
+                prefs.edit().putBoolean(KEY_CAM_PERM_BLOCKED, true).apply();
+                return "permanently_blocked";
+            }
+            return "denied";
+        }
+        return "not_requested";
+    }
+
+    private void notifyWebCameraPermissionState() {
+        if (webView == null || isFinishing() || isDestroyed()) return;
+        String status = computeCameraPermissionStatus();
+        String js = "if (typeof window.__joyearnOnNativePermissionChange === 'function') { window.__joyearnOnNativePermissionChange("
+            + JSONObject.quote(status) + "); }";
+        webView.post(() -> {
+            if (webView != null && !isFinishing() && !isDestroyed()) {
+                webView.evaluateJavascript(js, null);
+            }
+        });
+    }
+
     private final ActivityResultLauncher<String[]> permissionLauncher =
         registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), grantMap -> {
+            SharedPreferences prefs = getSharedPreferences(PREFS_CAMERA_PERM, MODE_PRIVATE);
+            boolean hasCameraNow = Boolean.TRUE.equals(grantMap.get(Manifest.permission.CAMERA))
+                || ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+            if (hasCameraNow) {
+                prefs.edit()
+                    .putBoolean(KEY_CAM_REQUESTED, true)
+                    .putBoolean(KEY_CAM_PERM_BLOCKED, false)
+                    .apply();
+            } else {
+                boolean blocked = !ActivityCompat.shouldShowRequestPermissionRationale(
+                    this,
+                    Manifest.permission.CAMERA
+                );
+                prefs.edit()
+                    .putBoolean(KEY_CAM_REQUESTED, true)
+                    .putBoolean(KEY_CAM_PERM_BLOCKED, blocked)
+                    .apply();
+            }
+
             PermissionRequest req = pendingPermissionRequest;
             pendingPermissionRequest = null;
-            if (req == null) return;
-            String[] granted = resolveGrantedWebResources(req, grantMap);
-            if (granted.length > 0) {
-                req.grant(granted);
-            } else {
-                req.deny();
+            if (req != null) {
+                String[] granted = resolveGrantedWebResources(req, grantMap);
+                if (granted.length > 0) {
+                    req.grant(granted);
+                } else {
+                    req.deny();
+                }
             }
+            notifyWebCameraPermissionState();
         });
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -185,7 +249,10 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
                     return false;
                 }
                 String host = uri.getHost();
-                if (host != null && (host.endsWith(".run.app") || host.equals("localhost") || host.equals("127.0.0.1"))) {
+                if (host != null && (host.endsWith(".run.app")
+                    || NATIVE_MEDIA_HOST.equalsIgnoreCase(host)
+                    || host.equals("localhost")
+                    || host.equals("127.0.0.1"))) {
                     return false;
                 }
                 try {
@@ -201,29 +268,60 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request != null ? request.getUrl() : null;
-                if (uri != null
-                    && NATIVE_MEDIA_HOST.equalsIgnoreCase(uri.getHost())
-                    && uri.getPath() != null
-                    && uri.getPath().startsWith(NATIVE_MEDIA_PATH_PREFIX)) {
-                    String token = uri.getPath().substring(NATIVE_MEDIA_PATH_PREFIX.length());
-                    CapturedMediaEntry entry = capturedMediaRegistry.get(token);
-                    if (entry != null) {
-                        try {
-                            InputStream is = getContentResolver().openInputStream(entry.uri);
-                            if (is != null) {
-                                Map<String, String> headers = new HashMap<>();
-                                headers.put("Access-Control-Allow-Origin", "*");
-                                headers.put("Cache-Control", "no-store");
-                                return new WebResourceResponse(
-                                    entry.mimeType,
-                                    "binary",
-                                    200,
-                                    "OK",
-                                    headers,
-                                    is
-                                );
+                if (uri != null && NATIVE_MEDIA_HOST.equalsIgnoreCase(uri.getHost())) {
+                    String path = uri.getPath() != null ? uri.getPath() : "/";
+                    if (path.startsWith(NATIVE_MEDIA_PATH_PREFIX)) {
+                        String token = path.substring(NATIVE_MEDIA_PATH_PREFIX.length());
+                        CapturedMediaEntry entry = capturedMediaRegistry.get(token);
+                        if (entry != null) {
+                            try {
+                                InputStream is = getContentResolver().openInputStream(entry.uri);
+                                if (is != null) {
+                                    Map<String, String> headers = new HashMap<>();
+                                    headers.put("Access-Control-Allow-Origin", "*");
+                                    headers.put("Cache-Control", "no-store");
+                                    return new WebResourceResponse(
+                                        entry.mimeType,
+                                        "binary",
+                                        200,
+                                        "OK",
+                                        headers,
+                                        is
+                                    );
+                                }
+                            } catch (Exception ignored) {
                             }
+                        }
+                    } else {
+                        String cleanRel = path.startsWith("/") ? path.substring(1) : path;
+                        if (cleanRel.isEmpty()) {
+                            cleanRel = "index.html";
+                        }
+                        if (cleanRel.startsWith("www/")) {
+                            cleanRel = cleanRel.substring(4);
+                        }
+                        try {
+                            InputStream is = getAssets().open("www/" + cleanRel);
+                            Map<String, String> headers = new HashMap<>();
+                            headers.put("Access-Control-Allow-Origin", "*");
+                            return new WebResourceResponse(
+                                guessAssetMimeType(cleanRel),
+                                "UTF-8",
+                                200,
+                                "OK",
+                                headers,
+                                is
+                            );
                         } catch (Exception ignored) {
+                            if (!cleanRel.contains(".")) {
+                                try {
+                                    InputStream indexIs = getAssets().open("www/index.html");
+                                    Map<String, String> headers = new HashMap<>();
+                                    headers.put("Access-Control-Allow-Origin", "*");
+                                    return new WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, indexIs);
+                                } catch (Exception ignoredFallback) {
+                                }
+                            }
                         }
                     }
                 }
@@ -354,6 +452,27 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         public void openNativeCamera(String mode, String facing) {
             runOnUiThread(() -> JoyEarnWebViewActivity.this.openNativeCamera(mode, facing));
         }
+
+        @JavascriptInterface
+        public String getCameraPermissionStatus() {
+            return JoyEarnWebViewActivity.this.computeCameraPermissionStatus();
+        }
+
+        @JavascriptInterface
+        public boolean openAppSettings() {
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", getPackageName(), null)
+                    );
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Exception ignored) {
+                }
+            });
+            return true;
+        }
     }
 
     @Override
@@ -362,6 +481,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         if (webView != null) {
             webView.onResume();
         }
+        notifyWebCameraPermissionState();
         JoyEarnAdsController controller = JoyEarnAdsController.getInstance();
         controller.resumeBanners();
         if (controller.canRequestAds()) {
@@ -484,6 +604,13 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
             } else {
                 request.deny();
             }
+            return;
+        }
+
+        if (wantsVideo && !hasCamera && "permanently_blocked".equals(computeCameraPermissionStatus())) {
+            pendingPermissionRequest = null;
+            request.deny();
+            notifyWebCameraPermissionState();
             return;
         }
 

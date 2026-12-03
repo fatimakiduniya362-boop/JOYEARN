@@ -63,16 +63,16 @@ export const AdminPointsResetPanel: React.FC<AdminPointsResetPanelProps> = ({ ow
         <div className="flex items-center gap-2">
           <Database className="w-4 h-4 text-rose-600" />
           <h4 className="text-sm font-black text-slate-900">
-            One-Time Points Reset Migration ({POINTS_RESET_MIGRATION_ID})
+            Balance Protection &amp; Recovery ({POINTS_RESET_MIGRATION_ID})
           </h4>
         </div>
         <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white border border-rose-200 text-rose-700">
-          {status?.status || 'loading...'}
+          Reset Locked ({status?.status || 'protected'})
         </span>
       </div>
 
       <p className="text-xs text-slate-600 leading-relaxed">
-        Backs up all existing user balances to <code>/migration_backups/{POINTS_RESET_MIGRATION_ID}</code> before setting every user&apos;s current available points to <strong>0</strong>. Preserves transaction histories, referrals, profiles, and payment records. Runs strictly once.
+        Mass balance reset is permanently disabled so existing users&apos; points and USD balances can never be zeroed or overwritten. Only restoring from prior backups in <code>/migration_backups/{POINTS_RESET_MIGRATION_ID}</code> is permitted.
       </p>
 
       {status && status.status === 'completed' && (
@@ -100,11 +100,11 @@ export const AdminPointsResetPanel: React.FC<AdminPointsResetPanelProps> = ({ ow
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          disabled={busy || status?.status === 'completed'}
+          disabled={true}
           onClick={handleRunMigration}
-          className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-extrabold transition-colors"
+          className="px-3.5 py-2 rounded-xl bg-slate-300 text-slate-600 text-xs font-extrabold cursor-not-allowed"
         >
-          {busy ? 'Running...' : status?.status === 'completed' ? 'Migration Already Completed' : 'Backup & Reset All Users to 0'}
+          Mass Balance Reset Permanently Disabled
         </button>
 
         <button

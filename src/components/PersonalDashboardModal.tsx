@@ -2,25 +2,18 @@ import React, { useState } from 'react';
 import {
   Calendar,
   Award,
-  Sparkles,
   TrendingUp,
   Brain,
   Video,
   Flame,
-  CheckCircle2,
   Clock,
   ShieldCheck,
-  Zap,
   Target,
-  Gift,
   Star,
   ShoppingBag,
-  ExternalLink,
   ChevronRight,
-  PartyPopper,
   Edit3,
-  Check,
-  Camera
+  Check
 } from 'lucide-react';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';
@@ -60,8 +53,6 @@ interface PersonalDashboardModalProps {
   hasAdFree: boolean;
   onOpenLearn: () => void;
   onOpenWatch: () => void;
-  onOpenSpin: () => void;
-  onOpenScratch: () => void;
   onOpenWallet: () => void;
   onTriggerConfetti: () => void;
   onClaimMilestone?: (milestoneId: string, points: number, title: string) => void;
@@ -83,8 +74,6 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
   hasAdFree,
   onOpenLearn,
   onOpenWatch,
-  onOpenSpin,
-  onOpenScratch,
   onOpenWallet,
   onTriggerConfetti,
   onClaimMilestone,
@@ -129,10 +118,7 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
   };
 
   const currentTier = getUserTier(currentPoints);
-
-  // Daily goal progress (target: 5 activities)
   const dailyGoalTarget = 5;
-  const progressPercent = Math.min(100, Math.round((completedActivitiesCount / dailyGoalTarget) * 100));
 
   // Recent earning records - built from real verified/pending ledger records
   const recentHistory: HistoryItem[] = transactions.length > 0
@@ -152,12 +138,6 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
         status: tx.status,
       }))
     : [];
-
-  const handleCelebrate = () => {
-    soundService.playFanfare();
-    success();
-    onTriggerConfetti();
-  };
 
   // Next streak milestone info
   const nextMilestone = STREAK_MILESTONES.find((m) => m.streakDaysRequired > streakDays);
@@ -356,7 +336,7 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
                 {/* Rewards & Wallet Notice */}
                 <div className="mt-2.5 flex items-center gap-1 text-[10px] text-emerald-100/90 leading-tight">
                   <ShieldCheck className="w-3 h-3 text-emerald-200 shrink-0" />
-                  <span>Ad-funded real rewards. Redeem your earned JoyPoints for payouts in your Wallet.</span>
+                  <span>Your saved JoyPoints and approved wallet balances remain safely protected.</span>
                 </div>
               </div>
 
@@ -803,38 +783,6 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
                   <div className="min-w-0">
                     <div className="font-black text-xs text-rose-950">Video Hub</div>
                     <div className="text-[10px] text-rose-700 font-medium truncate">+25 Pts per video</div>
-                  </div>
-                </button>
-
-                <button
-                  onClick={() => {
-                    soundService.playClick();
-                    onOpenSpin();
-                  }}
-                  className="p-3 bg-gradient-to-br from-amber-50 to-yellow-50 border border-amber-200 rounded-2xl text-left tap-bounce hover:border-amber-400 transition-all flex items-center gap-2.5 shadow-2xs"
-                >
-                  <div className="w-9 h-9 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center font-black text-sm shrink-0">
-                    🎡
-                  </div>
-                  <div className="min-w-0">
-                    <div className="font-black text-xs text-amber-950">Lucky Wheel</div>
-                    <div className="text-[10px] text-amber-800 font-medium truncate">Win 100 Pts Jackpot</div>
-                  </div>
-                </button>
-
-                <button
-                  onClick={() => {
-                    soundService.playClick();
-                    onOpenScratch();
-                  }}
-                  className="p-3 bg-gradient-to-br from-purple-50 to-fuchsia-50 border border-purple-200 rounded-2xl text-left tap-bounce hover:border-purple-400 transition-all flex items-center gap-2.5 shadow-2xs"
-                >
-                  <div className="w-9 h-9 rounded-xl bg-purple-600 text-white flex items-center justify-center font-black text-sm shrink-0">
-                    ✨
-                  </div>
-                  <div className="min-w-0">
-                    <div className="font-black text-xs text-purple-950">Scratch Card</div>
-                    <div className="text-[10px] text-purple-700 font-medium truncate">Instant Surprise</div>
                   </div>
                 </button>
               </div>

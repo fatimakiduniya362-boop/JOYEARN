@@ -85,7 +85,6 @@ export const DailyQuizNotification: React.FC<DailyQuizNotificationProps> = ({
   onOpenQuiz,
   seniorMode = false,
   onTriggerNotification,
-  variant = 'card',
 }) => {
   // On/Off toggle preference
   const [isEnabled, setIsEnabled] = useState<boolean>(() => {

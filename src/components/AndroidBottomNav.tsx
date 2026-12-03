@@ -1,11 +1,11 @@
 import React from 'react';
-import { Home, BookOpen, CheckSquare, Wallet, Video } from 'lucide-react';
+import { Home, Gamepad2, CheckSquare, Wallet, Video } from 'lucide-react';
 import { motion } from 'motion/react';
 import { hapticService } from '../services/haptics';
 
 interface AndroidBottomNavProps {
-  activeTab: 'home' | 'watch' | 'vlogs' | 'learn' | 'tasks' | 'wallet' | 'badges';
-  onSelectTab: (tab: 'home' | 'watch' | 'vlogs' | 'learn' | 'tasks' | 'wallet' | 'badges') => void;
+  activeTab: 'home' | 'watch' | 'vlogs' | 'games' | 'tasks' | 'wallet' | 'badges';
+  onSelectTab: (tab: 'home' | 'watch' | 'vlogs' | 'games' | 'tasks' | 'wallet' | 'badges') => void;
   seniorMode: boolean;
   uncompletedTasksCount?: number;
   reducedMotion?: boolean;
@@ -31,10 +31,10 @@ export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
       icon: Video,
     },
     {
-      id: 'learn' as const,
-      label: 'Learn',
-      urduLabel: 'کوئز',
-      icon: BookOpen,
+      id: 'games' as const,
+      label: 'Games',
+      urduLabel: 'گیمز',
+      icon: Gamepad2,
     },
     {
       id: 'tasks' as const,
@@ -50,7 +50,7 @@ export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
     },
   ];
 
-  const handleTabClick = (tabId: 'home' | 'vlogs' | 'learn' | 'tasks' | 'wallet') => {
+  const handleTabClick = (tabId: 'home' | 'vlogs' | 'games' | 'tasks' | 'wallet') => {
     hapticService.selection();
     onSelectTab(tabId);
   };
@@ -78,13 +78,16 @@ export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
                   : 'text-gray-500 dark:text-gray-400 group-hover:text-rose-600 hover:bg-pink-50/70'
               }`}
             >
-              {isActive && (
-                <motion.span
-                  layoutId={reducedMotion ? undefined : 'bottomNavPill'}
-                  transition={{ type: 'spring', stiffness: 460, damping: 32 }}
-                  className="absolute inset-0 rounded-full bg-rose-100 dark:bg-rose-950/70 shadow-xs"
-                />
-              )}
+              {isActive &&
+                (reducedMotion ? (
+                  <span className="absolute inset-0 rounded-full bg-rose-100 dark:bg-rose-950/70 shadow-xs" />
+                ) : (
+                  <motion.span
+                    layoutId="bottomNavPill"
+                    transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                    className="absolute inset-0 rounded-full bg-rose-100 dark:bg-rose-950/70 shadow-xs"
+                  />
+                ))}
               <IconComponent className="w-[18px] h-[18px] relative z-10" strokeWidth={isActive ? 2.4 : 2} />
             </div>
 

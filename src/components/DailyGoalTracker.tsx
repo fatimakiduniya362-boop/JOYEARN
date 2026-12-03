@@ -1,16 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import {
   Calendar,
-  CheckCircle2,
   Flame,
   PartyPopper,
   Sparkles,
-  Trophy,
   Star,
-  ChevronRight,
   Target,
-  ArrowRight,
-  Clock
+  ArrowRight
 } from 'lucide-react';
 import { soundService } from '../services/soundService';
 import { hapticService } from '../services/haptics';
@@ -45,7 +41,7 @@ export const DailyGoalTracker: React.FC<DailyGoalTrackerProps> = ({
   onTriggerConfetti,
 }) => {
   const [weekDays, setWeekDays] = useState<DayGoalStatus[]>([]);
-  const [hasCelebratedToday, setHasCelebratedToday] = useState(false);
+  const [, setHasCelebratedToday] = useState(false);
 
   // Load or generate 7-day rolling calendar history
   useEffect(() => {

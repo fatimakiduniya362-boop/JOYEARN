@@ -235,36 +235,37 @@ async function run18Scenarios() {
     console.log('✓ S6: Update CTA routes cleanly to Play Store URL without window.open/alert');
   }
 
-  // S7: Wallet Bottom Important Note exists in both WalletPage.tsx & WalletModal.tsx with all 5 rules (EN + UR)
+  // S7: Wallet Bottom Important Note exists in both WalletPage.tsx & WalletModal.tsx without ad-to-point promises (EN + UR)
   {
     const walletPageSrc = fs.readFileSync(path.join(root, 'src/components/WalletPage.tsx'), 'utf8');
     const walletModalSrc = fs.readFileSync(path.join(root, 'src/components/WalletModal.tsx'), 'utf8');
     for (const src of [walletPageSrc, walletModalSrc]) {
-      assert.ok(src.includes('1 verified ad = 1 point'));
-      assert.ok(src.includes('10,000 points = $1'));
+      assert.ok(!src.includes('1 verified ad = 1 point'));
+      assert.ok(!src.includes('Ad-funded rewards'));
+      assert.ok(src.includes('non-cash in-app perks only (0 wallet points / $0.00'));
       assert.ok(src.includes('$100 minimum withdrawal'));
-      assert.ok(src.includes('1,000,000 points required for $100'));
-      assert.ok(src.includes('Verification required before withdrawal'));
+      assert.ok(src.includes('1,000,000 saved eligible points required'));
+      assert.ok(src.includes('Verification required before'));
       assert.ok(src.includes('اہم نوٹ'));
     }
-    console.log('✓ S7: WalletPage & WalletModal both render localized EN+UR bottom Important Note with all 5 rules');
+    console.log('✓ S7: WalletPage & WalletModal both render localized EN+UR bottom Important Note with zero ads-to-cash copy');
   }
 
-  // S8: Verified Rewarded Ad gives +1 point (1 ad = 1 pt)
+  // S8: Verified Rewarded Ad logs non-cash perk audit ONLY (0 points, $0.00 cash)
   {
     memoryStorage.clear();
     const res = await commitVerifiedRewardedAdPoint({
       txId: 'tx_s8_verified_1',
       adFormat: 'rewarded',
-      placement: 'wallet_verified_rewarded',
+      placement: 'block_blast_extra_space_rescue',
       sdkVerified: true,
       adStatus: 'reward_earned',
     });
     assert.equal(res.status, 'committed');
-    assert.equal(res.entry?.points, 1);
-    assert.equal(res.balance, 1);
+    assert.equal(res.entry?.points, 0);
+    assert.equal(res.balance, 0);
     assert.equal(res.convertedDollarBalance, 0);
-    console.log('✓ S8: Verified Rewarded Ad grants strictly +1 eligible point and $0 below 10,000 pts');
+    console.log('✓ S8: Verified Rewarded Ad records non-cash perk audit with 0 wallet points and $0.00 cash');
   }
 
   // S9: Failed / dismissed / unverified / duplicate Rewarded Ad gives 0 points & 0 dollars
@@ -272,23 +273,23 @@ async function run18Scenarios() {
     const unverified = await commitVerifiedRewardedAdPoint({
       txId: 'tx_s9_unverified',
       adFormat: 'rewarded',
-      placement: 'wallet_verified_rewarded',
+      placement: 'block_blast_extra_space_rescue',
       sdkVerified: false,
       adStatus: 'dismissed_no_reward',
     });
     assert.equal(unverified.status, 'rejected');
-    assert.equal(unverified.balance, 1);
+    assert.equal(unverified.balance, 0);
 
     const dup = await commitVerifiedRewardedAdPoint({
       txId: 'tx_s8_verified_1',
       adFormat: 'rewarded',
-      placement: 'wallet_verified_rewarded',
+      placement: 'block_blast_extra_space_rescue',
       sdkVerified: true,
       adStatus: 'reward_earned',
     });
     assert.equal(dup.status, 'duplicate');
-    assert.equal(dup.balance, 1);
-    assert.equal(readLocalPointsVault().points, 1);
+    assert.equal(dup.balance, 0);
+    assert.equal(readLocalPointsVault().points, 0);
     console.log('✓ S9: Dismissed/unverified/duplicate ads give 0 points and 0 dollars');
   }
 

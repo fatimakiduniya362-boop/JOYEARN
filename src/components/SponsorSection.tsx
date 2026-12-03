@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import {
   ExternalLink,
-  MessageCircle,
   X,
   Calendar,
   Users,

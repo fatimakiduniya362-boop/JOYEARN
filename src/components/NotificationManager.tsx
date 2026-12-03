@@ -143,16 +143,7 @@ export const NotificationManager: React.FC<NotificationManagerProps> = ({
         if (Array.isArray(parsed)) return parsed;
       }
     } catch {}
-    return [
-      {
-        id: 'n-init-1',
-        title: 'Welcome to JoyEarn!',
-        body: 'Your daily streak is waiting. Open your chest to claim free rewards.',
-        actionType: 'chest',
-        timestamp: 'Just now',
-        read: false,
-      },
-    ];
+    return [];
   });
 
   useEffect(() => {

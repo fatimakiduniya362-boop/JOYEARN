@@ -48,7 +48,7 @@ export async function showCannonRewardedAd(params: {
       status: 'reward_earned',
       txId: outcome.txId || `cannon_${adNonce}`,
       sdkVerified: Boolean(outcome.sdkVerified),
-      message: 'Rewarded ad verified (+1 eligible point)!',
+      message: 'Rewarded ad completed! In-game perk unlocked (non-cash).',
     };
   }
   if (outcome.status === 'duplicate_blocked') {

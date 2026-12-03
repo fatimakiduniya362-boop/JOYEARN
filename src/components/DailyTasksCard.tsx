@@ -2,18 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import {
   CheckCircle2,
-  Circle,
   Calendar,
   ChevronRight,
   ChevronDown,
   ChevronUp,
-  Sparkles,
   ShieldCheck,
-  AlertCircle,
   Flame,
-  Trophy,
-  PieChart,
-  HelpCircle
+  PieChart
 } from 'lucide-react';
 import { getConfiguredPointsPerDollar } from '../config/paymentConfig';
 import {

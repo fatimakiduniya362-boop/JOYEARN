@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Sparkles, ShieldCheck, Mail, CheckCircle2, Trophy, ArrowRight } from 'lucide-react';
+import React from 'react';
+import { Sparkles, ShieldCheck } from 'lucide-react';
 import { soundService } from '../services/soundService';
 
 interface OnboardingGoogleModalProps {

@@ -16,6 +16,7 @@ interface AdMobRewardedModalProps {
   onClose: () => void;
   onRewardEarned: (eligiblePointsGranted: number, verifiedAd?: VerifiedRewardedAdCallbackPayload) => void;
   baseRewardPoints?: number;
+  perkLabel?: string;
   seniorMode?: boolean;
   format?: 'rewarded' | 'rewarded_interstitial';
   placement?: string;
@@ -25,14 +26,15 @@ interface AdMobRewardedModalProps {
 /**
  * Verified Optional Rewarded / Rewarded-Interstitial Ad Modal:
  * - Invokes the real Google AdMob native SDK via AndroidAdMob or Capacitor plugin.
- * - NEVER awards points or perks in browser preview, on dismissal, or on ad failure.
- * - Grants strictly +1 Eligible Reward Point ONLY after SDK confirmation (`status === 'reward_earned'`).
+ * - NEVER awards cash, dollars, or wallet points (0 wallet points / $0.00 cash).
+ * - Unlocks ONLY the disclosed non-cash in-app perk after SDK completion (`status === 'reward_earned'`).
  * - Prevents duplicate claims via unique nonce deduplication.
  */
 export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
   isOpen,
   onClose,
   onRewardEarned,
+  perkLabel,
   seniorMode = false,
   format = 'rewarded',
   placement = 'quiz_hint_unlock',
@@ -43,6 +45,16 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
   const [lastOutcomeStatus, setLastOutcomeStatus] = useState<string | null>(null);
   const [verifiedPayload, setVerifiedPayload] = useState<VerifiedRewardedAdCallbackPayload | null>(null);
   const claimedRef = useRef(false);
+
+  const resolvedPerkLabel =
+    perkLabel ||
+    (placement.includes('spin')
+      ? seniorMode
+        ? '1 اضافی لکی اسپن (غیر نقدی)'
+        : '1 Extra Bonus Spin (Non-Cash Perk)'
+      : seniorMode
+      ? '1 اسٹڈی کوئز ہنٹ (غیر نقدی)'
+      : '1 Study Quiz Hint (Non-Cash Perk)');
 
   useEffect(() => {
     if (!isOpen) {
@@ -66,7 +78,7 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
     const outcome = await adMobManager.showNativeRewarded(placement, adNonce, {
       format,
       userUid,
-      perkType: 'eligible_reward_point',
+      perkType: placement || 'in_app_perk',
     });
 
     setIsLoadingAd(false);
@@ -96,7 +108,7 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
     if (!verifiedPayload || claimedRef.current) return;
     claimedRef.current = true;
     soundService.playFanfare();
-    onRewardEarned(1, verifiedPayload);
+    onRewardEarned(0, verifiedPayload);
     onClose();
   };
 
@@ -123,8 +135,8 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
           <Sparkles className="w-3.5 h-3.5" />
           <span>
             {format === 'rewarded_interstitial'
-              ? 'Verified Rewarded Interstitial'
-              : 'Verified Rewarded Video Ad'}
+              ? 'Optional Rewarded Interstitial'
+              : 'Optional Rewarded Video Ad'}
           </span>
         </div>
 
@@ -138,20 +150,20 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
               <h3 className="font-black text-base text-white">
                 {format === 'rewarded_interstitial'
                   ? seniorMode
-                    ? 'اختیاری ریوارڈڈ انٹرسٹیشل (+1 اہل پوائنٹ)'
-                    : 'Optional Rewarded Interstitial (+1 Eligible Point)'
+                    ? 'اختیاری اشتہار دیکھیں (ان-ایپ پرک)'
+                    : `Watch Ad to Unlock ${resolvedPerkLabel}`
                   : seniorMode
-                  ? 'مکمل اشتہار دیکھیں (+1 اہل پوائنٹ)'
-                  : 'Watch Full Ad for +1 Eligible Point'}
+                  ? 'ان-ایپ پرک کے لیے مکمل اشتہار دیکھیں'
+                  : `Unlock ${resolvedPerkLabel}`}
               </h3>
               <p className="text-xs text-slate-300 leading-relaxed px-2">
                 {format === 'rewarded_interstitial'
                   ? seniorMode
-                    ? 'آپ اختیاری ریوارڈڈ انٹرسٹیشل اشتہار دیکھ کر +1 اہل پوائنٹ اور +1 اسٹڈی ہنٹ حاصل کر سکتے ہیں، یا بغیر اشتہار جاری رکھیں۔'
-                    : 'Introductory Reward Disclosure: Accept to view a short Rewarded Interstitial ad for +1 Eligible Point (10,000 pts = $1.00 USD) and +1 study hint, or decline to return without an ad.'
+                    ? 'آپ اختیاری ریوارڈڈ اشتہار دیکھ کر غیر نقدی ان-ایپ پرک حاصل کر سکتے ہیں (0 والٹ پوائنٹس / $0.00)، یا بغیر اشتہار جاری رکھیں۔'
+                    : `Optional Disclosure: Watch a short Rewarded Interstitial ad to unlock ${resolvedPerkLabel}. Ads do not grant wallet points or cash ($0.00).`
                   : seniorMode
-                  ? 'مکمل گوگل ایڈموب ویڈیو دیکھنے پر +1 پوائنٹ ملتا ہے (10,000 پوائنٹس = $1.00 USD)۔'
-                  : 'Complete a verified Google AdMob rewarded ad to earn +1 Eligible Point (10,000 pts = $1.00 USD) and unlock +1 study hint.'}
+                  ? 'مکمل ویڈیو دیکھنے پر صرف غیر نقدی ان-ایپ پرک ملے گا (0 والٹ پوائنٹس / $0.00 نقد)۔'
+                  : `Complete an optional Google AdMob video to unlock ${resolvedPerkLabel}. Ads never grant wallet points or cash rewards ($0.00).`}
               </p>
             </div>
 
@@ -162,9 +174,9 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
               </div>
             )}
 
-            <div className="p-2.5 bg-slate-800/80 border border-slate-700 rounded-xl text-[11px] text-slate-200 flex items-center justify-between">
-              <span className="font-bold">Reward Preview:</span>
-              <span className="font-black text-emerald-400">+1 Eligible Point (10,000 pts = $1)</span>
+            <div className="p-2.5 bg-slate-800/80 border border-slate-700 rounded-xl text-[11px] text-slate-200 flex items-center justify-between gap-2">
+              <span className="font-bold">In-App Perk:</span>
+              <span className="font-black text-emerald-400 truncate">{resolvedPerkLabel}</span>
             </div>
 
             <button
@@ -189,15 +201,15 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
                     : 'Loading Google Ad...'
                   : lastOutcomeStatus === 'unavailable' || lastOutcomeStatus === 'dismissed_no_reward'
                   ? seniorMode
-                    ? 'دوبارہ کوشش کریں (+1 Pt)'
-                    : 'Retry Ad (+1 Pt)'
+                    ? 'دوبارہ کوشش کریں'
+                    : 'Retry Ad'
                   : format === 'rewarded_interstitial'
                   ? seniorMode
-                    ? 'قبول کریں اور اشتہار دیکھیں (+1 Pt)'
-                    : 'Accept & Watch Ad (+1 Pt)'
+                    ? 'قبول کریں اور اشتہار دیکھیں'
+                    : 'Accept & Watch Ad'
                   : seniorMode
                   ? 'مکمل اشتہار دیکھیں'
-                  : 'Watch Verified Ad (+1 Pt)'}
+                  : 'Watch Ad for Perk'}
               </span>
             </button>
 
@@ -226,10 +238,10 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
 
             <div>
               <h4 className="font-black text-base text-emerald-400">
-                {seniorMode ? '+1 اہل پوائنٹ تصدیق شدہ!' : '+1 Eligible Point Verified!'}
+                {seniorMode ? 'ان-ایپ پرک ان لاک ہو گیا!' : 'In-App Perk Unlocked!'}
               </h4>
               <p className="text-xs text-slate-300 mt-1">
-                Verified by Google AdMob SDK • +1 Eligible Point (10,000 pts = $1.00 USD).
+                Verified by Google AdMob SDK • {resolvedPerkLabel} (0 Wallet Pts / $0.00 Cash).
               </p>
             </div>
 
@@ -238,7 +250,7 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
               onClick={handleClaimVerifiedReward}
               className="w-full py-3 bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-black rounded-xl text-xs shadow-lg tap-bounce"
             >
-              {seniorMode ? '+1 پوائنٹ حاصل کریں' : 'Collect +1 Eligible Point'}
+              {seniorMode ? 'پرک حاصل کریں' : 'Claim Non-Cash Perk'}
             </button>
           </div>
         )}
@@ -246,7 +258,7 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
         <div className="text-[10px] text-slate-400 flex flex-col items-center gap-0.5">
           <div className="flex items-center justify-center gap-1">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-            <span>10,000 Eligible Pts = $1.00 USD • Unit: {unitId.slice(-10)}</span>
+            <span>Non-Cash In-App Perk Only ($0.00) • Unit: {unitId.slice(-10)}</span>
           </div>
           <span className="text-[9px] text-slate-500">
             {adMobManager.getAnalyticsReport().ssvEndpointConfigured

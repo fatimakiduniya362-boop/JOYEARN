@@ -668,7 +668,7 @@ export const LudoGame: React.FC<LudoGameProps> = ({
               <p className="text-[10.5px] text-rose-100 font-medium truncate">
                 {seniorMode
                   ? 'اصلی لودو • دوستوں یا روبوٹ کے ساتھ کھیلیں اور پوائنٹس جیتیں'
-                  : 'Play vs Bot or Pass & Play • 100% Free & Win JoyPoints'}
+                  : 'Play vs Bot or Pass & Play • Win JoyPoints'}
               </p>
             </div>
           </div>
@@ -1346,7 +1346,7 @@ export const LudoGame: React.FC<LudoGameProps> = ({
                   disabled={!canHumanRoll}
                   onClick={() => triggerDiceRoll()}
                   className={`w-14 h-14 rounded-2xl bg-white border-2 flex items-center justify-center transition-all tap-bounce relative select-none shadow-md ${
-                    isRolling ? 'animate-bounce border-pink-400 rotate-12 scale-105' : ''
+                    isRolling ? 'animate-ludo-dice-tumble border-pink-400' : ''
                   } ${
                     canHumanRoll
                       ? 'border-rose-500 ring-4 ring-rose-400/40 cursor-pointer animate-pulse'
@@ -1355,7 +1355,7 @@ export const LudoGame: React.FC<LudoGameProps> = ({
                   title="Roll Dice"
                 >
                   {isRolling ? (
-                    <span className="text-2xl animate-spin">🎲</span>
+                    <span className="text-2xl animate-ludo-dice-tumble inline-block">🎲</span>
                   ) : diceValue !== null ? (
                     <div className="w-10 h-10 grid grid-cols-3 grid-rows-3 p-1">
                       {diceValue % 2 === 1 && (
@@ -1401,7 +1401,7 @@ export const LudoGame: React.FC<LudoGameProps> = ({
         {/* WINNER / MATCH END MODAL */}
         {winner && (
           <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
-            <div className="bg-white rounded-3xl w-full max-w-sm p-6 text-center space-y-4 shadow-2xl border-4 border-amber-300 animate-scale-up">
+            <div className="bg-white rounded-3xl w-full max-w-sm p-6 text-center space-y-4 shadow-2xl border-4 border-amber-300 animate-badge-pop">
               <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-amber-400 to-yellow-200 text-amber-900 flex items-center justify-center text-4xl mx-auto shadow-lg animate-bounce">
                 {winner.isBot ? winner.avatar : '👑'}
               </div>

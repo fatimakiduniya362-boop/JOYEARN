@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Sparkles, Trophy, Award, Gift, Clock, AlertCircle, Volume2, VolumeX, CheckCircle2, Play } from 'lucide-react';
+import { Sparkles, Clock, Volume2, VolumeX, CheckCircle2 } from 'lucide-react';
 import { hapticService } from '../services/haptics';
 import { VirtualCurrencyDisclaimer } from './VirtualCurrencyDisclaimer';
 import { getTodayWheelSectors } from '../utils/dailyRotation';
@@ -220,7 +220,7 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-3 overflow-y-auto">
-      <div className="bg-gradient-to-b from-white via-slate-50 to-pink-50 rounded-3xl w-full max-w-sm p-5 text-center shadow-2xl border-4 border-fuchsia-300 relative space-y-4 my-auto">
+      <div className="bg-gradient-to-b from-white via-slate-50 to-pink-50 rounded-3xl w-full max-w-sm p-5 text-center shadow-2xl border-4 border-fuchsia-300 relative space-y-4 my-auto animate-arcade-screen-in">
         {/* Close Button */}
         <button
           onClick={onClose}
@@ -242,7 +242,7 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
         <div className="space-y-1 pt-1">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-gradient-to-r from-fuchsia-100 to-pink-100 rounded-full text-fuchsia-800 text-xs font-black shadow-2xs">
             <Sparkles className="w-3.5 h-3.5 text-fuchsia-600 animate-spin-slow" />
-            <span>{seniorMode ? 'روزانہ 1 مفت چکر' : '1 Free Spin Daily'}</span>
+            <span>{seniorMode ? 'روزانہ اسپن' : 'Daily Spin'}</span>
           </div>
           <h2 className="font-black text-2xl text-slate-900 tracking-tight flex items-center justify-center gap-2">
             <span>🎡</span>
@@ -251,7 +251,7 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
           <p className="text-xs text-gray-500 font-medium">
             {seniorMode
               ? 'اپنا خوش قسمت انعام جیتنے کے لیے چرخہ گھمائیں!'
-              : 'Spin the wheel once a day to win free bonus reward points!'}
+              : 'Spin the wheel once a day to win bonus reward points!'}
           </p>
         </div>
 
@@ -261,7 +261,11 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
           <div className="w-68 h-68 rounded-full bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-rose-500 p-2 shadow-xl relative flex items-center justify-center">
             
             {/* Pointer / Needle at top */}
-            <div className="absolute -top-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center pointer-events-none drop-shadow-md">
+            <div
+              className={`absolute -top-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center pointer-events-none drop-shadow-md ${
+                isSpinning ? 'animate-pulse-subtle' : ''
+              }`}
+            >
               <div className="w-6 h-7 bg-amber-400 clip-triangle shadow-sm border border-amber-500 transform rotate-180" 
                    style={{ clipPath: 'polygon(50% 100%, 0 0, 100% 0)' }} />
               <div className="w-3.5 h-3.5 rounded-full bg-rose-600 border-2 border-white -mt-5" />
@@ -334,7 +338,7 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
 
         {/* Celebration / Won Banner */}
         {showCelebration && winningSegment && (
-          <div className="bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 text-white p-3.5 rounded-2xl shadow-lg space-y-1.5 animate-bounce-subtle border-2 border-emerald-300">
+          <div className="bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 text-white p-3.5 rounded-2xl shadow-lg space-y-1.5 animate-badge-pop border-2 border-emerald-300">
             <div className="text-2xl">🎉 {winningSegment.emoji} 🎊</div>
             <div className="text-base font-black">
               {seniorMode
@@ -358,8 +362,8 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
             </div>
             <p className="text-xs text-slate-500">
               {seniorMode
-                ? 'آپ کل دوبارہ مفت چرخہ گھما سکتے ہیں!'
-                : 'Free spin resets every night at 12:00 AM.'}
+                ? 'آپ کل دوبارہ چرخہ گھما سکتے ہیں!'
+                : 'Daily spin resets every night at 12:00 AM.'}
             </p>
 
             {/* Extra Spin Rewarded Video (Max 1 extra per day, hidden when ads disabled or already used) */}
@@ -381,7 +385,7 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
             <div className="inline-flex items-center gap-1.5 bg-white border border-slate-200 px-3 py-1 rounded-full text-xs font-black text-rose-600">
               <Clock className="w-3.5 h-3.5" />
               <span>
-                {seniorMode ? 'اگلا اسپن:' : 'Next Free Spin:'} {timeUntilTomorrow}
+                {seniorMode ? 'اگلا اسپن:' : 'Next Spin:'} {timeUntilTomorrow}
               </span>
             </div>
           </div>
@@ -405,15 +409,15 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
                     ? 'اضافی اسپن گھمائیں! 🌟'
                     : 'SPIN EXTRA WHEEL! 🌟'
                   : seniorMode
-                  ? 'ابھی چرخہ گھمائیں (مفت)'
-                  : 'SPIN THE WHEEL (FREE)'}
+                  ? 'ابھی چرخہ گھمائیں'
+                  : 'SPIN THE WHEEL'}
               </span>
             </button>
-            <p className="text-[11px] text-gray-500 font-medium">
-              {extraSpinUnlocked
-                ? 'Bonus spin unlocked • Enjoy your reward!'
-                : seniorMode ? '100% مفت • کوئی چارجز نہیں' : '100% Free daily bonus • 0 real money needed'}
-            </p>
+            {extraSpinUnlocked && (
+              <p className="text-[11px] text-gray-500 font-medium">
+                Bonus spin unlocked • Enjoy your reward!
+              </p>
+            )}
           </div>
         )}
 
@@ -424,7 +428,7 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
           className="rounded-xl py-2 px-3 bg-slate-950 border border-amber-400/80 shadow-sm"
         />
 
-        {/* AdMob Rewarded Video Modal for Extra Spin (+1 Eligible Point when SDK-verified) */}
+        {/* AdMob Rewarded Video Modal for Non-Cash Extra Spin Perk */}
         <AdMobRewardedModal
           isOpen={showRewardedModal}
           onClose={() => setShowRewardedModal(false)}
@@ -441,7 +445,8 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
             setWinningSegment(null);
             setShowRewardedModal(false);
           }}
-          baseRewardPoints={1}
+          baseRewardPoints={0}
+          perkLabel={seniorMode ? '1 اضافی لکی اسپن (غیر نقدی)' : '1 Extra Bonus Spin (Non-Cash)'}
           format="rewarded"
           placement="lucky_wheel_extra_spin"
           seniorMode={seniorMode}

@@ -4,11 +4,7 @@ import {
   Share2,
   Copy,
   Check,
-  Flame,
-  Award,
-  Calendar,
   Sparkles,
-  MessageCircle,
   Send,
   Twitter
 } from 'lucide-react';

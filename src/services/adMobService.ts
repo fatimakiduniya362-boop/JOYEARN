@@ -1427,7 +1427,7 @@ class AdMobManager {
             adFormat: 'rewarded',
             perkType,
             perkAmount: 1,
-            message: 'Rewarded ad verified (+1 eligible point)!',
+            message: 'Rewarded ad completed! Non-cash in-app perk unlocked.',
           };
         }
         this.slotHealth.rewarded.state = 'reloading';
@@ -1542,7 +1542,7 @@ class AdMobManager {
               adFormat: format,
               perkType: result.perkType || perkType,
               perkAmount: 1,
-              message: 'Rewarded ad verified (+1 eligible point)!',
+              message: 'Rewarded ad completed! Non-cash in-app perk unlocked.',
             });
           } else if (result?.showError || result?.error) {
             const errKind = result?.showError ? 'SHOW_ERROR' : 'NO_FILL';

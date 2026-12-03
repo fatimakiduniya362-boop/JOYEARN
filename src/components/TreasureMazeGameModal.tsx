@@ -147,6 +147,7 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
   const [doorUnlockFlash, setDoorUnlockFlash] = useState(false);
   const [chestOpenFlashId, setChestOpenFlashId] = useState<string | null>(null);
   const [levelTransitioning, setLevelTransitioning] = useState(false);
+  const [pickupCallout, setPickupCallout] = useState<{ text: string; id: number } | null>(null);
 
   const sessionWinsRef = useRef(0);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -187,6 +188,14 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
   const triggerBurst = useCallback((label: string) => {
     setRewardBurst({ label, id: Date.now() });
     setTimeout(() => setRewardBurst(null), 1500);
+  }, []);
+
+  const showPickupCallout = useCallback((text: string) => {
+    const id = Date.now();
+    setPickupCallout({ text, id });
+    setTimeout(() => {
+      setPickupCallout((prev) => (prev?.id === id ? null : prev));
+    }, 950);
   }, []);
 
   const playTone = useCallback(
@@ -302,8 +311,10 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
         if (outcome.doorJustUnlocked) {
           setDoorUnlockFlash(true);
           onGameProgressEvent?.({ gameId: 'treasure_maze', type: 'door_unlocked', count: 1 });
+          showPickupCallout('🗝️ Door Unlocked!');
           showToast('🗝️ Key Found! Exit Door & Treasure Chest Unlocked!');
         } else {
+          showPickupCallout('🗝️ +1 Key');
           showToast('🗝️ Golden Key Collected!');
         }
       } else if (outcome.openedChest) {
@@ -311,6 +322,7 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
         if (profile.settings.vibrationEnabled) hapticService.success();
         setChestOpenFlashId(outcome.openedChest.id);
         onGameProgressEvent?.({ gameId: 'treasure_maze', type: 'chest_unlocked', count: 1 });
+        showPickupCallout(`+${outcome.openedChest.bonusCoins} Chest Coins!`);
         showToast(`🧰 Chest Opened! +${outcome.openedChest.bonusCoins} Coins`);
       } else if (outcome.blockedByLockedChest) {
         playTone(210, 0.12, 'sawtooth', 0.05);
@@ -318,9 +330,11 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
       } else if (outcome.collectedGem) {
         playTone(760, 0.09, 'sine', 0.06);
         onGameProgressEvent?.({ gameId: 'treasure_maze', type: 'gem_collected', count: 1 });
+        showPickupCallout(`💎 +${outcome.collectedGem.points}`);
         showToast(`💎 Purple Gem +${outcome.collectedGem.points} Score!`);
       } else if (outcome.collectedCoin) {
         playTone(690, 0.07, 'sine', 0.05);
+        showPickupCallout('+Coins');
         onGameProgressEvent?.({ gameId: 'treasure_maze', type: 'coin_collected', count: 1 });
       } else if (outcome.blockedByLockedExit) {
         playTone(220, 0.12, 'sawtooth', 0.05);
@@ -411,6 +425,7 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
       playTone,
       profile.settings.vibrationEnabled,
       showToast,
+      showPickupCallout,
       triggerBurst,
       userEmail,
     ]
@@ -733,7 +748,7 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                   }
                 }}
                 aria-label="Treasure Coins Balance — Watch Ad for Bonus"
-                className="absolute top-[4.6%] left-[53.5%] w-[31.6%] h-[10.2%] rounded-full bg-gradient-to-b from-[#3d1c91] via-[#260e68] to-[#1a084a] border-[1.5px] border-[#8273ff] shadow-[0_3px_10px_rgba(7,2,30,0.7),inset_0_1px_1px_rgba(255,255,255,0.35)] flex items-center justify-between pl-1 pr-0.5 cursor-pointer active:scale-95 transition-transform duration-150"
+                className="absolute top-[4.4%] left-[53%] w-[32.2%] h-[10.4%] rounded-full bg-gradient-to-b from-[#3d1c91] via-[#260e68] to-[#1a084a] border-[1.5px] border-[#8273ff] shadow-[0_3px_10px_rgba(7,2,30,0.75),inset_0_1px_1px_rgba(255,255,255,0.35)] flex items-center justify-between pl-1 pr-0.5 cursor-pointer active:scale-95 transition-transform duration-150"
               >
                 {/* Gold Star Coin Icon */}
                 <span className="w-6 h-6 rounded-full bg-gradient-to-b from-[#ffe96e] via-[#ffb81c] to-[#d97706] border border-[#fff5b8] flex items-center justify-center shadow-xs shrink-0">
@@ -792,7 +807,7 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                   <div className="min-w-0 leading-tight">
                     <div className="text-[11px] font-bold text-white/95 truncate">Levels</div>
                     <div className="text-[15px] font-black text-[#ffd84d] drop-shadow-xs tabular-nums">
-                      {(profile.currentLevel || profile.totalMazesCompleted || 0).toLocaleString()}
+                      120+
                     </div>
                   </div>
                 </button>
@@ -846,8 +861,8 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                   </svg>
                   <div className="min-w-0 leading-tight">
                     <div className="text-[11px] font-bold text-white/95 truncate">Rewards</div>
-                    <div className="text-[11.5px] font-black text-white leading-tight truncate tabular-nums">
-                      {(profile.activityXpEarned ?? 0).toLocaleString()} XP
+                    <div className="text-[11px] font-black text-white leading-tight truncate">
+                      Up to 500 Pts
                     </div>
                   </div>
                 </button>
@@ -1253,6 +1268,20 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
             >
               {/* Ornate Stone Maze Frame + 4 Corner Glowing Purple Crystals */}
               <div className="relative w-full max-w-[388px] aspect-square p-2.5 rounded-[18px] bg-gradient-to-b from-[#8b7ab8] via-[#655294] to-[#473672] border-2 border-[#a896d6] shadow-[0_14px_34px_rgba(4,2,20,0.85),inset_0_2px_2px_rgba(255,255,255,0.35)]">
+                {/* Floating GPU-safe pickup callout */}
+                {pickupCallout && (
+                  <div
+                    key={pickupCallout.id}
+                    className={`pointer-events-none absolute -top-3 inset-x-0 z-30 flex justify-center ${
+                      !effectiveReducedMotion ? 'animate-float-up-points' : ''
+                    }`}
+                    aria-hidden="true"
+                  >
+                    <span className="px-3 py-0.5 rounded-full bg-gradient-to-b from-[#ffe96e] to-[#f59e0b] text-[#3a1200] font-black text-xs border border-white shadow-lg">
+                      {pickupCallout.text}
+                    </span>
+                  </div>
+                )}
                 {/* 4 Glowing Purple Corner Crystals */}
                 {[
                   '-top-2 -left-2',
@@ -1314,6 +1343,14 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                       const isHintTarget =
                         hintPath?.targetTile?.row === r && hintPath?.targetTile?.col === c;
 
+                      const isBorderWall =
+                        tile === 'wall' &&
+                        (r === 0 ||
+                          c === 0 ||
+                          r === playState.rows - 1 ||
+                          c === playState.cols - 1);
+                      const hasMossAccent = isBorderWall && (r + c) % 3 === 0;
+
                       return (
                         <button
                           key={`${r}-${c}`}
@@ -1325,7 +1362,7 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                           }}
                           className={`relative rounded-[4px] flex items-center justify-center transition-colors ${
                             tile === 'wall'
-                              ? 'cursor-default border-t border-white/25 border-b-2 border-b-[#2c1c54] shadow-inner'
+                              ? 'cursor-default border-t border-white/25 border-b-2 border-b-[#2c1c54] shadow-inner overflow-hidden'
                               : 'cursor-pointer active:brightness-125'
                           } ${
                             isHintStep || isHintTarget
@@ -1344,6 +1381,22 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                           }}
                           aria-label={`Row ${r + 1} Column ${c + 1} ${tile}`}
                         >
+                          {/* Carved stone brick crease + mossy border leaf accent */}
+                          {tile === 'wall' && (
+                            <>
+                              <span
+                                className="pointer-events-none absolute inset-x-1 top-1/2 h-[1px] bg-black/20"
+                                aria-hidden="true"
+                              />
+                              {hasMossAccent && (
+                                <span
+                                  className="pointer-events-none absolute top-0 left-0 w-2.5 h-2 rounded-br-full bg-emerald-500/80 border-r border-b border-emerald-200/40"
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </>
+                          )}
+
                           {/* Exit Wooden Archway Door */}
                           {isExit && (
                             <span
@@ -1373,15 +1426,21 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                             </span>
                           )}
 
-                          {/* Golden Key inside Crate/Node */}
+                          {/* Golden Key inside Crate / Shrine */}
                           {keyObj && (
                             <span
-                              className={`text-sm sm:text-base drop-shadow-[0_0_6px_rgba(253,224,71,0.9)] ${
+                              className={`w-[86%] h-[86%] flex items-center justify-center drop-shadow-[0_0_6px_rgba(253,224,71,0.9)] ${
                                 !effectiveReducedMotion ? 'animate-maze-key-glow' : ''
                               }`}
                               title="Golden Key"
                             >
-                              🗝️
+                              <svg viewBox="0 0 36 36" className="w-full h-full" aria-hidden="true">
+                                <rect x="5" y="8" width="26" height="22" rx="3" fill="#78350f" stroke="#d97706" strokeWidth="1.4" />
+                                <path d="M6 15h24M6 23h24" stroke="#92400e" strokeWidth="1.2" />
+                                <circle cx="13" cy="18" r="5" fill="#fde047" stroke="#92400e" strokeWidth="1.3" />
+                                <circle cx="13" cy="18" r="2" fill="#78350f" />
+                                <path d="M18 18h10v2.5h-2.5V23h-2.5v-2.5H18V18z" fill="#facc15" stroke="#92400e" strokeWidth="1" />
+                              </svg>
                             </span>
                           )}
 
@@ -1586,7 +1645,19 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                       </>
                     ) : (
                       <>
-                        <div className="text-4xl">⏳</div>
+                        <div className="flex justify-center">
+                          <svg viewBox="0 0 40 40" className="w-11 h-11 drop-shadow" aria-hidden="true">
+                            <rect x="10" y="5" width="20" height="3.5" rx="1.5" fill="#fde047" />
+                            <rect x="10" y="31.5" width="20" height="3.5" rx="1.5" fill="#fde047" />
+                            <path
+                              d="M12.5 8.5h15c0 6-4.5 9.5-7.5 11.5 3 2 7.5 5.5 7.5 11.5h-15c0-6 4.5-9.5 7.5-11.5-3-2-7.5-5.5-7.5-11.5z"
+                              fill="#312e81"
+                              stroke="#fef08a"
+                              strokeWidth="1.8"
+                            />
+                            <path d="M15 29h10c-1-3.5-3.2-5.5-5-6.5-1.8 1-4 3-5 6.5z" fill="#fbbf24" />
+                          </svg>
+                        </div>
                         <h3 className="text-lg font-black text-white">Out of Moves!</h3>
                         <p className="text-xs text-purple-200">
                           Watch a short Rewarded Ad for +14 Extra Moves or restart this level.
@@ -1723,12 +1794,6 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                       </p>
                       <p className="text-purple-100 leading-relaxed">
                         4. Escape within par moves to earn ⭐⭐⭐ 3 Stars across {TOTAL_MAZE_LEVELS}+ chapters.
-                      </p>
-                    </div>
-                    <div className="rounded-2xl bg-emerald-950/50 border border-emerald-400/40 p-3 text-emerald-100 space-y-1">
-                      <div className="font-black text-emerald-300">Non-Cash Free Rewards Policy</div>
-                      <p className="leading-relaxed">
-                        Maze Coins, Treasure Chest bonuses, Achievements, and Daily Maze XP are 100% free non-cash in-game rewards (0 USD cash value). They never auto-convert into cash balances.
                       </p>
                     </div>
                   </>
@@ -1914,10 +1979,6 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                         </span>
                       </button>
                     </div>
-
-                    <div className="text-[10.5px] text-center text-purple-200 font-semibold">
-                      Non-Cash Game Coins &amp; Activity XP only • 0 USD cash conversion
-                    </div>
                   </div>
                 )}
 
@@ -1999,7 +2060,8 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                     <div className="rounded-2xl bg-[#16083a] border border-purple-500/30 p-3 text-[11px] text-purple-200">
                       Mazes Completed: <strong>{profile.totalMazesCompleted}</strong> • Keys Found:{' '}
                       <strong>{profile.totalKeysCollected}</strong> • Chests Unlocked:{' '}
-                      <strong>{profile.totalChestsUnlocked}</strong>
+                      <strong>{profile.totalChestsUnlocked}</strong> • Non-Cash XP:{' '}
+                      <strong>{(profile.activityXpEarned ?? 0).toLocaleString()}</strong>
                     </div>
                   </div>
                 )}

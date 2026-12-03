@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Flame, Sparkles, Trophy, Award, CheckCircle2 } from 'lucide-react';
+import { Flame } from 'lucide-react';
 import { soundService } from '../services/soundService';
 import { hapticService } from '../services/haptics';
 

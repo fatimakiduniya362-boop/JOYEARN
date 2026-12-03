@@ -77,15 +77,17 @@ async function runBugFixesAndLaunchAuditTests() {
     assert.ok(tasksSrc.includes('await Promise.resolve('), 'TasksPage must await onEarnPoints outcome');
     assert.ok(tasksSrc.includes('Pending Verification'), 'TasksPage must handle queued_offline status');
 
-    // Verify App.tsx returns PointsCommitStatus from handleAwardTaskPoints & guards queued_offline in rewarded ad path
+    // Verify App.tsx returns PointsCommitStatus from handleAwardTaskPoints & keeps rewarded ad handler non-cash
     const appSrc = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
     assert.ok(appSrc.includes('Promise<PointsCommitStatus | undefined>'), 'handleAwardTaskPoints must return commit status');
     const rewardedFnStart = appSrc.indexOf('const handleEarnVerifiedRewardedPoint');
     const rewardedFnEnd = appSrc.indexOf('const handleSpendPoints');
     const rewardedFnBody = appSrc.slice(rewardedFnStart, rewardedFnEnd);
     assert.ok(
-      rewardedFnBody.includes("if (res.status === 'queued_offline')"),
-      'handleEarnVerifiedRewardedPoint must return early on queued_offline before incrementing verified balances'
+      rewardedFnBody.includes('recordAdRewardVerificationInFirestore') &&
+        !rewardedFnBody.includes('commitVerifiedRewardedAdPoint') &&
+        !rewardedFnBody.includes('applyAtomicResult'),
+      'handleEarnVerifiedRewardedPoint must log non-cash perk audit without mutating wallet points or cash'
     );
 
     // Functional check: duplicate & rejected do not mutate vault

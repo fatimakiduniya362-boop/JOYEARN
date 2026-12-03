@@ -1128,7 +1128,7 @@ export const MessyRoomGameModal: React.FC<MessyRoomGameModalProps> = ({
                       } ${removeModeActive && slotItem ? 'ring-2 ring-amber-300 animate-pulse cursor-pointer' : ''}`}
                     >
                       {slotItem && (
-                        <div className="w-8 h-8 p-0.5">
+                        <div key={slotItem.objectId} className="w-8 h-8 p-0.5 animate-game-tile-pop">
                           <MessyObjectSvg spec={slotItem.spec} />
                         </div>
                       )}
@@ -1155,8 +1155,8 @@ export const MessyRoomGameModal: React.FC<MessyRoomGameModalProps> = ({
 
             {/* Category Celebration Callout */}
             {lastCompletedCatBanner && (
-              <div className="pointer-events-none absolute top-3 inset-x-0 z-40 flex justify-center">
-                <div className="bg-gradient-to-r from-amber-400 to-yellow-300 text-slate-950 px-4 py-1.5 rounded-full text-xs font-black shadow-xl border-2 border-white animate-bounce">
+              <div className="pointer-events-none absolute top-3 inset-x-0 z-40 flex justify-center animate-badge-pop">
+                <div className="bg-gradient-to-r from-amber-400 to-yellow-300 text-slate-950 px-4 py-1.5 rounded-full text-xs font-black shadow-xl border-2 border-white">
                   ★ {lastCompletedCatBanner} ★
                 </div>
               </div>
@@ -1166,7 +1166,7 @@ export const MessyRoomGameModal: React.FC<MessyRoomGameModalProps> = ({
             {floatingFeedback && (
               <div
                 key={floatingFeedback.id}
-                className="pointer-events-none absolute top-12 inset-x-0 z-40 flex justify-center"
+                className="pointer-events-none absolute top-12 inset-x-0 z-40 flex justify-center animate-float-up-points"
               >
                 <span
                   className={`px-3 py-1 rounded-full text-xs font-black shadow-lg border ${
@@ -1263,7 +1263,7 @@ export const MessyRoomGameModal: React.FC<MessyRoomGameModalProps> = ({
           {/* ================================================================= */}
           {playState.status === 'won' && winCoinsBreakdown && (
             <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
-              <div className="w-full max-w-sm rounded-[28px] bg-gradient-to-b from-[#6D28D9] to-[#3B0764] border-2 border-amber-300 p-5 text-center text-white shadow-2xl">
+              <div className="w-full max-w-sm rounded-[28px] bg-gradient-to-b from-[#6D28D9] to-[#3B0764] border-2 border-amber-300 p-5 text-center text-white shadow-2xl animate-badge-pop">
                 <div className="flex items-center justify-center gap-2 mb-2">
                   {[1, 2, 3].map((s) => (
                     <Star

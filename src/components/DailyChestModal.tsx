@@ -118,9 +118,6 @@ export const DailyChestModal: React.FC<DailyChestModalProps> = ({
             <div className="text-lg font-black text-gray-900">
               +{rewardWon ? rewardWon.points : previewPoints} Activity XP ⭐
             </div>
-            <p className="text-[11px] font-bold text-amber-700">
-              Engagement XP for your streak &amp; garden (0 USD)
-            </p>
             <p className="text-xs text-emerald-700">
               + 1x Fresh {rewardWon ? rewardWon.seed : previewSeed} Seed for your Virtual Garden 🌸
             </p>

@@ -28,7 +28,6 @@ import {
   BOARD_SIZE,
   RESCUE_SIZE,
   BlockColorKey,
-  BoardGrid,
   TrayBlock,
   canPlaceShape,
   createEmptyBoard,
@@ -219,8 +218,8 @@ const GlossyCell: React.FC<{
   return (
     <div
       className={`${sizeClass} rounded-[6px] border-[2px] relative overflow-hidden transition-transform duration-150 ${style.bg} ${style.border} ${style.glow} ${
-        isClearing ? 'scale-110 brightness-150 opacity-0 transition-all duration-300' : ''
-      } ${isNew ? 'scale-105' : 'scale-100'}`}
+        isClearing ? 'animate-game-line-burst brightness-150' : ''
+      } ${isNew && !isClearing ? 'animate-game-tile-pop' : ''}`}
     >
       <div className={`absolute top-[2px] left-[2px] right-[2px] h-[34%] rounded-t-[4px] ${style.shine}`} />
       <div className="absolute bottom-[2px] right-[2px] w-[35%] h-[22%] rounded-full bg-black/15" />
@@ -637,7 +636,7 @@ export const BlockBlastGameModal: React.FC<BlockBlastGameModalProps> = ({
       setIsGameOver(false);
       setRescueMode(true);
       if (gameState.settings.soundEnabled) audioRef.current?.playRescue();
-      showToast('Reward earned (+1 Eligible Pt)! Tap any 3×3 area with blocks and press Clear 3×3 Space.', 'success');
+      showToast('In-game rescue unlocked! Tap any 3×3 area with blocks and press Clear 3×3 Space.', 'success');
       return;
     }
 
@@ -813,7 +812,7 @@ export const BlockBlastGameModal: React.FC<BlockBlastGameModalProps> = ({
         ].slice(0, 100),
       }));
       if (gameState.settings.soundEnabled) audioRef.current?.playRescue();
-      showToast(`+${bonus} Bonus Coins, +1 Booster & +1 Eligible Pt added!`, 'success');
+      showToast(`+${bonus} Bonus Coins & +1 In-Game Booster added!`, 'success');
     } else {
       showToast(outcome.message, 'warn');
     }
@@ -941,7 +940,10 @@ export const BlockBlastGameModal: React.FC<BlockBlastGameModalProps> = ({
             <span className="text-[10px] uppercase tracking-widest text-cyan-200 font-bold">
               {isUrdu ? 'اسکور' : 'Score'}
             </span>
-            <span className="text-3xl font-black tabular-nums leading-none tracking-tight drop-shadow-[0_2px_8px_rgba(34,211,238,0.6)]">
+            <span
+              key={`bb_score_${gameState.score}`}
+              className="text-3xl font-black tabular-nums leading-none tracking-tight drop-shadow-[0_2px_8px_rgba(34,211,238,0.6)] animate-maze-counter-bump"
+            >
               {gameState.score.toLocaleString()}
             </span>
           </div>
@@ -1035,7 +1037,7 @@ export const BlockBlastGameModal: React.FC<BlockBlastGameModalProps> = ({
           {floatingCallout && (
             <div
               key={floatingCallout.id}
-              className="pointer-events-none absolute inset-x-0 top-1/3 z-30 flex flex-col items-center animate-bounce"
+              className="pointer-events-none absolute inset-x-0 top-1/3 z-30 flex flex-col items-center animate-float-up-points"
             >
               <span className="text-3xl font-black text-amber-300 drop-shadow-[0_3px_10px_rgba(0,0,0,0.7)]">
                 {floatingCallout.text}
@@ -1214,7 +1216,7 @@ export const BlockBlastGameModal: React.FC<BlockBlastGameModalProps> = ({
       {/* ===================================================================== */}
       {isGameOver && (
         <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-sm rounded-[28px] bg-gradient-to-b from-[#17399c] to-[#0b1b4f] border-2 border-cyan-300/50 p-5 shadow-2xl text-center">
+          <div className="w-full max-w-sm rounded-[28px] bg-gradient-to-b from-[#17399c] to-[#0b1b4f] border-2 border-cyan-300/50 p-5 shadow-2xl text-center animate-badge-pop">
             <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-cyan-400 to-blue-600 flex items-center justify-center shadow-lg mb-3">
               <Sparkles className="w-7 h-7 text-white" />
             </div>

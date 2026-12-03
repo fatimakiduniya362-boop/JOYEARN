@@ -1,18 +1,11 @@
 import React, { useState } from 'react';
 import {
-  Flame,
-  Award,
   Lock,
-  Unlock,
   CheckCircle2,
   Sparkles,
   Trophy,
-  Star,
   Gift,
   Zap,
-  ShieldCheck,
-  ChevronRight,
-  TrendingUp,
   Crown
 } from 'lucide-react';
 import { soundService } from '../services/soundService';
@@ -158,7 +151,7 @@ export const MilestoneComponent: React.FC<MilestoneComponentProps> = ({
 }) => {
   const { light, success } = useHaptics();
   const [filter, setFilter] = useState<'all' | 'unlocked' | 'locked'>('all');
-  const [justClaimedId, setJustClaimedId] = useState<string | null>(null);
+  const [, setJustClaimedId] = useState<string | null>(null);
 
   // Find next upcoming milestone
   const nextMilestone = STREAK_MILESTONES.find(

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ShieldCheck, AlertTriangle, CheckCircle2, Lock, X, Heart, Eye } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, X } from 'lucide-react';
 import { soundService } from '../services/soundService';
 
 interface CommunitySafetyModalProps {

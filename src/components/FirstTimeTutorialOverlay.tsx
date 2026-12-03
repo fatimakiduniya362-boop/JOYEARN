@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Video, CheckSquare, Coins, Sparkles, X, ChevronRight, ChevronLeft, HelpCircle } from 'lucide-react';
+import { Video, CheckSquare, Coins, Sparkles, X, ChevronRight, ChevronLeft } from 'lucide-react';
 import { soundService } from '../services/soundService';
 
 interface TutorialStep {

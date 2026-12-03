@@ -227,6 +227,94 @@
     animation: maze-counter-bump 0.25s cubic-bezier(0.22, 1, 0.36, 1) both;
     will-change: transform;
   }
+
+  /* Fantasy Games Hub & Per-Game GPU Animations (transform & opacity only) */
+  @keyframes arcade-screen-in {
+    from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.99); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+
+  @keyframes arcade-card-enter {
+    from { opacity: 0; transform: translate3d(0, 18px, 0) scale(0.95); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+
+  @keyframes arcade-art-float {
+    0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+    50% { transform: translate3d(0, -3px, 0) scale(1.022); }
+  }
+
+  @keyframes arcade-gold-shine {
+    0% { transform: translate3d(-130%, 0, 0) skewX(-22deg); opacity: 0; }
+    20% { opacity: 0.65; }
+    45% { transform: translate3d(230%, 0, 0) skewX(-22deg); opacity: 0; }
+    100% { transform: translate3d(230%, 0, 0) skewX(-22deg); opacity: 0; }
+  }
+
+  @keyframes arcade-border-glow {
+    0%, 100% { opacity: 0.85; }
+    50% { opacity: 1; }
+  }
+
+  @keyframes game-tile-pop {
+    0% { transform: scale(0.74); opacity: 0.75; }
+    60% { transform: scale(1.09); opacity: 1; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+
+  @keyframes game-line-burst {
+    0% { transform: scale(1.05); opacity: 1; }
+    50% { transform: scale(1.16) rotate(4deg); opacity: 0.85; }
+    100% { transform: scale(0.35); opacity: 0; }
+  }
+
+  @keyframes ludo-dice-tumble {
+    0% { transform: rotate(0deg) scale(1); }
+    25% { transform: rotate(-16deg) scale(1.1); }
+    55% { transform: rotate(18deg) scale(1.14); }
+    80% { transform: rotate(-8deg) scale(1.05); }
+    100% { transform: rotate(0deg) scale(1); }
+  }
+
+  .animate-arcade-screen-in {
+    animation: arcade-screen-in 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+    will-change: transform, opacity;
+  }
+
+  .animate-arcade-card-enter {
+    animation: arcade-card-enter 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+    will-change: transform, opacity;
+  }
+
+  .animate-arcade-art-float {
+    animation: arcade-art-float 4.2s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .animate-arcade-gold-shine {
+    animation: arcade-gold-shine 3.6s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-arcade-border-glow {
+    animation: arcade-border-glow 2.8s ease-in-out infinite;
+    will-change: opacity;
+  }
+
+  .animate-game-tile-pop {
+    animation: game-tile-pop 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+    will-change: transform, opacity;
+  }
+
+  .animate-game-line-burst {
+    animation: game-line-burst 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+    will-change: transform, opacity;
+  }
+
+  .animate-ludo-dice-tumble {
+    animation: ludo-dice-tumble 0.45s ease-in-out infinite;
+    will-change: transform;
+  }
 }
 
 html, body {

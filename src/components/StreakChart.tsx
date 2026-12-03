@@ -15,11 +15,8 @@ import {
   Flame,
   Calendar,
   TrendingUp,
-  Zap,
   CheckCircle2,
   Sparkles,
-  Award,
-  Filter,
 } from 'lucide-react';
 
 export interface StreakChartProps {

@@ -16,7 +16,6 @@ import {
   Share2,
   X,
   Star,
-  Tv,
   Gamepad2,
   History,
   Clock,
@@ -55,7 +54,6 @@ interface TasksPageProps {
   activityTasks?: TaskDefinition[];
   reducedMotion?: boolean;
   onLaunchActivityTask?: (task: TaskDefinition) => void;
-  onOpenRewardedAd?: () => void;
   gameTasks?: GameTaskItem[];
   onLaunchGame?: (gameId: GameId) => void;
   onClaimGameTask?: (taskId: string) => void;
@@ -82,7 +80,6 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   activityTasks = [],
   reducedMotion = false,
   onLaunchActivityTask,
-  onOpenRewardedAd,
   gameTasks = [],
   onLaunchGame,
   onClaimGameTask,
@@ -929,22 +926,6 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                           </button>
                         )}
 
-                        {task.supportsBonusAd &&
-                          onOpenRewardedAd &&
-                          task.status !== 'claimed' && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                soundService.playClick();
-                                selection();
-                                onOpenRewardedAd();
-                              }}
-                              className="min-h-[42px] px-3.5 py-2 rounded-full bg-white border border-pink-200 hover:border-pink-400 text-[#9d174d] font-extrabold text-xs tap-bounce inline-flex items-center gap-1.5"
-                            >
-                              <Tv className="w-3.5 h-3.5 text-[#ec0078]" />
-                              <span>Watch Ad (+1 Pt)</span>
-                            </button>
-                          )}
                       </div>
                     </div>
                   );
@@ -1142,46 +1123,6 @@ export const TasksPage: React.FC<TasksPageProps> = ({
             </div>
           )}
         </section>
-        )}
-
-        {activeSection !== 'history' && onOpenRewardedAd && (
-          <div className="bg-gradient-to-r from-rose-50 via-pink-50 to-amber-50 border border-pink-200 rounded-[22px] p-3.5 flex items-center justify-between gap-3 shadow-2xs">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#ec0078] to-rose-500 text-white flex items-center justify-center shrink-0 shadow-xs">
-                <Tv className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-300 text-slate-950">
-                    Verified Ad
-                  </span>
-                  <span className="text-[10px] font-bold text-[#9d174d]">
-                    +1 Eligible Point
-                  </span>
-                </div>
-                <h3 className="font-extrabold text-[13.5px] text-slate-900 truncate mt-0.5">
-                  {seniorMode ? 'مکمل اشتہار دیکھیں (+1 اہل پوائنٹ)' : 'Watch Verified Rewarded Ad'}
-                </h3>
-                <p className="text-[11px] text-slate-600 truncate">
-                  {seniorMode
-                    ? 'تصدیق شدہ گوگل ایڈموب ویڈیو سے اہل پوائنٹس حاصل کریں'
-                    : 'Earn +1 Eligible Point per completed Google AdMob ad (10,000 = $1.00 USD)'}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                soundService.playClick();
-                selection();
-                onOpenRewardedAd();
-              }}
-              className="px-3.5 py-2 rounded-full bg-[#ec0078] hover:bg-[#d1006a] text-white font-black text-xs tap-bounce shrink-0 shadow-xs inline-flex items-center gap-1"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>{seniorMode ? 'دیکھیں' : 'Watch Ad'}</span>
-            </button>
-          </div>
         )}
 
         {/* 4. BOTTOM PROMO BANNER ("Complete More Tasks / Get More Rewards!" + Explore) */}

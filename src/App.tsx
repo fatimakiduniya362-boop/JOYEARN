@@ -1,6 +1,5 @@
 import { darkModeService } from './services/darkModeService';
 import { crashlytics } from './services/crashlytics';
-import { FirstTimeTutorialOverlay } from './components/FirstTimeTutorialOverlay';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { MotionConfig } from 'motion/react';
 import {
@@ -13,7 +12,6 @@ import {
   Bell,
   BellOff,
   BookOpen,
-  Gamepad2,
   Brain,
   Trophy,
   User,
@@ -33,8 +31,9 @@ import { isDailyQuizCompletedToday } from './services/dailyQuizService';
 import { MiniGames } from './components/MiniGames';
 import { KidsZone } from './components/KidsZone';
 import { VirtualGarden } from './components/VirtualGarden';
-import { WalletPage, DAILY_MAX_POINTS } from './components/WalletPage';
+import { WalletPage } from './components/WalletPage';
 import { LearnPage } from './components/LearnPage';
+import { GamesPage } from './components/GamesPage';
 import { TasksPage } from './components/TasksPage';
 import { InviteModal } from './components/InviteModal';
 import { OfflineModal } from './components/OfflineModal';
@@ -42,7 +41,6 @@ import { DailyChestModal } from './components/DailyChestModal';
 import { ThemeSelectorModal } from './components/ThemeSelectorModal';
 import { NotificationManager } from './components/NotificationManager';
 import { AndroidBottomNav } from './components/AndroidBottomNav';
-import { usePWAInstall } from './hooks/usePWAInstall';
 import { AppUser } from './types';
 import { LuckyWheelModal } from './components/LuckyWheelModal';
 import { GoogleAuthModal } from './components/GoogleAuthModal';
@@ -64,10 +62,10 @@ import {
   recordTaskCompletionInFirestore,
   recordAdRewardVerificationInFirestore,
   loadUserWithdrawals,
+  flushOfflineWriteQueue,
 } from './services/firestoreService';
 import {
   commitAtomicPointsTransaction,
-  commitVerifiedRewardedAdPoint,
   commitTaskRewardPoints,
   commitActivityXp,
   loadVerifiedUserBalance,
@@ -76,7 +74,7 @@ import {
   PointsLedgerEntry,
   PointsCommitStatus,
 } from './services/pointsLedgerService';
-import { AdMobRewardedModal, type VerifiedRewardedAdCallbackPayload } from './components/AdMobRewardedModal';
+import type { VerifiedRewardedAdCallbackPayload } from './components/AdMobRewardedModal';
 import { safeLog } from './utils/safeLogger';
 import {
   captureIncomingReferralFromUrl,
@@ -126,7 +124,6 @@ import { BlockBlastGameModal } from './components/BlockBlastGameModal';
 import { MessyRoomGameModal } from './components/MessyRoomGameModal';
 import { CannonBlastGameModal } from './components/CannonBlastGameModal';
 import { TreasureMazeGameModal } from './components/TreasureMazeGameModal';
-import { APP_VERSION } from './config/appVersion';
 import { useMotionPreferences } from './utils/motionPreferences';
 import { RewardCelebrationOverlay, RewardCelebrationPayload } from './components/RewardCelebrationOverlay';
 import { EarningDashboardsSection } from './components/EarningDashboardsSection';
@@ -151,7 +148,7 @@ import {
   GameTaskItem,
 } from './services/gameTasksService';
 
-export type NavTab = 'home' | 'watch' | 'vlogs' | 'learn' | 'tasks' | 'wallet';
+export type NavTab = 'home' | 'watch' | 'vlogs' | 'games' | 'tasks' | 'wallet';
 
 export type ActiveModalType =
   | null
@@ -263,13 +260,17 @@ export default function App() {
     let savedStreak = 0;
     let savedActivityXp = 0;
     let savedConvertedDollars = 0;
+    let savedApprovedDollars = 0;
 
     try {
+      const legacyOwnerUid = localStorage.getItem('joyearn_points_owner_uid');
+      const canUseUnscopedLegacy = !uid || !legacyOwnerUid || legacyOwnerUid === uid;
+
       const cloudRaw = uid ? localStorage.getItem(`joyearn_cloud_user_${uid}`) : null;
       const cloudObj = cloudRaw ? JSON.parse(cloudRaw) : null;
 
       const uidPtsRaw = uid ? localStorage.getItem(`joyearn_points_${uid}`) : null;
-      const globalPtsRaw = localStorage.getItem('joyearn_points');
+      const globalPtsRaw = canUseUnscopedLegacy ? localStorage.getItem('joyearn_points') : null;
 
       if (uidPtsRaw !== null && !Number.isNaN(parseInt(uidPtsRaw, 10))) {
         savedPoints = Math.max(0, parseInt(uidPtsRaw, 10));
@@ -284,10 +285,10 @@ export default function App() {
 
       const lastDate =
         (uid ? localStorage.getItem(`joyearn_last_points_date_${uid}`) : null) ||
-        localStorage.getItem('joyearn_last_points_date');
+        (canUseUnscopedLegacy ? localStorage.getItem('joyearn_last_points_date') : null);
       if (lastDate === todayStr) {
         const uidTodayRaw = uid ? localStorage.getItem(`joyearn_today_points_${uid}`) : null;
-        const globalTodayRaw = localStorage.getItem('joyearn_today_points');
+        const globalTodayRaw = canUseUnscopedLegacy ? localStorage.getItem('joyearn_today_points') : null;
         const rawToday = uidTodayRaw ?? globalTodayRaw;
         if (rawToday !== null && !Number.isNaN(parseInt(rawToday, 10))) {
           savedToday = Math.max(0, parseInt(rawToday, 10));
@@ -297,7 +298,7 @@ export default function App() {
       }
 
       const uidLifetimeRaw = uid ? localStorage.getItem(`joyearn_lifetime_points_${uid}`) : null;
-      const globalLifetimeRaw = localStorage.getItem('joyearn_lifetime_points');
+      const globalLifetimeRaw = canUseUnscopedLegacy ? localStorage.getItem('joyearn_lifetime_points') : null;
       const rawLifetime = uidLifetimeRaw ?? globalLifetimeRaw;
       if (rawLifetime !== null && !Number.isNaN(parseInt(rawLifetime, 10))) {
         savedTotal = Math.max(savedPoints, parseInt(rawLifetime, 10));
@@ -308,13 +309,25 @@ export default function App() {
       }
 
       const uidStreakRaw = uid ? localStorage.getItem(`joyearn_streak_days_${uid}`) : null;
-      const globalStreakRaw = localStorage.getItem('joyearn_streak_days');
+      const globalStreakRaw = canUseUnscopedLegacy ? localStorage.getItem('joyearn_streak_days') : null;
       const rawStreak = uidStreakRaw ?? globalStreakRaw;
       if (rawStreak !== null && !Number.isNaN(parseInt(rawStreak, 10))) {
         savedStreak = Math.max(0, parseInt(rawStreak, 10));
       } else if (cloudObj && typeof cloudObj.streakDays === 'number') {
         savedStreak = Math.max(0, cloudObj.streakDays);
       }
+
+      const uidUsdRaw = uid ? localStorage.getItem(`joyearn_approved_balance_usd_${uid}`) : null;
+      const globalUsdRaw = canUseUnscopedLegacy ? localStorage.getItem('joyearn_approved_balance_usd') : null;
+      const rawUsd = uidUsdRaw ?? globalUsdRaw;
+      if (rawUsd !== null && !Number.isNaN(parseFloat(rawUsd))) {
+        savedApprovedDollars = Math.max(0, parseFloat(rawUsd));
+      } else if (cloudObj && typeof cloudObj.approvedBalanceUSD === 'number' && Number.isFinite(cloudObj.approvedBalanceUSD)) {
+        savedApprovedDollars = Math.max(0, cloudObj.approvedBalanceUSD);
+      } else if (cloudObj && typeof cloudObj.convertedDollarBalance === 'number' && Number.isFinite(cloudObj.convertedDollarBalance)) {
+        savedApprovedDollars = Math.max(0, cloudObj.convertedDollarBalance);
+      }
+
       // Also merge the authoritative local points vault so verified lifetime points NEVER drop to 0
       const vaultSnap = readLocalPointsVault(uid || undefined);
       if (vaultSnap.points > savedPoints) {
@@ -332,6 +345,7 @@ export default function App() {
       }
       savedActivityXp = vaultSnap.activityXp || 0;
       savedConvertedDollars = vaultSnap.convertedDollarBalance || 0;
+      savedApprovedDollars = Math.max(savedApprovedDollars, vaultSnap.approvedBalanceUSD || 0, savedConvertedDollars);
     } catch {}
 
     return {
@@ -343,6 +357,7 @@ export default function App() {
       streakDays: savedStreak,
       activityXp: typeof savedActivityXp === 'number' ? savedActivityXp : 0,
       convertedDollarBalance: typeof savedConvertedDollars === 'number' ? savedConvertedDollars : 0,
+      approvedBalanceUSD: typeof savedApprovedDollars === 'number' ? savedApprovedDollars : 0,
     };
   };
 
@@ -353,16 +368,23 @@ export default function App() {
       todayPoints: number;
       totalEarned: number;
       streakDays: number;
+      approvedBalanceUSD?: number;
       transactions?: TransactionRecord[];
     }
   ) => {
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getLocalDateKey();
     try {
+      if (uid) {
+        localStorage.setItem('joyearn_points_owner_uid', uid);
+      }
       localStorage.setItem('joyearn_points', String(snapshot.points));
       localStorage.setItem('joyearn_today_points', String(snapshot.todayPoints));
       localStorage.setItem('joyearn_last_points_date', todayStr);
       localStorage.setItem('joyearn_lifetime_points', String(snapshot.totalEarned));
       localStorage.setItem('joyearn_streak_days', String(snapshot.streakDays));
+      if (typeof snapshot.approvedBalanceUSD === 'number' && Number.isFinite(snapshot.approvedBalanceUSD)) {
+        localStorage.setItem('joyearn_approved_balance_usd', String(Math.max(0, snapshot.approvedBalanceUSD)));
+      }
       if (snapshot.transactions) {
         localStorage.setItem('joyearn_transactions', JSON.stringify(snapshot.transactions));
       }
@@ -372,6 +394,9 @@ export default function App() {
         localStorage.setItem(`joyearn_last_points_date_${uid}`, todayStr);
         localStorage.setItem(`joyearn_lifetime_points_${uid}`, String(snapshot.totalEarned));
         localStorage.setItem(`joyearn_streak_days_${uid}`, String(snapshot.streakDays));
+        if (typeof snapshot.approvedBalanceUSD === 'number' && Number.isFinite(snapshot.approvedBalanceUSD)) {
+          localStorage.setItem(`joyearn_approved_balance_usd_${uid}`, String(Math.max(0, snapshot.approvedBalanceUSD)));
+        }
         if (snapshot.transactions) {
           localStorage.setItem(`joyearn_transactions_${uid}`, JSON.stringify(snapshot.transactions));
         }
@@ -382,7 +407,7 @@ export default function App() {
   const initialUid =
     currentUser?.uid ||
     (typeof window !== 'undefined' ? localStorage.getItem('joyearn_stable_device_uid') : null);
-  const initialTodayStr = new Date().toISOString().slice(0, 10);
+  const initialTodayStr = getLocalDateKey();
   const initialSnapshot = readSavedPointsSnapshot(initialUid, initialTodayStr);
 
   // authReady stays false until Firebase onAuthStateChanged has fired for the first time
@@ -419,7 +444,8 @@ export default function App() {
   const [streakDays, setStreakDays] = useState<number>(initialSnapshot.streakDays);
   const [activityXp, setActivityXp] = useState<number>(initialSnapshot.activityXp);
   const [convertedDollarBalance, setConvertedDollarBalance] = useState<number>(initialSnapshot.convertedDollarBalance);
-  const [quizStreakFireAnim, setQuizStreakFireAnim] = useState<boolean>(false);
+  const [approvedBalanceUSD, setApprovedBalanceUSD] = useState<number>(initialSnapshot.approvedBalanceUSD);
+  const [, setQuizStreakFireAnim] = useState<boolean>(false);
   const [appUpdateEval, setAppUpdateEval] = useState<AppUpdateEvaluation | null>(null);
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState<boolean>(false);
 
@@ -430,6 +456,7 @@ export default function App() {
   const streakDaysRef = useRef<number>(streakDays);
   const activityXpRef = useRef<number>(activityXp);
   const convertedDollarRef = useRef<number>(convertedDollarBalance);
+  const approvedBalanceUsdRef = useRef<number>(approvedBalanceUSD);
   const currentUserRef = useRef<AppUser | null>(currentUser);
 
   useEffect(() => {
@@ -450,6 +477,9 @@ export default function App() {
   useEffect(() => {
     convertedDollarRef.current = convertedDollarBalance;
   }, [convertedDollarBalance]);
+  useEffect(() => {
+    approvedBalanceUsdRef.current = approvedBalanceUSD;
+  }, [approvedBalanceUSD]);
   useEffect(() => {
     currentUserRef.current = currentUser;
   }, [currentUser]);
@@ -496,7 +526,7 @@ export default function App() {
 
   // Exactly 5 Mandatory Daily Tasks State (Resets daily at local midnight)
   const [completedDailyTaskIds, setCompletedDailyTaskIds] = useState<MandatoryTaskId[]>(() => {
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getLocalDateKey();
     try {
       const savedDate = localStorage.getItem('joyearn_mandatory_tasks_date');
       if (savedDate === todayStr) {
@@ -508,7 +538,7 @@ export default function App() {
   });
 
   const markMandatoryTaskDone = async (taskId: MandatoryTaskId) => {
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getLocalDateKey();
     setCompletedDailyTaskIds((prev) => {
       if (prev.includes(taskId)) return prev;
       const next = [...prev, taskId];
@@ -594,17 +624,23 @@ export default function App() {
       setCompletedDailyTaskIds([]);
     }
 
-    // Anti-cheat: Check daily points ceiling reset
-    const lastPointsDate = localStorage.getItem('joyearn_last_points_date');
+    // Anti-cheat: Check daily points ceiling reset (resets ONLY today's counter — NEVER touches saved points or USD)
+    const startupUid = currentUserRef.current?.uid || localStorage.getItem('joyearn_stable_device_uid');
+    const lastPointsDate =
+      (startupUid ? localStorage.getItem(`joyearn_last_points_date_${startupUid}`) : null) ||
+      localStorage.getItem('joyearn_last_points_date');
     if (lastPointsDate !== todayStr) {
       localStorage.setItem('joyearn_last_points_date', todayStr);
       localStorage.setItem('joyearn_today_points', '0');
+      if (startupUid) {
+        localStorage.setItem(`joyearn_last_points_date_${startupUid}`, todayStr);
+        localStorage.setItem(`joyearn_today_points_${startupUid}`, '0');
+      }
       todayPointsRef.current = 0;
       setTodayPoints(0);
     } else {
-      const uid = currentUserRef.current?.uid;
       const savedToday =
-        (uid ? localStorage.getItem(`joyearn_today_points_${uid}`) : null) ||
+        (startupUid ? localStorage.getItem(`joyearn_today_points_${startupUid}`) : null) ||
         localStorage.getItem('joyearn_today_points');
       if (savedToday) {
         const parsed = parseInt(savedToday, 10) || 0;
@@ -694,9 +730,12 @@ export default function App() {
           showToast('This device was signed out from another session.', 'info');
         });
 
-        // Restore verified points, streak & immutable ledger history from Firestore.
+        // Replay any offline queued reward writes before restoring verified balance from Firestore.
         // CRITICAL: Never treat a failed/offline cloud request as a 0-point account!
-        loadVerifiedUserBalance(user.uid).then((verified) => {
+        flushOfflineWriteQueue()
+          .catch(() => {})
+          .then(() => loadVerifiedUserBalance(user.uid))
+          .then((verified) => {
           const localSnap = readSavedPointsSnapshot(user.uid, getLocalDateKey());
 
           if (verified.syncStatus === 'verified' || verified.syncStatus === 'reconciled') {
@@ -732,16 +771,26 @@ export default function App() {
             }
 
             const vaultAfterSync = readLocalPointsVault(user.uid);
+            const realConvertedUsd = Math.max(vaultAfterSync.convertedDollarBalance, localSnap.convertedDollarBalance);
+            const realApprovedUsd = Math.max(
+              verified.approvedBalanceUSD || 0,
+              vaultAfterSync.approvedBalanceUSD || 0,
+              localSnap.approvedBalanceUSD || 0,
+              realConvertedUsd
+            );
             activityXpRef.current = vaultAfterSync.activityXp;
-            convertedDollarRef.current = vaultAfterSync.convertedDollarBalance;
+            convertedDollarRef.current = realConvertedUsd;
+            approvedBalanceUsdRef.current = realApprovedUsd;
             setActivityXp(vaultAfterSync.activityXp);
-            setConvertedDollarBalance(vaultAfterSync.convertedDollarBalance);
+            setConvertedDollarBalance(realConvertedUsd);
+            setApprovedBalanceUSD(realApprovedUsd);
 
             persistLocalPointsSnapshot(user.uid, {
               points: realPoints,
               todayPoints: realToday,
               totalEarned: realTotal,
               streakDays: realStreak,
+              approvedBalanceUSD: realApprovedUsd,
               transactions: mappedTxs.length > 0 ? mappedTxs : undefined,
             });
           } else if (verified.syncStatus === 'cached_unverified') {
@@ -750,46 +799,75 @@ export default function App() {
             const preservedStreak = Math.max(verified.streakDays, localSnap.streakDays, streakDaysRef.current);
             const preservedToday = Math.max(verified.todayPoints, localSnap.todayPoints, todayPointsRef.current);
             const preservedTotal = Math.max(verified.totalEarned, localSnap.totalEarned, totalEarnedRef.current, preservedPoints);
+            const preservedActivityXp = Math.max(localSnap.activityXp, activityXpRef.current);
+            const preservedConvertedUsd = Math.max(localSnap.convertedDollarBalance, convertedDollarRef.current);
+            const preservedApprovedUsd = Math.max(
+              verified.approvedBalanceUSD || 0,
+              localSnap.approvedBalanceUSD || 0,
+              approvedBalanceUsdRef.current,
+              preservedConvertedUsd
+            );
 
             pointsRef.current = preservedPoints;
             streakDaysRef.current = preservedStreak;
             todayPointsRef.current = preservedToday;
             totalEarnedRef.current = preservedTotal;
+            activityXpRef.current = preservedActivityXp;
+            convertedDollarRef.current = preservedConvertedUsd;
+            approvedBalanceUsdRef.current = preservedApprovedUsd;
 
             setPoints(preservedPoints);
             setStreakDays(preservedStreak);
             setTodayPoints(preservedToday);
             setTotalJoyPointsEarned(preservedTotal);
+            setActivityXp(preservedActivityXp);
+            setConvertedDollarBalance(preservedConvertedUsd);
+            setApprovedBalanceUSD(preservedApprovedUsd);
           } else {
-            // Brand-new Firestore account: preserve any local points earned before sign-in
+            // Brand-new Firestore account: preserve any local points & USD balance saved on this device
             const preservedPoints = Math.max(localSnap.points, pointsRef.current);
             const preservedStreak = Math.max(localSnap.streakDays, streakDaysRef.current);
             const preservedToday = Math.max(localSnap.todayPoints, todayPointsRef.current);
             const preservedTotal = Math.max(localSnap.totalEarned, totalEarnedRef.current, preservedPoints);
+            const preservedActivityXp = Math.max(localSnap.activityXp, activityXpRef.current);
+            const preservedConvertedUsd = Math.max(localSnap.convertedDollarBalance, convertedDollarRef.current);
+            const preservedApprovedUsd = Math.max(
+              localSnap.approvedBalanceUSD || 0,
+              approvedBalanceUsdRef.current,
+              preservedConvertedUsd
+            );
 
             pointsRef.current = preservedPoints;
             streakDaysRef.current = preservedStreak;
             todayPointsRef.current = preservedToday;
             totalEarnedRef.current = preservedTotal;
+            activityXpRef.current = preservedActivityXp;
+            convertedDollarRef.current = preservedConvertedUsd;
+            approvedBalanceUsdRef.current = preservedApprovedUsd;
 
             setPoints(preservedPoints);
             setStreakDays(preservedStreak);
             setTodayPoints(preservedToday);
             setTotalJoyPointsEarned(preservedTotal);
+            setActivityXp(preservedActivityXp);
+            setConvertedDollarBalance(preservedConvertedUsd);
+            setApprovedBalanceUSD(preservedApprovedUsd);
 
             persistLocalPointsSnapshot(user.uid, {
               points: preservedPoints,
               todayPoints: preservedToday,
               totalEarned: preservedTotal,
               streakDays: preservedStreak,
+              approvedBalanceUSD: preservedApprovedUsd,
             });
 
-            if (preservedPoints > 0 || preservedStreak > 0) {
+            if (preservedPoints > 0 || preservedStreak > 0 || preservedApprovedUsd > 0) {
               syncUserDataToCloud(user.uid, {
                 points: preservedPoints,
                 streakDays: preservedStreak,
                 todayPoints: preservedToday,
                 totalEarned: preservedTotal,
+                approvedBalanceUSD: preservedApprovedUsd,
                 email: user.email,
                 displayName: user.displayName,
                 lastActiveDate: getLocalDateKey(),
@@ -938,15 +1016,10 @@ export default function App() {
     try {
       localStorage.setItem('joyearn_app_language', lang);
     } catch {}
-    if (lang === 'ur') {
-      setMascotQuote('خوش آمدید! تفریح اور سچے انعامات حاصل کرنے کے لیے تیار ہیں؟ 🌸');
-    } else {
-      setMascotQuote('Welcome back! Ready for fun & honest rewards? 🌸');
-    }
   };
 
   const handleWheelSpinCompleted = () => {
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getLocalDateKey();
     localStorage.setItem('joyearn_lucky_wheel_last_spin', todayStr);
     setHasSpunWheelToday(true);
     markMandatoryTaskDone('daily_wheel');
@@ -955,11 +1028,15 @@ export default function App() {
   };
 
   const handleUserChange = (user: AppUser | null) => {
+    const prevUid = currentUserRef.current?.uid || null;
     currentUserRef.current = user;
     setCurrentUser(user);
     if (user) {
       try {
         localStorage.setItem('joyearn_app_user', JSON.stringify(user));
+        if (user.uid) {
+          localStorage.setItem('joyearn_points_owner_uid', user.uid);
+        }
       } catch {}
       if (user.displayName) {
         setUserName(user.displayName.split(' ')[0]);
@@ -968,29 +1045,43 @@ export default function App() {
         localStorage.setItem(`joyearn_email_sent_${user.uid}`, 'true');
       }
       if (user.uid) {
+        const sameOrPreLogin = !prevUid || prevUid === user.uid || prevUid === 'guest' || prevUid === 'local';
         const todayStr = getLocalDateKey();
         const snap = readSavedPointsSnapshot(user.uid, todayStr);
-        if (snap.hasExplicitPoints || pointsRef.current > 0) {
-          const restoredPoints = Math.max(snap.points, pointsRef.current);
-          const restoredToday = Math.max(snap.todayPoints, todayPointsRef.current);
-          const restoredTotal = Math.max(snap.totalEarned, totalEarnedRef.current, restoredPoints);
-          const restoredStreak = Math.max(snap.streakDays, streakDaysRef.current);
-
-          pointsRef.current = restoredPoints;
-          todayPointsRef.current = restoredToday;
-          totalEarnedRef.current = restoredTotal;
-          streakDaysRef.current = restoredStreak;
-
-          setPoints(restoredPoints);
-          setTodayPoints(restoredToday);
-          setTotalJoyPointsEarned(restoredTotal);
-          setStreakDays(restoredStreak);
-        }
         const vaultSnapForUser = readLocalPointsVault(user.uid);
-        activityXpRef.current = Math.max(activityXpRef.current, vaultSnapForUser.activityXp);
-        convertedDollarRef.current = Math.max(convertedDollarRef.current, vaultSnapForUser.convertedDollarBalance);
-        setActivityXp(activityXpRef.current);
-        setConvertedDollarBalance(convertedDollarRef.current);
+
+        const restoredPoints = sameOrPreLogin ? Math.max(snap.points, pointsRef.current) : snap.points;
+        const restoredToday = sameOrPreLogin ? Math.max(snap.todayPoints, todayPointsRef.current) : snap.todayPoints;
+        const restoredTotal = sameOrPreLogin
+          ? Math.max(snap.totalEarned, totalEarnedRef.current, restoredPoints)
+          : Math.max(snap.totalEarned, restoredPoints);
+        const restoredStreak = sameOrPreLogin ? Math.max(snap.streakDays, streakDaysRef.current) : snap.streakDays;
+        const restoredXp = sameOrPreLogin
+          ? Math.max(activityXpRef.current, vaultSnapForUser.activityXp)
+          : vaultSnapForUser.activityXp;
+        const restoredConvertedUsd = sameOrPreLogin
+          ? Math.max(convertedDollarRef.current, vaultSnapForUser.convertedDollarBalance)
+          : vaultSnapForUser.convertedDollarBalance;
+        const restoredApprovedUsd = sameOrPreLogin
+          ? Math.max(approvedBalanceUsdRef.current, snap.approvedBalanceUSD, vaultSnapForUser.approvedBalanceUSD, restoredConvertedUsd)
+          : Math.max(snap.approvedBalanceUSD, vaultSnapForUser.approvedBalanceUSD, restoredConvertedUsd);
+
+        pointsRef.current = restoredPoints;
+        todayPointsRef.current = restoredToday;
+        totalEarnedRef.current = restoredTotal;
+        streakDaysRef.current = restoredStreak;
+        activityXpRef.current = restoredXp;
+        convertedDollarRef.current = restoredConvertedUsd;
+        approvedBalanceUsdRef.current = restoredApprovedUsd;
+
+        setPoints(restoredPoints);
+        setTodayPoints(restoredToday);
+        setTotalJoyPointsEarned(restoredTotal);
+        setStreakDays(restoredStreak);
+        setActivityXp(restoredXp);
+        setConvertedDollarBalance(restoredConvertedUsd);
+        setApprovedBalanceUSD(restoredApprovedUsd);
+
         try {
           const uidTxRaw = localStorage.getItem(`joyearn_transactions_${user.uid}`);
           if (uidTxRaw) {
@@ -998,16 +1089,54 @@ export default function App() {
             if (Array.isArray(parsedTx)) {
               setTransactions(parsedTx);
             }
+          } else if (!sameOrPreLogin) {
+            setTransactions([]);
+          }
+          const doneIdsRaw = localStorage.getItem(`joyearn_completed_community_tasks_${user.uid}`);
+          if (doneIdsRaw) {
+            const doneIds = JSON.parse(doneIdsRaw);
+            if (Array.isArray(doneIds)) {
+              setTasks(INITIAL_TASKS.map((t) => (doneIds.includes(t.id) ? { ...t, completed: true } : t)));
+            }
+          } else if (!sameOrPreLogin) {
+            setTasks(INITIAL_TASKS);
           }
         } catch {}
       }
     } else {
-      localStorage.removeItem('joyearn_app_user');
+      // Logout: clear active session display pointers ONLY — NEVER erase per-UID vaults, cloud snapshots, or withdrawal history
+      try {
+        localStorage.removeItem('joyearn_app_user');
+        localStorage.removeItem('joyearn_points_owner_uid');
+        localStorage.removeItem('joyearn_points');
+        localStorage.removeItem('joyearn_today_points');
+        localStorage.removeItem('joyearn_last_points_date');
+        localStorage.removeItem('joyearn_lifetime_points');
+        localStorage.removeItem('joyearn_streak_days');
+        localStorage.removeItem('joyearn_transactions');
+        localStorage.removeItem('joyearn_approved_balance_usd');
+      } catch {}
+      pointsRef.current = 0;
+      todayPointsRef.current = 0;
+      totalEarnedRef.current = 0;
+      streakDaysRef.current = 0;
+      activityXpRef.current = 0;
+      convertedDollarRef.current = 0;
+      approvedBalanceUsdRef.current = 0;
+      setPoints(0);
+      setTodayPoints(0);
+      setTotalJoyPointsEarned(0);
+      setStreakDays(0);
+      setActivityXp(0);
+      setConvertedDollarBalance(0);
+      setApprovedBalanceUSD(0);
+      setTransactions([]);
+      setTasks(INITIAL_TASKS);
     }
   };
 
   // Monetization & Ad Free state
-  const [hasAdFree, setHasAdFree] = useState<boolean>(() => {
+  const [hasAdFree] = useState<boolean>(() => {
     return typeof window !== 'undefined' ? localStorage.getItem('joyearn_has_ad_free') === 'true' : false;
   });
 
@@ -1020,7 +1149,7 @@ export default function App() {
       return INITIAL_VIDEOS;
     }
   });
-  const [quizzes, setQuizzes] = useState<QuizItem[]>(() => {
+  const [quizzes] = useState<QuizItem[]>(() => {
     try {
       return ALL_QUIZZES.length > 0 ? ALL_QUIZZES : INITIAL_QUIZZES;
     } catch {
@@ -1050,7 +1179,7 @@ export default function App() {
     } catch {}
     return INITIAL_TRANSACTIONS;
   });
-  const [referrals, setReferrals] = useState<ReferralUser[]>(INITIAL_REFERRALS);
+  const [referrals] = useState<ReferralUser[]>(INITIAL_REFERRALS);
   const [completedQuizIds, setCompletedQuizIds] = useState<string[]>([]);
   const [watchedVideoIds, setWatchedVideoIds] = useState<string[]>([]);
   const [gamesCompletedCount, setGamesCompletedCount] = useState<number>(0);
@@ -1229,7 +1358,6 @@ export default function App() {
   }, []);
 
   const [showFeatureExitInterstitial, setShowFeatureExitInterstitial] = useState(false);
-  const [showTasksRewardedModal, setShowTasksRewardedModal] = useState(false);
   const [gameProgressVersion, setGameProgressVersion] = useState(0);
   const [miniGameInitialTab, setMiniGameInitialTab] = useState<'menu' | 'ludo' | 'match' | 'puzzle' | 'memory'>('menu');
   const [claimingGameTaskId, setClaimingGameTaskId] = useState<string | null>(null);
@@ -1239,15 +1367,25 @@ export default function App() {
     setActiveModal(null);
   };
 
-  const handleOpenLearn = (
-    section: 'alphabet' | 'numbers' | 'bioscience' | 'daily_quiz' | 'quizzes' = 'alphabet',
-    view: 'browse' | 'daily_quiz' | 'lesson_quiz' = section === 'daily_quiz' ? 'daily_quiz' : 'browse'
-  ) => {
-    setLearnNavTarget((prev) => ({ section, view, reqId: prev.reqId + 1 }));
-    handleSelectTab('learn', undefined, true);
-  };
+  const openModalWithHistory = useCallback((modal: ActiveModalType) => {
+    try {
+      window.history.pushState({ modal }, '', '');
+    } catch {}
+    setActiveModal(modal);
+  }, []);
 
-  const handleSelectTab = useCallback((tab: NavTab, initialSubTab?: 'videos' | 'vlogs', preserveLearnTarget = false) => {
+  const handleOpenLearn = useCallback(
+    (
+      section: 'alphabet' | 'numbers' | 'bioscience' | 'daily_quiz' | 'quizzes' = 'alphabet',
+      view: 'browse' | 'daily_quiz' | 'lesson_quiz' = section === 'daily_quiz' ? 'daily_quiz' : 'browse'
+    ) => {
+      setLearnNavTarget((prev) => ({ section, view, reqId: prev.reqId + 1 }));
+      openModalWithHistory('learn');
+    },
+    [openModalWithHistory]
+  );
+
+  const handleSelectTab = useCallback((tab: NavTab, initialSubTab?: 'videos' | 'vlogs') => {
     soundService.playClick();
     let targetTab: NavTab = tab;
     if (tab === 'watch') {
@@ -1257,8 +1395,6 @@ export default function App() {
       if (initialSubTab) {
         setVlogsInitialTab(initialSubTab);
       }
-    } else if (tab === 'learn' && !preserveLearnTarget) {
-      setLearnNavTarget((prev) => ({ section: 'alphabet', view: 'browse', reqId: prev.reqId + 1 }));
     }
 
     const currentTab = activeTabRef.current;
@@ -1285,21 +1421,6 @@ export default function App() {
     });
   }, []);
 
-  const handleCardClick = (cardId: string) => {
-    soundService.playClick();
-    if (cardId === 'watch') {
-      setVlogsInitialTab('videos');
-      handleSelectTab('vlogs', 'videos');
-    } else if (cardId === 'learn' || cardId === 'tasks' || cardId === 'wallet' || cardId === 'vlogs') {
-      handleSelectTab(cardId as NavTab);
-    } else {
-      try {
-        window.history.pushState({ modal: cardId }, '', '');
-      } catch {}
-      setActiveModal(cardId as any);
-    }
-  };
-
   const [showDailyGoalsCalendarModal, setShowDailyGoalsCalendarModal] = useState(false);
   const [showAdvertiseModal, setShowAdvertiseModal] = useState(false);
 
@@ -1310,17 +1431,17 @@ export default function App() {
   }, []);
 
   // Immersive Sticky Mode hook
-  const { isImmersive, isTemporarilyRevealed, toggleImmersive, revealTemporarily } = useImmersiveMode();
+  const { isImmersive, toggleImmersive } = useImmersiveMode();
 
   // First-launch state: shows dedicated Google Sign-in screen on install/first open
-  const [hasCompletedFirstOpen, setHasCompletedFirstOpen] = useState<boolean>(() => {
+  const [, setHasCompletedFirstOpen] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       return localStorage.getItem('joyearn_has_completed_onboarding') === 'true';
     }
     return false;
   });
 
-  // Play Store In-App Rate dialog state (Triggers after 5 activities completed)
+  // Play Store In-App Rate dialog state (Opened manually from Settings)
   const [showRateModal, setShowRateModal] = useState(false);
   const [showStreakLeaderboard, setShowStreakLeaderboard] = useState(false);
   const [showAdminModal, setShowAdminModal] = useState(false);
@@ -1333,18 +1454,8 @@ export default function App() {
     )
   );
 
-  // Search & Filter state
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<string>('All');
-
-  // Mascot message state
-  const [mascotQuote, setMascotQuote] = useState('Welcome back! Ready for fun & honest rewards? 🌸');
-
-  // Android Native & PWA state
-  const [showInstallModal, setShowInstallModal] = useState(false);
-  const [showRecentsSheet, setShowRecentsSheet] = useState(false);
+  // Android Native UI preference
   const [androidFrameMode, setAndroidFrameMode] = useState(false);
-  const { isInstallable, isInstalled } = usePWAInstall();
 
   // Uncompleted tasks count & unread notification bell badge state
   const uncompletedTasksCount = tasks.filter((t) => !t.completed).length;
@@ -1375,7 +1486,7 @@ export default function App() {
     return () => window.removeEventListener('joyearn_notifications_setting_changed', onSettingChange);
   }, []);
 
-  const todayNotifDate = new Date().toISOString().slice(0, 10);
+  const todayNotifDate = getLocalDateKey();
   const pendingActionCount =
     notifAcknowledgedDate === todayNotifDate
       ? 0
@@ -1389,31 +1500,6 @@ export default function App() {
       : notificationsEnabled
       ? Math.max(unreadNotifCount, pendingActionCount)
       : 0) + (hasPendingAppUpdateAlert ? 1 : 0);
-
-  // Android Navigation Actions (Back / Home)
-  const handleAndroidBack = () => {
-    if (activeModal) {
-      setActiveModal(null);
-    } else if (activeTab !== 'home') {
-      handleSelectTab('home');
-    } else if (searchQuery) {
-      setSearchQuery('');
-    } else if (selectedCategory !== 'All') {
-      setSelectedCategory('All');
-    } else if (showRecentsSheet) {
-      setShowRecentsSheet(false);
-    } else {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-  };
-
-  const handleAndroidHome = () => {
-    setActiveModal(null);
-    handleSelectTab('home');
-    setSearchQuery('');
-    setShowRecentsSheet(false);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
 
   // Commits persistent JoyPoints upon verified completion of tasks, check-ins, quizzes, games, or vlogs.
   // Never requires an ad, never alters eligible ad USD points, and celebrates ONLY on 'committed'.
@@ -1507,6 +1593,7 @@ export default function App() {
           todayPoints: nextToday,
           totalEarned: nextTotal,
           streakDays: curStreak,
+          approvedBalanceUSD: approvedBalanceUsdRef.current,
           transactions: nextTxList,
         });
         return nextTxList;
@@ -1519,13 +1606,6 @@ export default function App() {
         reason,
         txId: res.txId,
       });
-
-      const cheers = [
-        `+${cleanAmount} JoyPoints verified & added! Keep going! ⭐`,
-        'Awesome consistency! Your verified reward is saved. 📚',
-        'Great work! Every verified task builds your streak! 🌿',
-      ];
-      setMascotQuote(cheers[Math.floor(Math.random() * cheers.length)]);
       return 'committed';
     } finally {
       inFlightTxKeysRef.current.delete(txId);
@@ -1565,127 +1645,31 @@ export default function App() {
     return handleAwardTaskPoints(earnedPoints, reason, refSlug, deterministicTxId);
   }, [handleAwardTaskPoints]);
 
-  // STRICT REWARD ENGINE: Grants EXACTLY +1 Eligible Point ONLY after completed SDK-verified Rewarded Ad
+  // NON-CASH PERK AUDIT: Logs SDK-verified Rewarded Ad completion for in-app perks ONLY (0 wallet points / $0.00)
   const handleEarnVerifiedRewardedPoint = async (verified: VerifiedRewardedAdCallbackPayload) => {
     if (!verified?.sdkVerified || verified.adStatus !== 'reward_earned' || !verified.txId) {
-      safeLog('Wallet', 'warn', 'Blocked unverified rewarded point attempt', {
+      safeLog('Wallet', 'warn', 'Blocked unverified rewarded perk attempt', {
         placement: verified?.placement || 'unknown',
       });
       return;
     }
 
-    const curToday = todayPointsRef.current;
-    if (curToday >= DAILY_MAX_POINTS) {
-      soundService.playClick();
-      showToast(
-        `Daily eligible points ceiling reached (${DAILY_MAX_POINTS.toLocaleString()} Pts). Please return tomorrow.`,
-        'warn'
-      );
-      return;
-    }
-
     const userObj = currentUserRef.current;
-    const curStreak = streakDaysRef.current;
-    const res = await commitVerifiedRewardedAdPoint({
-      uid: userObj?.uid,
-      txId: verified.txId,
-      adFormat: verified.format,
-      placement: verified.placement,
-      sdkVerified: true,
-      adStatus: 'reward_earned',
-      email: userObj?.email || null,
-      displayName: userObj?.displayName || null,
-      streakDays: curStreak,
-    });
-
-    if (res.status === 'duplicate' || res.status === 'rejected') {
-      safeLog('Wallet', 'warn', 'Rewarded ad point suppressed by ledger', {
-        status: res.status,
-        reason: res.reason,
+    if (userObj?.uid) {
+      await recordAdRewardVerificationInFirestore({
+        userId: userObj.uid,
+        txId: verified.txId,
+        format: verified.format,
+        placement: verified.placement,
+        perkType: 'in_app_perk',
+        perkAmount: 1,
+        sdkVerified: true,
       });
-      return;
     }
-
-    if (res.status === 'queued_offline') {
-      const queuedTx: TransactionRecord = {
-        id: res.txId,
-        title: `Verified Rewarded Ad (${verified.placement})`,
-        type: 'earn',
-        points: 1,
-        date: 'Pending Verification',
-        status: 'Pending',
-      };
-      setTransactions((prev) => [queuedTx, ...prev.filter((t) => t.id !== res.txId)].slice(0, 150));
-      setActiveRewardCelebration({
-        id: `${res.txId}_ad`,
-        status: 'queued_offline',
-        points: 1,
-        reason: `Verified Rewarded Ad (${verified.placement})`,
-        txId: res.txId,
-      });
-      setMascotQuote('Ad completed offline — queued for server verification when online. ⏳');
-      return;
-    }
-
-    const nextPoints = res.balance;
-    const nextTotal = res.totalEarned;
-    const nextToday = curToday + 1;
-    const nextConvertedUsd = typeof res.convertedDollarBalance === 'number'
-      ? res.convertedDollarBalance
-      : convertedDollarRef.current;
-
-    pointsRef.current = nextPoints;
-    totalEarnedRef.current = nextTotal;
-    todayPointsRef.current = nextToday;
-    convertedDollarRef.current = nextConvertedUsd;
 
     hapticService.success();
-    crashlytics.log('Verified rewarded ad point credited (+1)');
-    crashlytics.setCustomKey('userPoints', nextPoints);
-
-    setPoints(nextPoints);
-    setTotalJoyPointsEarned(nextTotal);
-    setTodayPoints(nextToday);
-    setConvertedDollarBalance(nextConvertedUsd);
-
-    const newTx: TransactionRecord = {
-      id: res.txId,
-      title: `Verified Rewarded Ad (${verified.placement})`,
-      type: 'earn',
-      points: 1,
-      date: 'Just now',
-      status: 'Completed',
-    };
-
-    setTransactions((prev) => {
-      const nextTxList = [newTx, ...prev.filter((t) => t.id !== res.txId)].slice(0, 150);
-      persistLocalPointsSnapshot(userObj?.uid, {
-        points: nextPoints,
-        todayPoints: nextToday,
-        totalEarned: nextTotal,
-        streakDays: curStreak,
-        transactions: nextTxList,
-      });
-      return nextTxList;
-    });
-
-    setActiveRewardCelebration({
-      id: `${res.txId}_ad`,
-      status: 'committed',
-      points: 1,
-      reason: `Verified Rewarded Ad (${verified.placement})`,
-      txId: res.txId,
-    });
-
-    if ((res.dollarsConvertedNow || 0) > 0) {
-      showToast(
-        `🎉 10,000 Eligible Points converted to +$${res.dollarsConvertedNow}.00 USD!`,
-        'success'
-      );
-    } else if (res.status === 'committed') {
-      showToast('+1 Eligible Point verified & credited (10,000 pts = $1.00 USD)!', 'success');
-    }
-    setMascotQuote('+1 Eligible Point verified from Google AdMob! ⭐');
+    crashlytics.log('Verified rewarded ad unlocked non-cash in-app perk (0 wallet points / $0.00)');
+    showToast('In-app perk unlocked! Ads never add wallet points or cash.', 'success');
   };
 
   // Shared helper for spending/deducting points with atomic ledger persistence
@@ -1720,6 +1704,7 @@ export default function App() {
         todayPoints: todayPointsRef.current,
         totalEarned: totalEarnedRef.current,
         streakDays: streakDaysRef.current,
+        approvedBalanceUSD: approvedBalanceUsdRef.current,
         transactions: nextTxList,
       });
       return nextTxList;
@@ -1747,11 +1732,14 @@ export default function App() {
   // Sync React state after submitWithdrawalRequestToCloud already updated Firestore atomically
   const handleWithdrawalSubmitted = (cashAmount: number, pointsDeducted: number, trackingId: string) => {
     const nextPoints = Math.max(0, pointsRef.current - pointsDeducted);
-    const nextUsd = Math.max(0, convertedDollarRef.current - cashAmount);
+    const nextUsd = Math.max(0, +(convertedDollarRef.current - cashAmount).toFixed(2));
+    const nextApprovedUsd = Math.max(0, +(approvedBalanceUsdRef.current - cashAmount).toFixed(2));
     pointsRef.current = nextPoints;
     convertedDollarRef.current = nextUsd;
+    approvedBalanceUsdRef.current = nextApprovedUsd;
     setPoints(nextPoints);
     setConvertedDollarBalance(nextUsd);
+    setApprovedBalanceUSD(nextApprovedUsd);
 
     const newTx: TransactionRecord = {
       id: trackingId,
@@ -1770,6 +1758,7 @@ export default function App() {
         todayPoints: todayPointsRef.current,
         totalEarned: totalEarnedRef.current,
         streakDays: streakDaysRef.current,
+        approvedBalanceUSD: nextApprovedUsd,
         transactions: nextTxList,
       });
       return nextTxList;
@@ -1838,7 +1827,7 @@ export default function App() {
   // Claim Daily Chest (persistent JoyPoints & streak increment; once per day, 0 ads)
   const handleClaimChest = (earnedPoints: number, seed: string) => {
     void seed;
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getLocalDateKey();
     if (claimedChestToday) {
       soundService.playClick();
       showToast('You have already claimed your daily bonus today! Return tomorrow for the next bonus.', 'info');
@@ -1859,11 +1848,6 @@ export default function App() {
       'daily_chest',
       `task_chest_${todayStr}`
     );
-  };
-
-  // Redeem in-app perk
-  const handleRedeemPerk = (perkId: string, perkName: string, cost: number): boolean => {
-    return handleSpendPoints(cost, `Unlocked: ${perkName}`, 'Completed');
   };
 
   // Logout handler
@@ -1898,6 +1882,7 @@ export default function App() {
     streakDaysRef.current = 0;
     activityXpRef.current = 0;
     convertedDollarRef.current = 0;
+    approvedBalanceUsdRef.current = 0;
     currentUserRef.current = null;
     setCurrentUser(null);
     setPoints(0);
@@ -1906,39 +1891,15 @@ export default function App() {
     setStreakDays(0);
     setActivityXp(0);
     setConvertedDollarBalance(0);
+    setApprovedBalanceUSD(0);
     soundService.playClick();
     showToast('Your account and personal data have been permanently deleted per Google Play Policy.', 'info');
   };
 
-  // User referral code for social sharing & accomplishment invites
-  const userReferralCode = currentUser?.uid ? `JOY-${currentUser.uid.slice(-4).toUpperCase()}` : 'JOY-8834';
-
-  const handleShareCard = (e: React.MouseEvent, card: any) => {
-    e.stopPropagation();
-    soundService.playClick();
-    const shareTitle = `${card.emoji} ${card.title} - JoyEarn Accomplishment`;
-    const shareText = `Explore "${card.title}" with me on JoyEarn! Use my referral code ${userReferralCode} to learn, play wholesome games, and earn daily rewards:`;
-    const shareUrl = typeof window !== 'undefined' ? `${window.location.origin}/?ref=${userReferralCode}` : 'https://joyearn.app';
-
-    if (navigator.share) {
-      navigator.share({
-        title: shareTitle,
-        text: shareText,
-        url: shareUrl,
-      }).catch(() => {
-        // User dismissed share sheet
-      });
-    } else if (navigator.clipboard) {
-      navigator.clipboard.writeText(`${shareText} ${shareUrl}`).catch(() => {});
-      showToast(`Invite link with referral code ${userReferralCode} copied to clipboard!`, 'success');
-    }
-  };
-
-  // 2-column Activity Cards Definition with Categories, Search Keywords & Live Progress
+  // Completed activity counters
   const completedTasksCount = tasks.filter((t) => t.completed).length;
   const completedQuizzesCount = completedQuizIds.length;
   const watchedVideosCount = watchedVideoIds.length;
-  const activeReferralsCount = referrals.filter((r) => r.bonusAwarded).length;
   const offlineVideosCount = videos.filter((v) => v.isOffline).length;
 
   // Total completed user activities across quizzes, tasks, videos, games, chest & wheel
@@ -1960,313 +1921,16 @@ export default function App() {
     setShowConfetti(true);
   };
 
-  // Trigger Confetti effect & festive celebrations when user hits daily goal of 5 completed activities
-  const [isFifthActivityCelebration, setIsFifthActivityCelebration] = useState(false);
+  // Trigger Confetti effect when user hits daily goal of 5 completed activities
   const prevActivitiesCountRef = useRef(totalActivitiesCompleted);
   useEffect(() => {
     if (prevActivitiesCountRef.current < 5 && totalActivitiesCompleted >= 5) {
       soundService.playDailyGoalCheer();
       soundService.playStreakFlame();
       setShowConfetti(true);
-      setIsFifthActivityCelebration(true);
-      const timer = setTimeout(() => {
-        setIsFifthActivityCelebration(false);
-      }, 7000);
-      return () => clearTimeout(timer);
     }
     prevActivitiesCountRef.current = totalActivitiesCompleted;
   }, [totalActivitiesCompleted]);
-
-  // Trigger gentle App Rating modal after user successfully completes 5 activities
-  useEffect(() => {
-    if (totalActivitiesCompleted >= 5) {
-      const rateStatus = localStorage.getItem('joyearn_rate_status');
-      if (!rateStatus) {
-        const timer = setTimeout(() => {
-          setShowRateModal(true);
-        }, 1200);
-        return () => clearTimeout(timer);
-      } else if (rateStatus === 'remind_later') {
-        const remindTime = parseInt(localStorage.getItem('joyearn_rate_remind_time') || '0', 10);
-        if (Date.now() - remindTime > 24 * 60 * 60 * 1000 || totalActivitiesCompleted >= 10) {
-          const timer = setTimeout(() => {
-            setShowRateModal(true);
-          }, 1200);
-          return () => clearTimeout(timer);
-        }
-      }
-    }
-  }, [totalActivitiesCompleted]);
-
-  const ACTIVITY_CARDS = [
-    {
-      id: 'watch' as const,
-      title: 'Watch',
-      urduTitle: 'ویڈیوز دیکھیں',
-      subtitle: 'Safe Family & Educational Videos',
-      category: 'Videos',
-      badge: '+25 Pts',
-      emoji: '📺',
-      color: 'from-rose-500 to-pink-500',
-      lightBg: 'bg-rose-50',
-      border: 'border-rose-200',
-      textColor: 'text-rose-950',
-      progressText: `${watchedVideosCount}/${videos.length} videos complete`,
-      progressUrdu: `${watchedVideosCount}/${videos.length} ویڈیوز مکمل`,
-      progressPct: Math.round((watchedVideosCount / Math.max(videos.length, 1)) * 100),
-      isComplete: watchedVideosCount >= videos.length,
-      keywords: ['video', 'videos', 'watch', 'cartoon', 'cooking', 'crafts', 'nature', 'stories', 'clip', 'kitchen', 'gardening', 'mint', 'woodcutter', 'honeybees', 'ویڈیو', 'دیکھیں'],
-    },
-    {
-      id: 'learn' as const,
-      title: 'Learn',
-      urduTitle: 'علم حاصل کریں',
-      subtitle: 'Tiered Quizzes & Multipliers',
-      category: 'Quizzes',
-      badge: 'Up to 2.0x Multiplier',
-      emoji: '📚',
-      color: 'from-indigo-600 to-blue-600',
-      lightBg: 'bg-indigo-50',
-      border: 'border-indigo-200',
-      textColor: 'text-indigo-950',
-      progressText: `${completedQuizzesCount}/${quizzes.length} quizzes complete`,
-      progressUrdu: `${completedQuizzesCount}/${quizzes.length} کوئز مکمل`,
-      progressPct: Math.round((completedQuizzesCount / Math.max(quizzes.length, 1)) * 100),
-      isComplete: completedQuizzesCount >= quizzes.length,
-      keywords: ['quiz', 'quizzes', 'learn', 'knowledge', 'english', 'urdu', 'science', 'general', 'beginner', 'intermediate', 'advanced', 'difficulty', 'jasmine', 'chambeli', 'leap year', 'photosynthesis', 'پڑھیں', 'کوئز', 'علم', 'مشکل'],
-    },
-    {
-      id: 'play' as const,
-      title: 'Play',
-      urduTitle: 'کھیلیں اور جیتیں',
-      subtitle: 'Cute Non-Gambling Games',
-      category: 'Games',
-      badge: '+30 Pts',
-      emoji: '🎮',
-      color: 'from-purple-500 to-fuchsia-500',
-      lightBg: 'bg-purple-50',
-      border: 'border-purple-200',
-      textColor: 'text-purple-950',
-      progressText: `${gamesCompletedCount}/3 games played`,
-      progressUrdu: `${gamesCompletedCount}/3 گیمز کھیلے`,
-      progressPct: Math.round((gamesCompletedCount / 3) * 100),
-      isComplete: gamesCompletedCount >= 3,
-      keywords: ['game', 'games', 'mini-games', 'garden match', 'animal puzzle', 'rainbow memory', 'play', 'panda', 'rabbit', 'puppy', 'kitten', 'match', 'puzzle', 'memory', 'کھیل', 'گیم'],
-    },
-    {
-      id: 'wheel' as const,
-      title: 'Lucky Wheel',
-      urduTitle: 'لکی وہیل (انعامی چرخہ)',
-      subtitle: 'Daily Free Spin & Bonus Points',
-      category: 'Games',
-      badge: hasSpunWheelToday ? (effectiveUrdu ? 'مکمل' : 'Done') : '+100 Pts Jackpot',
-      emoji: '🎡',
-      color: 'from-fuchsia-600 via-pink-600 to-rose-600',
-      lightBg: 'bg-fuchsia-50',
-      border: 'border-fuchsia-200',
-      textColor: 'text-fuchsia-950',
-      progressText: hasSpunWheelToday ? '1/1 Spin used today' : '1 Free Spin ready!',
-      progressUrdu: hasSpunWheelToday ? 'آج کا اسپن مکمل ہو چکا ہے' : '1 مفت اسپن تیار ہے!',
-      progressPct: hasSpunWheelToday ? 100 : 0,
-      isComplete: hasSpunWheelToday,
-      keywords: ['wheel', 'lucky', 'spin', 'bonus', 'points', 'prize', 'jackpot', 'چرخہ', 'پہیہ', 'لکی وہیل', 'انعام', 'بونس'],
-    },
-    {
-      id: 'tasks' as const,
-      title: 'Tasks',
-      urduTitle: 'روزانہ کے ٹاسک',
-      subtitle: 'Approved Sponsored Pledges',
-      category: 'Tasks',
-      badge: '+35 Pts',
-      emoji: '📝',
-      color: 'from-amber-500 to-orange-500',
-      lightBg: 'bg-amber-50',
-      border: 'border-amber-200',
-      textColor: 'text-amber-950',
-      progressText: `${completedTasksCount}/${tasks.length} tasks complete`,
-      progressUrdu: `${completedTasksCount}/${tasks.length} ٹاسک مکمل`,
-      progressPct: Math.round((completedTasksCount / Math.max(tasks.length, 1)) * 100),
-      isComplete: completedTasksCount >= tasks.length,
-      keywords: ['task', 'tasks', 'sponsor', 'pledge', 'survey', 'daily', 'clean', 'health', 'water', 'hydration', 'password', 'security', 'craft feedback', 'ٹاسک', 'کام'],
-    },
-    {
-      id: 'invite' as const,
-      title: 'Invite Friends',
-      urduTitle: 'دوستوں کو مدعو کریں',
-      subtitle: 'Share JoyEarn (+100 Pts/friend)',
-      category: 'Earn',
-      badge: '+100 Pts',
-      emoji: '🎁',
-      color: 'from-fuchsia-600 to-pink-600',
-      lightBg: 'bg-fuchsia-50',
-      border: 'border-fuchsia-200',
-      textColor: 'text-fuchsia-950',
-      progressText: `${activeReferralsCount}/${Math.max(referrals.length, 3)} friends active`,
-      progressUrdu: `${activeReferralsCount}/${Math.max(referrals.length, 3)} دوست فعال`,
-      progressPct: Math.round((activeReferralsCount / Math.max(referrals.length, 3)) * 100),
-      isComplete: activeReferralsCount >= referrals.length,
-      keywords: ['invite', 'earn', 'referral', 'friend', 'bonus', 'share', 'code', 'sms', 'دعوت', 'دوست'],
-    },
-    {
-      id: 'wallet' as const,
-      title: 'Perks Store',
-      urduTitle: 'انعامی اسٹور',
-      subtitle: 'Unlock Themes, Boosters & Hints',
-      category: 'Wallet',
-      badge: `${points} Pts`,
-      emoji: '⭐',
-      color: 'from-amber-500 to-orange-500',
-      lightBg: 'bg-amber-50',
-      border: 'border-amber-200',
-      textColor: 'text-amber-950',
-      progressText: `${points} JoyPoints available`,
-      progressUrdu: `${points} پوائنٹس دستیاب`,
-      progressPct: 100,
-      isComplete: true,
-      keywords: ['wallet', 'perks', 'store', 'points', 'shop', 'themes', 'avatar', 'badge', 'powerups', 'پوائنٹس', 'اسٹور'],
-    },
-    {
-      id: 'offline' as const,
-      title: 'Watchlist',
-      urduTitle: 'محفوظ ویڈیوز',
-      subtitle: 'Bookmarked Family Learning',
-      category: 'Videos',
-      badge: `${offlineVideosCount} Saved`,
-      emoji: '📥',
-      color: 'from-cyan-600 to-blue-600',
-      lightBg: 'bg-cyan-50',
-      border: 'border-cyan-200',
-      textColor: 'text-cyan-950',
-      progressText: `${offlineVideosCount}/${videos.length} videos offline`,
-      progressUrdu: `${offlineVideosCount}/${videos.length} محفوظ`,
-      progressPct: Math.round((offlineVideosCount / Math.max(videos.length, 1)) * 100),
-      isComplete: offlineVideosCount >= videos.length,
-      keywords: ['offline', 'download', 'downloads', 'save', 'no wifi', 'data saver', 'videos', 'storage', 'mb', 'آف لائن'],
-    },
-    {
-      id: 'kids' as const,
-      title: 'Fun Zone',
-      urduTitle: 'فن زون',
-      subtitle: 'Creative Games & Phonics',
-      category: 'Fun',
-      badge: 'Safe & Clean',
-      emoji: '🎈',
-      color: 'from-amber-400 to-yellow-500',
-      lightBg: 'bg-yellow-50',
-      border: 'border-yellow-200',
-      textColor: 'text-yellow-950',
-      progressText: '4/6 creative zones ready',
-      progressUrdu: '4/6 زونز تیار',
-      progressPct: 67,
-      isComplete: false,
-      keywords: ['fun zone', 'fun', 'games', 'abc', 'phonics', 'draw', 'drawing', 'magic paint', 'urdu alphabet', 'حروف', 'numbers', 'counting', 'animal sounds', 'تفریح'],
-    },
-    {
-      id: 'garden' as const,
-      title: 'Virtual Garden',
-      urduTitle: 'باغیچہ',
-      subtitle: 'Water Flowers & Grow Trees',
-      category: 'Garden',
-      badge: 'Relax & Bloom',
-      emoji: '🌸',
-      color: 'from-emerald-500 to-teal-500',
-      lightBg: 'bg-emerald-50',
-      border: 'border-emerald-200',
-      textColor: 'text-emerald-950',
-      progressText: '3/4 flowers blooming',
-      progressUrdu: '3/4 پھول کھل گئے',
-      progressPct: 75,
-      isComplete: false,
-      keywords: ['garden', 'flower', 'tree', 'sunflower', 'rose', 'tulip', 'lavender', 'water', 'nature', 'plants', 'seeds', 'cosmetic', 'باغ', 'پھول'],
-    },
-  ];
-
-  const CATEGORY_TABS = [
-    { id: 'All', label: 'All', urduLabel: 'تمام', emoji: '🌟' },
-    { id: 'Videos', label: 'Videos', urduLabel: 'ویڈیوز', emoji: '📺' },
-    { id: 'Quizzes', label: 'Quizzes', urduLabel: 'کوئز', emoji: '📚' },
-    { id: 'Games', label: 'Games', urduLabel: 'گیمز', emoji: '🎮' },
-    { id: 'Tasks', label: 'Tasks', urduLabel: 'ٹاسک', emoji: '📝' },
-    { id: 'Fun', label: 'Fun Zone', urduLabel: 'تفریح', emoji: '🎈' },
-    { id: 'Wallet', label: 'Wallet', urduLabel: 'بٹوہ', emoji: '👛' },
-    { id: 'Garden', label: 'Garden', urduLabel: 'باغ', emoji: '🌸' },
-  ];
-
-  // Filtering cards based on search query and category
-  const filteredCards = ACTIVITY_CARDS.filter((card) => {
-    // Category filter check
-    const matchesCategory =
-      selectedCategory === 'All' ||
-      card.category.toLowerCase() === selectedCategory.toLowerCase();
-
-    if (!matchesCategory) return false;
-
-    // Search query check
-    if (!searchQuery.trim()) return true;
-
-    const q = searchQuery.toLowerCase().trim();
-    const inTitle = card.title.toLowerCase().includes(q);
-    const inUrdu = card.urduTitle?.toLowerCase().includes(q);
-    const inSubtitle = card.subtitle.toLowerCase().includes(q);
-    const inCategory = card.category.toLowerCase().includes(q);
-    const inKeywords = card.keywords?.some((k) => k.toLowerCase().includes(q));
-
-    // Also match specific tasks, videos, and quizzes related to this card
-    const inChildTasks =
-      card.id === 'tasks' &&
-      tasks.some(
-        (t) =>
-          t.title.toLowerCase().includes(q) ||
-          t.category.toLowerCase().includes(q) ||
-          t.sponsorName.toLowerCase().includes(q)
-      );
-
-    const inChildVideos =
-      (card.id === 'watch' || card.id === 'offline') &&
-      videos.some(
-        (v) =>
-          v.title.toLowerCase().includes(q) ||
-          v.category.toLowerCase().includes(q) ||
-          v.author.toLowerCase().includes(q)
-      );
-
-    const inChildQuizzes =
-      card.id === 'learn' &&
-      quizzes.some(
-        (qz) =>
-          qz.question.toLowerCase().includes(q) ||
-          qz.category.toLowerCase().includes(q) ||
-          (qz.urduTranslation && qz.urduTranslation.toLowerCase().includes(q))
-      );
-
-    return inTitle || inUrdu || inSubtitle || inCategory || inKeywords || inChildTasks || inChildVideos || inChildQuizzes;
-  });
-
-  // Direct hit matching items for quick jump
-  const directMatchingTasks = searchQuery.trim()
-    ? tasks.filter(
-        (t) =>
-          t.title.toLowerCase().includes(searchQuery.toLowerCase().trim()) ||
-          t.requirements.toLowerCase().includes(searchQuery.toLowerCase().trim())
-      )
-    : [];
-
-  const directMatchingVideos = searchQuery.trim()
-    ? videos.filter(
-        (v) =>
-          v.title.toLowerCase().includes(searchQuery.toLowerCase().trim()) ||
-          v.summary.toLowerCase().includes(searchQuery.toLowerCase().trim())
-      )
-    : [];
-
-  const directMatchingQuizzes = searchQuery.trim()
-    ? quizzes.filter(
-        (q) =>
-          q.question.toLowerCase().includes(searchQuery.toLowerCase().trim()) ||
-          q.category.toLowerCase().includes(searchQuery.toLowerCase().trim()) ||
-          (q.urduTranslation && q.urduTranslation.toLowerCase().includes(searchQuery.toLowerCase().trim()))
-      )
-    : [];
 
   // Compute verified Daily / Weekly / Lifetime analytics, structured Activity Tasks, and privacy-safe leaderboard
   // IMPORTANT: All Hooks MUST stay strictly above any conditional early returns to satisfy Rules of Hooks.
@@ -2406,6 +2070,7 @@ export default function App() {
             todayPoints: nextToday,
             totalEarned: nextTotal,
             streakDays: curStreak,
+            approvedBalanceUSD: approvedBalanceUsdRef.current,
             transactions: nextTxList,
           });
           return nextTxList;
@@ -2535,9 +2200,8 @@ export default function App() {
     handleSelectTab('tasks');
   }, [handleSelectTab]);
   const handleNotifOpenLearn = useCallback(() => {
-    setActiveModal(null);
-    handleSelectTab('learn');
-  }, [handleSelectTab]);
+    handleOpenLearn('daily_quiz', 'daily_quiz');
+  }, [handleOpenLearn]);
   const handleNotifClose = useCallback(() => setActiveModal(null), []);
   const handleOpenUpdateModal = useCallback(() => setIsUpdateModalOpen(true), []);
 
@@ -2655,7 +2319,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     soundService.playClick();
-                    const today = new Date().toISOString().slice(0, 10);
+                    const today = getLocalDateKey();
                     setNotifAcknowledgedDate(today);
                     try {
                       localStorage.setItem('joyearn_notif_last_viewed_date', today);
@@ -2763,7 +2427,14 @@ export default function App() {
                       <span>{effectiveUrdu ? 'موجودہ بیلنس' : 'Available Balance'}</span>
                     </span>
                     <div className="text-[38px] font-black leading-none mt-1.5 flex items-baseline gap-2 tabular-nums">
-                      <span>${(points / getConfiguredPointsPerDollar()).toFixed(2)}</span>
+                      <span>
+                        $
+                        {Math.max(
+                          approvedBalanceUSD,
+                          convertedDollarBalance,
+                          points / getConfiguredPointsPerDollar()
+                        ).toFixed(2)}
+                      </span>
                       <span className="text-base font-extrabold text-pink-100">USD</span>
                     </div>
                     <div className="text-[12.5px] text-white/95 font-bold mt-2 flex items-center gap-1">
@@ -2787,14 +2458,21 @@ export default function App() {
                 {/* Status indicator with $100 Minimum & Progress Bar */}
                 {(() => {
                   const activeRate = getConfiguredPointsPerDollar();
-                  const minPts = MIN_WITHDRAW_USD * activeRate;
-                  const shortfallUsd = Math.max(0, (minPts - points) / activeRate);
-                  const pct = Math.min(100, Math.max(points > 0 ? 3 : 0, Math.round((points / minPts) * 100)));
+                  const effectiveUsd = +Math.max(
+                    approvedBalanceUSD,
+                    convertedDollarBalance,
+                    points / activeRate
+                  ).toFixed(2);
+                  const shortfallUsd = Math.max(0, +(MIN_WITHDRAW_USD - effectiveUsd).toFixed(2));
+                  const pct = Math.min(
+                    100,
+                    Math.max(effectiveUsd > 0 || points > 0 ? 3 : 0, Math.round((effectiveUsd / MIN_WITHDRAW_USD) * 100))
+                  );
                   return (
                     <div className="pt-3 border-t border-white/25 space-y-2 text-xs text-white">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <span className="font-bold text-[12px]">
-                          {points >= minPts ? (
+                          {effectiveUsd >= MIN_WITHDRAW_USD ? (
                             <span className="text-emerald-200 font-extrabold">
                               ✓ {effectiveUrdu ? 'کیش آؤٹ کے لیے تیار ($100)' : 'Eligible for $100 Cash Out'}
                             </span>
@@ -2851,7 +2529,7 @@ export default function App() {
               </div>
             </section>
 
-            {/* 3. CORE ACTIVITIES — 4-COLUMN SOFT-PINK CARD GRID (MATCHES REFERENCE) */}
+            {/* 3. CORE ACTIVITIES — 3-COLUMN SOFT-PINK CARD GRID */}
             <section className="px-4 py-2.5 max-w-lg mx-auto w-full">
               <div className="flex items-center justify-between mb-3 px-0.5">
                 <div className="flex items-center gap-2">
@@ -2873,7 +2551,7 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-3 gap-2.5">
                 {/* Card 1: Watch Videos */}
                 <button
                   type="button"
@@ -2914,27 +2592,7 @@ export default function App() {
                   </span>
                 </button>
 
-                {/* Card 3: Play Ludo */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundService.playClick();
-                    setActiveModal('ludo');
-                  }}
-                  className="bg-[#fdf2f8] hover:bg-[#fce7f3] rounded-2xl px-1.5 py-3 border border-pink-100 shadow-2xs transition-all cursor-pointer tap-bounce flex flex-col items-center justify-between text-center gap-2"
-                >
-                  <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-500 to-blue-700 flex items-center justify-center shadow-sm">
-                    <Gamepad2 className="w-5 h-5 text-white" />
-                  </div>
-                  <span className="font-extrabold text-slate-900 text-[11.5px] leading-tight min-h-[28px] flex items-center">
-                    {effectiveUrdu ? 'لودو کھیلیں' : 'Play Ludo'}
-                  </span>
-                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-[#fbcfe8] text-[#9d174d] whitespace-nowrap">
-                    +50 Pts
-                  </span>
-                </button>
-
-                {/* Card 4: Brain Activity (Daily Quiz) */}
+                {/* Card 3: Brain Activity (Daily Quiz) */}
                 <button
                   type="button"
                   onClick={() => {
@@ -2953,49 +2611,6 @@ export default function App() {
                     +25 Pts
                   </span>
                 </button>
-              </div>
-            </section>
-
-            {/* 4. FREE SPIN PROMO BANNER (MATCHES REFERENCE — OPENS LUCKY BONUS WHEEL) */}
-            <section className="px-4 py-2 max-w-lg mx-auto w-full">
-              <div
-                onClick={() => {
-                  soundService.playClick();
-                  setActiveModal('wheel');
-                }}
-                className="relative overflow-hidden rounded-[24px] bg-gradient-to-r from-[#d9006c] via-[#ec0078] to-[#f472b6] px-5 py-4 text-white shadow-md shadow-pink-200/70 cursor-pointer tap-bounce flex items-center justify-between gap-3"
-              >
-                <div className="relative z-10 space-y-1.5">
-                  <h3 className="text-[22px] font-black italic leading-none tracking-tight text-white drop-shadow-xs">
-                    {effectiveUrdu ? 'فری اسپن' : 'Free Spin'}
-                  </h3>
-                  <p className="text-[13px] font-extrabold italic text-[#fde047]">
-                    {effectiveUrdu ? 'گھمائیں اور دلچسپ انعامات جیتیں!' : 'Spin & Win Exciting Rewards!'}
-                  </p>
-                  <div className="pt-1">
-                    <span className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-white text-[#9d174d] font-black text-xs shadow-sm">
-                      <span className="w-4 h-4 rounded-full bg-[#ec0078] flex items-center justify-center">
-                        <Play className="w-2.5 h-2.5 text-white fill-white ml-0.5" />
-                      </span>
-                      <span>{effectiveUrdu ? 'ابھی کھیلیں' : 'Play Now'}</span>
-                    </span>
-                  </div>
-                </div>
-
-                {/* Colorful Spin Wheel Visual */}
-                <div className="relative z-10 shrink-0 w-24 h-24 flex items-center justify-center">
-                  <div
-                    className="w-20 h-20 rounded-full border-4 border-yellow-300 shadow-lg flex items-center justify-center"
-                    style={{
-                      background:
-                        'conic-gradient(#facc15 0deg 60deg, #3b82f6 60deg 120deg, #a855f7 120deg 180deg, #ec4899 180deg 240deg, #ef4444 240deg 300deg, #22c55e 300deg 360deg)',
-                    }}
-                  >
-                    <div className="w-7 h-7 rounded-full bg-yellow-300 border-2 border-white shadow-sm flex items-center justify-center text-xs">
-                      ⭐
-                    </div>
-                  </div>
-                </div>
               </div>
             </section>
 
@@ -3123,237 +2738,7 @@ export default function App() {
           </div>
         </section>
 
-        {/* 5. JOYLUDO ROYAL & MINI-GAMES SPOTLIGHT BANNER */}
-        <section className="px-4 py-2 max-w-lg mx-auto w-full">
-          <div
-            onClick={() => {
-              soundService.playClick();
-              setActiveModal('ludo');
-            }}
-            className="bg-gradient-to-r from-rose-500 via-pink-600 to-amber-500 text-white rounded-3xl p-4 shadow-md hover:shadow-xl transition-all cursor-pointer tap-bounce border-2 border-amber-300 relative overflow-hidden group"
-          >
-            <div className="absolute top-0 right-0 bg-amber-400 text-amber-950 font-black text-[9.5px] px-3 py-0.5 rounded-bl-2xl uppercase tracking-wider shadow-xs">
-              👑 {effectiveUrdu ? 'نئی لودو شامل' : 'New Ludo Game'}
-            </div>
-
-            <div className="flex items-center gap-3.5">
-              <div className="w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center text-3xl shadow-inner group-hover:scale-110 transition-transform">
-                🎲
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2">
-                  <h3 className="font-black text-base text-white">
-                    JoyLudo Royal
-                  </h3>
-                  <span className="text-[10px] font-black bg-white text-rose-600 px-2 py-0.2 rounded-full shadow-xs">
-                    +100 Pts
-                  </span>
-                </div>
-                <p className="text-xs text-rose-100 mt-0.5 line-clamp-1">
-                  {effectiveUrdu
-                    ? 'اصلی ۱۵×۱۵ لودو • روبوٹ کے خلاف یا دوستوں کے ساتھ کھیلیں'
-                    : 'Classic 15x15 Ludo with 3D rolling dice & token cutting!'}
-                </p>
-                <div className="flex items-center gap-2 mt-2">
-                  <span className="text-[11px] font-black text-amber-200 group-hover:text-white transition-colors flex items-center gap-1">
-                    <span>{effectiveUrdu ? 'ابھی لودو کھیلیں' : 'Play Ludo Now'}</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </span>
-                  <span className="text-[10px] text-white/80 font-bold">
-                    • 100% Free
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* 6. BLOCK BLAST PUZZLE SPOTLIGHT BANNER */}
-        <section className="px-4 py-2 max-w-lg mx-auto w-full">
-          <div
-            onClick={() => {
-              soundService.playClick();
-              setActiveModal('block_blast');
-            }}
-            className="bg-gradient-to-r from-[#1d4ed8] via-[#0ea5e9] to-[#06b6d4] text-white rounded-3xl p-4 shadow-md hover:shadow-xl transition-all cursor-pointer tap-bounce border-2 border-cyan-300 relative overflow-hidden group"
-          >
-            <div className="absolute top-0 right-0 bg-cyan-300 text-slate-950 font-black text-[9.5px] px-3 py-0.5 rounded-bl-2xl uppercase tracking-wider shadow-xs">
-              🧩 {effectiveUrdu ? 'نیا پزل گیم' : 'New Puzzle Game'}
-            </div>
-
-            <div className="flex items-center gap-3.5">
-              <div className="w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center shadow-inner group-hover:scale-110 transition-transform border border-cyan-200/50">
-                <div className="grid grid-cols-2 gap-1 p-1.5">
-                  <span className="w-3.5 h-3.5 rounded-xs bg-gradient-to-br from-cyan-200 to-teal-500 border border-white/60 shadow-xs" />
-                  <span className="w-3.5 h-3.5 rounded-xs bg-gradient-to-br from-sky-200 to-cyan-500 border border-white/60 shadow-xs" />
-                  <span className="w-3.5 h-3.5 rounded-xs bg-gradient-to-br from-amber-200 to-amber-500 border border-white/60 shadow-xs" />
-                  <span className="w-3.5 h-3.5 rounded-xs bg-gradient-to-br from-teal-200 to-cyan-600 border border-white/60 shadow-xs" />
-                </div>
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2">
-                  <h3 className="font-black text-base text-white">
-                    Block Blast Puzzle
-                  </h3>
-                  <span className="text-[10px] font-black bg-white text-blue-700 px-2 py-0.2 rounded-full shadow-xs">
-                    8×8 Classic
-                  </span>
-                </div>
-                <p className="text-xs text-cyan-50 mt-0.5 line-clamp-1">
-                  {effectiveUrdu
-                    ? 'چمکدار بلاکس جوڑیں، لائنیں صاف کریں اور 3×3 ایکسٹرا اسپیس حاصل کریں!'
-                    : '3D turquoise blocks, row & column blasts, combos & 3×3 Extra Space rescue!'}
-                </p>
-                <div className="flex items-center gap-2 mt-2">
-                  <span className="text-[11px] font-black text-amber-200 group-hover:text-white transition-colors flex items-center gap-1">
-                    <span>{effectiveUrdu ? 'ابھی بلاک بلاسٹ کھیلیں' : 'Play Block Blast Now'}</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </span>
-                  <span className="text-[10px] text-white/85 font-bold">
-                    • Auto-Save
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* 6B. MESSY ROOM: FIND & SORT SPOTLIGHT BANNER */}
-        <section className="px-4 py-2 max-w-lg mx-auto w-full">
-          <div
-            onClick={() => {
-              soundService.playClick();
-              setActiveModal('messy_room');
-            }}
-            className="bg-gradient-to-r from-[#6D28D9] via-[#7C3AED] to-[#A855F7] text-white rounded-3xl p-4 shadow-md hover:shadow-xl transition-all cursor-pointer tap-bounce border-2 border-purple-300 relative overflow-hidden group"
-          >
-            <div className="absolute top-0 right-0 bg-amber-300 text-slate-950 font-black text-[9.5px] px-3 py-0.5 rounded-bl-2xl uppercase tracking-wider shadow-xs">
-              🛋️ {effectiveUrdu ? '205 لیولز' : '205 Levels'}
-            </div>
-
-            <div className="flex items-center gap-3.5">
-              <div className="w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center text-3xl shadow-inner group-hover:scale-110 transition-transform border border-purple-200/50">
-                🧺
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2">
-                  <h3 className="font-black text-base text-white">
-                    Messy Room – Find &amp; Sort
-                  </h3>
-                  <span className="text-[10px] font-black bg-white text-purple-800 px-2 py-0.2 rounded-full shadow-xs">
-                    10 Rooms
-                  </span>
-                </div>
-                <p className="text-xs text-purple-100 mt-0.5 line-clamp-1">
-                  {effectiveUrdu
-                    ? 'بکھری چیزیں ڈھونڈیں، پرپل باکسز میں ترتیب دیں اور 6 پاور اپس استعمال کریں!'
-                    : 'Find hidden objects, fill purple boxes, manage 7 slots & unlock 10 rooms!'}
-                </p>
-                <div className="flex items-center gap-2 mt-2">
-                  <span className="text-[11px] font-black text-amber-200 group-hover:text-white transition-colors flex items-center gap-1">
-                    <span>{effectiveUrdu ? 'ابھی کھیلیں' : 'Play Messy Room'}</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </span>
-                  <span className="text-[10px] text-white/85 font-bold">
-                    • 6 Power-Ups
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* 6C. CANNON BLAST 3D PHYSICS GAME BANNER */}
-        <section className="px-4 py-2 max-w-lg mx-auto w-full">
-          <div
-            onClick={() => {
-              soundService.playClick();
-              setActiveModal('cannon_blast');
-            }}
-            className="bg-gradient-to-r from-[#0F172A] via-[#1D4ED8] to-[#0284C7] text-white rounded-3xl p-4 shadow-md hover:shadow-xl transition-all cursor-pointer tap-bounce border-2 border-sky-300 relative overflow-hidden group"
-          >
-            <div className="absolute top-0 right-0 bg-amber-400 text-slate-950 font-black text-[9.5px] px-3 py-0.5 rounded-bl-2xl uppercase tracking-wider shadow-xs">
-              💣 {effectiveUrdu ? 'اصلی فزکس گیم' : '3D Physics'}
-            </div>
-
-            <div className="flex items-center gap-3.5">
-              <div className="w-14 h-14 rounded-2xl bg-white/15 backdrop-blur-xs flex items-center justify-center text-3xl shadow-inner group-hover:scale-110 transition-transform border border-sky-200/50">
-                🎯
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2">
-                  <h3 className="font-black text-base text-white">
-                    Cannon Blast 3D
-                  </h3>
-                  <span className="text-[10px] font-black bg-white text-blue-900 px-2 py-0.2 rounded-full shadow-xs">
-                    105 Levels
-                  </span>
-                </div>
-                <p className="text-xs text-sky-100 mt-0.5 line-clamp-1">
-                  {effectiveUrdu
-                    ? 'توپ کا نشانہ لگائیں، گولے چلائیں اور نیلے بلاکس کے ٹاور گرا دیں!'
-                    : 'Aim, shoot real physics cannonballs, topple towers & blast TNT barrels!'}
-                </p>
-                <div className="flex items-center gap-2 mt-2">
-                  <span className="text-[11px] font-black text-amber-200 group-hover:text-white transition-colors flex items-center gap-1">
-                    <span>{effectiveUrdu ? 'ابھی توپ چلائیں' : 'Play Cannon Blast'}</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </span>
-                  <span className="text-[10px] text-white/85 font-bold">
-                    • Matter.js Physics
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-
-
-        {/* 6D. TREASURE MAZE ESCAPE SPOTLIGHT BANNER */}
-        <section className="px-4 py-2 max-w-lg mx-auto w-full">
-          <div
-            onClick={() => {
-              soundService.playClick();
-              setActiveModal('treasure_maze');
-            }}
-            className="bg-gradient-to-r from-[#2e1065] via-[#4c1d95] to-[#6d28d9] text-white rounded-3xl p-4 shadow-md hover:shadow-xl transition-all cursor-pointer tap-bounce border-2 border-amber-300 relative overflow-hidden group"
-          >
-            <div className="absolute top-0 right-0 bg-amber-300 text-slate-950 font-black text-[9.5px] px-3 py-0.5 rounded-bl-2xl uppercase tracking-wider shadow-xs">
-              🗝️ {effectiveUrdu ? '120+ لیولز' : '120+ Mazes'}
-            </div>
-
-            <div className="flex items-center gap-3.5">
-              <div className="w-14 h-14 rounded-2xl bg-white/15 backdrop-blur-xs flex items-center justify-center text-3xl shadow-inner group-hover:scale-110 transition-transform border border-amber-200/50">
-                🗝️
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2">
-                  <h3 className="font-black text-base text-white">
-                    Treasure Maze Escape
-                  </h3>
-                  <span className="text-[10px] font-black bg-amber-300 text-slate-950 px-2 py-0.2 rounded-full shadow-xs">
-                    Up to 500 Pts
-                  </span>
-                </div>
-                <p className="text-xs text-purple-100 mt-0.5 line-clamp-1">
-                  {effectiveUrdu
-                    ? 'چابیاں تلاش کریں، خزانے کے صندوق کھولیں اور جادوئی بھول بھلیاں پار کریں!'
-                    : 'Find keys, solve puzzles, unlock treasure chests & complete Daily Maze tasks!'}
-                </p>
-                <div className="flex items-center gap-2 mt-2">
-                  <span className="text-[11px] font-black text-amber-200 group-hover:text-white transition-colors flex items-center gap-1">
-                    <span>{effectiveUrdu ? 'ابھی کھیلیں' : 'Play Treasure Maze'}</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </span>
-                  <span className="text-[10px] text-white/85 font-bold">
-                    • Non-Cash Rewards
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
+        {/* Games live exclusively inside the dedicated Games tab (GamesPage) */}
 
         {/* 7. COMMUNITY VLOGS FEATURE BANNER */}
         <section className="px-4 py-2 max-w-lg mx-auto w-full">
@@ -3476,7 +2861,7 @@ export default function App() {
               isModal={false}
               refreshTrigger={vlogsRefreshTrigger}
               onOpenNotifications={() => {
-                const today = new Date().toISOString().slice(0, 10);
+                const today = getLocalDateKey();
                 setNotifAcknowledgedDate(today);
                 try {
                   localStorage.setItem('joyearn_notif_last_viewed_date', today);
@@ -3490,40 +2875,20 @@ export default function App() {
           </div>
         )}
 
-        {/* DEDICATED LEARN EDUCATIONAL PAGE */}
-        {activeTab === 'learn' && (
-          <LearnPage
-            quizzes={quizzes}
-            onEarnPoints={handleEarnPoints}
-            onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
+        {/* DEDICATED JOYEARN GAMES DIRECTORY PAGE */}
+        {activeTab === 'games' && (
+          <GamesPage
             seniorMode={effectiveUrdu}
-            completedQuizIds={completedQuizIds}
-            onCompleteQuiz={(quizId) => {
-              setCompletedQuizIds((prev) => (prev.includes(quizId) ? prev : [...prev, quizId]));
-              if (isDailyQuizCompletedToday()) {
-                markMandatoryTaskDone('daily_quiz');
-              }
-            }}
-            onDailyQuizCompleted={() => {
-              setQuizStreakFireAnim(true);
-              soundService.playStreakFlame();
-              soundService.playFanfare();
-              hapticService.heavy();
-              markMandatoryTaskDone('daily_quiz');
-              setTimeout(() => setQuizStreakFireAnim(false), 8500);
-            }}
-            streakDays={streakDays}
-            onBackToHome={() => handleSelectTab('home')}
-            initialSection={learnNavTarget.section}
-            initialView={learnNavTarget.view}
-            navigationTrigger={learnNavTarget.reqId}
-            userName={userName}
             userUid={currentUser?.uid || 'local'}
-            totalPoints={totalJoyPointsEarned}
-            onTriggerConfetti={handleTriggerConfetti}
+            userEmail={currentUser?.email}
             currentUser={currentUser}
+            points={points}
+            hasAdFree={hasAdFree}
+            reducedMotion={reducedMotion}
+            onBackToHome={() => handleSelectTab('home')}
+            onOpenWallet={() => handleSelectTab('wallet')}
             onOpenNotifications={() => {
-              const today = new Date().toISOString().slice(0, 10);
+              const today = getLocalDateKey();
               setNotifAcknowledgedDate(today);
               try {
                 localStorage.setItem('joyearn_notif_last_viewed_date', today);
@@ -3532,7 +2897,14 @@ export default function App() {
             }}
             onOpenProfile={() => setActiveModal('settings')}
             unreadNotificationCount={totalBellBadgeCount}
-            hasAdFree={hasAdFree}
+            gameProgressVersion={gameProgressVersion}
+            onLaunchStandaloneGame={(target) => {
+              openModalWithHistory(target);
+            }}
+            onLaunchMiniGame={(miniTab) => {
+              setMiniGameInitialTab(miniTab);
+              openModalWithHistory('play');
+            }}
           />
         )}
 
@@ -3571,7 +2943,7 @@ export default function App() {
               onBackToHome={() => handleSelectTab('home')}
               currentUser={currentUser}
               onOpenNotifications={() => {
-                const today = new Date().toISOString().slice(0, 10);
+                const today = getLocalDateKey();
                 setNotifAcknowledgedDate(today);
                 try {
                   localStorage.setItem('joyearn_notif_last_viewed_date', today);
@@ -3582,7 +2954,6 @@ export default function App() {
               unreadNotificationCount={totalBellBadgeCount}
               onOpenInvite={() => setActiveModal('invite')}
               onTaskMonetization={triggerPostTaskAd}
-              onOpenRewardedAd={() => setShowTasksRewardedModal(true)}
               activityTasks={activityTasks}
               gameTasks={unifiedGameTasks}
               onLaunchGame={handleLaunchGameFromTask}
@@ -3601,7 +2972,7 @@ export default function App() {
                 } else if (task.actionTab === 'vlogs') {
                   handleSelectTab('vlogs', 'vlogs');
                 } else if (task.actionTab === 'games') {
-                  setActiveModal('ludo');
+                  handleSelectTab('games');
                 } else if (task.actionTab === 'home') {
                   const todayKey = getLocalDateKey();
                   const checkinReward = Math.max(10, appSettings.points?.dailyCheckinPoints || 50);
@@ -3635,6 +3006,7 @@ export default function App() {
             totalJoyPointsEarned={totalJoyPointsEarned}
             activityXp={activityXp}
             convertedDollarBalance={convertedDollarBalance}
+            approvedBalanceUSD={approvedBalanceUSD}
             completedTasksCount={completedTasksCount}
             transactions={transactions}
             onEarnPoints={handleRecordActivityXp}
@@ -3660,6 +3032,54 @@ export default function App() {
         )}
 
         {/* ACTIVE MODAL OVERLAYS (Non-tab dialogues) */}
+
+        {/* Preserved Full Learn Educational Center Overlay (Alphabet A-Z, 1-100, Bioscience, Quizzes) */}
+        {activeModal === 'learn' && (
+          <div className="fixed inset-0 z-50 bg-slate-50 dark:bg-slate-950 overflow-y-auto">
+            <LearnPage
+              quizzes={quizzes}
+              onEarnPoints={handleEarnPoints}
+              onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
+              seniorMode={effectiveUrdu}
+              completedQuizIds={completedQuizIds}
+              onCompleteQuiz={(quizId) => {
+                setCompletedQuizIds((prev) => (prev.includes(quizId) ? prev : [...prev, quizId]));
+                if (isDailyQuizCompletedToday()) {
+                  markMandatoryTaskDone('daily_quiz');
+                }
+              }}
+              onDailyQuizCompleted={() => {
+                setQuizStreakFireAnim(true);
+                soundService.playStreakFlame();
+                soundService.playFanfare();
+                hapticService.heavy();
+                markMandatoryTaskDone('daily_quiz');
+                setTimeout(() => setQuizStreakFireAnim(false), 8500);
+              }}
+              streakDays={streakDays}
+              onBackToHome={() => setActiveModal(null)}
+              initialSection={learnNavTarget.section}
+              initialView={learnNavTarget.view}
+              navigationTrigger={learnNavTarget.reqId}
+              userName={userName}
+              userUid={currentUser?.uid || 'local'}
+              totalPoints={totalJoyPointsEarned}
+              onTriggerConfetti={handleTriggerConfetti}
+              currentUser={currentUser}
+              onOpenNotifications={() => {
+                const today = getLocalDateKey();
+                setNotifAcknowledgedDate(today);
+                try {
+                  localStorage.setItem('joyearn_notif_last_viewed_date', today);
+                } catch {}
+                setActiveModal('notifications');
+              }}
+              onOpenProfile={() => setActiveModal('settings')}
+              unreadNotificationCount={totalBellBadgeCount}
+              hasAdFree={hasAdFree}
+            />
+          </div>
+        )}
 
         {activeModal === 'play' && (
           <MiniGames
@@ -3827,15 +3247,12 @@ export default function App() {
             streakDays={streakDays}
             hasAdFree={hasAdFree}
             onOpenLearn={() => {
-              setActiveModal(null);
-              handleSelectTab('learn');
+              handleOpenLearn('daily_quiz', 'browse');
             }}
             onOpenWatch={() => {
               setActiveModal(null);
               handleSelectTab('vlogs', 'videos');
             }}
-            onOpenSpin={() => setActiveModal('wheel')}
-            onOpenScratch={() => setActiveModal('play')}
             onOpenWallet={() => {
               setActiveModal(null);
               handleSelectTab('wallet');
@@ -3912,7 +3329,7 @@ export default function App() {
             isModal={true}
             refreshTrigger={vlogsRefreshTrigger}
             onOpenNotifications={() => {
-              const today = new Date().toISOString().slice(0, 10);
+              const today = getLocalDateKey();
               setNotifAcknowledgedDate(today);
               try {
                 localStorage.setItem('joyearn_notif_last_viewed_date', today);
@@ -3981,7 +3398,7 @@ export default function App() {
           />
         )}
 
-        {/* Play Store App Rating Modal (Triggers after 5 completed activities; 0 cash/point bonus) */}
+        {/* Play Store App Rating Modal (Opened manually from Settings) */}
         {showRateModal && (
           <AppRateModal
             onClose={() => setShowRateModal(false)}
@@ -4003,102 +3420,37 @@ export default function App() {
           onUnreadCountChange={setUnreadNotifCount}
           streakDays={streakDays}
           userUid={currentUser?.uid}
-          isLearningSessionActive={activeTab === 'learn'}
+          isLearningSessionActive={activeModal === 'learn'}
           appUpdateEval={appUpdateEval}
           onOpenAppUpdateModal={handleOpenUpdateModal}
         />
+      </div>
 
-        {/* ANDROID RECENTS / APP INFO SWITCHER SHEET */}
-        {showRecentsSheet && (
-          <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-xs p-3">
-            <div className="bg-slate-900 text-white rounded-3xl w-full max-w-md p-4 space-y-3 shadow-2xl border-t border-white/20 animate-bounce-subtle">
-              <div className="w-12 h-1 bg-white/30 rounded-full mx-auto" />
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-rose-500 to-amber-500 flex items-center justify-center text-lg">
-                    {theme.mascot}
-                  </div>
-                  <div>
-                    <h3 className="font-extrabold text-sm">JoyEarn Global App</h3>
-                    <p className="text-[10px] text-gray-400">Running v{APP_VERSION} • Android 14 Material</p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setShowRecentsSheet(false)}
-                  className="text-xs bg-white/10 hover:bg-white/20 px-3 py-1.5 rounded-full font-bold"
-                >
-                  Close
-                </button>
-              </div>
-
-              {/* Running App Overview Cards */}
-              <div className="bg-slate-800/80 rounded-2xl p-3 border border-slate-700 space-y-2 text-xs">
-                <div className="flex items-center justify-between text-[11px] text-gray-300">
-                  <span>System Memory:</span>
-                  <strong className="text-emerald-400">12.4 MB (Smooth 60 FPS)</strong>
-                </div>
-                <div className="flex items-center justify-between text-[11px] text-gray-300">
-                  <span>Google Play Protect:</span>
-                  <strong className="text-emerald-400">✓ Verified Safe (0 Threats)</strong>
-                </div>
-                <div className="flex items-center justify-between text-[11px] text-gray-300">
-                  <span>Payment Gateway:</span>
-                  <strong className="text-amber-400">Google Play Billing (USD)</strong>
-                </div>
-                <div className="flex items-center justify-between text-[11px] text-gray-300">
-                  <span>Offline Storage:</span>
-                  <strong className="text-blue-400">Active (Play without WiFi)</strong>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  onClick={() => {
-                    setShowRecentsSheet(false);
-                    setShowInstallModal(true);
-                  }}
-                  className="py-2.5 bg-gradient-to-r from-rose-500 to-pink-500 rounded-xl text-xs font-bold tap-bounce text-center"
-                >
-                  Install Android App
-                </button>
-                <button
-                  onClick={() => {
-                    setShowRecentsSheet(false);
-                    handleAndroidHome();
-                  }}
-                  className="py-2.5 bg-slate-800 border border-slate-700 hover:bg-slate-700 rounded-xl text-xs font-bold tap-bounce text-center"
-                >
-                  Return to App
-                </button>
-              </div>
+      {/* FIXED ANDROID MATERIAL 3 BOTTOM NAVIGATION BAR + PERSISTENT VOICE PLAYBACK BAR (Hidden on Games Screen per design) */}
+      {activeTab !== 'games' && (
+        <div className="fixed bottom-0 left-0 right-0 z-40">
+          <div className="max-w-md mx-auto">
+            <VoicePlaybackBar />
+          </div>
+          <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-pink-100 dark:border-slate-800 shadow-2xl">
+            <div className="max-w-md mx-auto">
+              <AndroidBottomNav
+                activeTab={activeTab}
+                onSelectTab={(tab) => {
+                  if (tab === 'vlogs') {
+                    handleSelectTab('vlogs', 'videos');
+                    return;
+                  }
+                  handleSelectTab(tab as NavTab);
+                }}
+                seniorMode={effectiveUrdu}
+                uncompletedTasksCount={uncompletedTasksCount}
+                reducedMotion={reducedMotion}
+              />
             </div>
           </div>
-        )}
-      </div>
-
-      {/* FIXED ANDROID MATERIAL 3 BOTTOM NAVIGATION BAR + PERSISTENT VOICE PLAYBACK BAR */}
-      <div className="fixed bottom-0 left-0 right-0 z-40">
-        <div className="max-w-md mx-auto">
-          <VoicePlaybackBar />
         </div>
-        <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-pink-100 dark:border-slate-800 shadow-2xl">
-          <div className="max-w-md mx-auto">
-            <AndroidBottomNav
-              activeTab={activeTab}
-              onSelectTab={(tab) => {
-                if (tab === 'vlogs') {
-                  handleSelectTab('vlogs', 'videos');
-                  return;
-                }
-                handleSelectTab(tab as NavTab);
-              }}
-              seniorMode={effectiveUrdu}
-              uncompletedTasksCount={uncompletedTasksCount}
-              reducedMotion={reducedMotion}
-            />
-          </div>
-        </div>
-      </div>
+      )}
 
       {/* Vlogs In-App Video Camera Modal */}
       <CameraStudioModal
@@ -4175,11 +3527,6 @@ export default function App() {
         />
       )}
 
-      {/* First-Time Tutorial Coach-Mark Tooltip Overlay */}
-      <FirstTimeTutorialOverlay
-        seniorMode={effectiveUrdu}
-      />
-
       {/* Sponsor Advertise With Us Modal */}
       <SponsorAdvertiseModal
         isOpen={showAdvertiseModal}
@@ -4194,21 +3541,6 @@ export default function App() {
         onClose={() => setShowFeatureExitInterstitial(false)}
         seniorMode={effectiveUrdu}
         userEmail={currentUser?.email}
-      />
-
-      {/* Verified Rewarded Ad Modal launched from TasksPage */}
-      <AdMobRewardedModal
-        isOpen={showTasksRewardedModal}
-        onClose={() => setShowTasksRewardedModal(false)}
-        onRewardEarned={(_pts, verified) => {
-          if (verified?.sdkVerified) {
-            void handleEarnVerifiedRewardedPoint(verified);
-          }
-        }}
-        format="rewarded"
-        placement="tasks_watch_ad"
-        userUid={currentUser?.uid || null}
-        seniorMode={effectiveUrdu}
       />
 
       {/* Engagement Hub Modals (Levels/Shield, Knowledge Album, 30-Day Courses, Weekly Challenge, Event Quizzes) */}

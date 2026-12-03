@@ -9,10 +9,10 @@ export const MIN_ACCOUNT_AGE_DAYS = 7;
 export const MIN_ACTIVE_DAYS_TO_WITHDRAW = 15;
 export const PAYOUT_REVIEW_TEXT = 'up to 7 days';
 
-// Fixed Production Conversion Rate:
-// 1 successfully completed & verified Rewarded Ad = 1 eligible point
-// 10,000 eligible points = $1.00 USD (20k = $2, 50k = $5, 100k = $10)
-export const ELIGIBLE_POINTS_PER_REWARDED_AD = 1;
+// Fixed Production Conversion Rate for Existing Saved Balances:
+// Ads NEVER grant cash, dollars, or withdrawable points (non-cash in-app perks only).
+// Existing saved JoyPoints / USD balances remain preserved at 10,000 verified points = $1.00 USD.
+export const ELIGIBLE_POINTS_PER_REWARDED_AD = 0;
 export const MIN_POINTS_PER_DOLLAR = 10000;
 export const MAX_POINTS_PER_DOLLAR = 10000;
 export const DEFAULT_POINTS_PER_DOLLAR = 10000;
@@ -91,13 +91,13 @@ export const DAILY_MAX_POINTS = 2500; // Anti-cheat ceiling per day
 
 // Accurate production reward notices
 export const MANDATORY_REWARDS_NOTICE =
-  '1 completed & verified Rewarded Ad = 1 eligible point. 10,000 eligible points = $1.00 USD. Withdrawals require admin verification of EasyPaisa, JazzCash, Bank, or PayPal details.';
+  'Rewarded Ads unlock optional non-cash in-app perks only (Quiz Hints, Extra Spins, Game Boosters) and grant 0 wallet points and $0.00 cash. Existing saved JoyPoints and approved USD balances remain protected; minimum withdrawal is $100.00 USD (10,000 verified points = $1.00 USD) subject to manual verification of EasyPaisa, JazzCash, Bank, or PayPal details.';
 
 export const POOL_REVENUE_NOTICE =
-  'Only verified completed Rewarded Ads grant eligible points (10,000 eligible points = $1.00 USD). Non-ad games, quizzes, check-ins, and videos award Activity XP only.';
+  'Watching ads never mints wallet points or cash ($0.00). Payouts apply only to existing verified/approved balances ($100.00 USD minimum) after manual admin review.';
 
 export const UNPUBLISHED_MONTH_NOTICE =
-  'Dollar balance only increases when 10,000 verified eligible points are converted ($1.00 USD per 10,000 eligible points).';
+  'Rewarded Ads unlock non-cash in-app perks only. Existing saved user points and USD balances remain protected.';
 
 export const PAYOUT_REVIEW_NOTICE =
   `Withdrawals are reviewed manually by admin and paid within ${PAYOUT_REVIEW_TEXT}.`;

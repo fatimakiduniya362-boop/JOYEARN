@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { ShieldCheck, Lock, Volume2, VolumeX, Sparkles, RefreshCw, Palette } from 'lucide-react';
+import { Lock, Volume2, VolumeX, RefreshCw } from 'lucide-react';
 import { soundService } from '../services/soundService';
 
 interface FunZoneProps {
@@ -9,7 +9,6 @@ interface FunZoneProps {
 
 export const FunZone: React.FC<FunZoneProps> = ({ onClose, seniorMode }) => {
   const [activeTab, setActiveTab] = useState<'home' | 'alphabet' | 'numbers' | 'urdu' | 'drawing' | 'animals'>('home');
-  const [guardianLocked, setGuardianLocked] = useState(true);
   const [pinInput, setPinInput] = useState('');
   const [showPinDialog, setShowPinDialog] = useState(false);
   const [pinFeedback, setPinFeedback] = useState<{ message: string; isError: boolean } | null>(null);
@@ -141,7 +140,7 @@ export const FunZone: React.FC<FunZoneProps> = ({ onClose, seniorMode }) => {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 overflow-y-auto">
-      <div className="bg-white rounded-3xl w-full max-w-lg shadow-2xl border-4 border-amber-300 overflow-hidden flex flex-col my-auto max-h-[92vh]">
+      <div className="bg-white rounded-3xl w-full max-w-lg shadow-2xl border-4 border-amber-300 overflow-hidden flex flex-col my-auto max-h-[92vh] animate-arcade-screen-in">
         {/* Top Header */}
         <div className="bg-gradient-to-r from-amber-400 via-pink-400 to-rose-400 p-4 flex items-center justify-between text-white shrink-0 shadow-sm">
           <div className="flex items-center gap-2">

@@ -1,15 +1,9 @@
 import React from 'react';
 import {
-  Calendar,
   CheckCircle2,
-  XCircle,
   Flame,
-  Award,
-  Sparkles,
   X,
-  Target,
-  ShieldCheck,
-  ChevronRight
+  Target
 } from 'lucide-react';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';
@@ -29,7 +23,6 @@ export const DailyGoalsCalendarModal: React.FC<DailyGoalsCalendarModalProps> = (
   todayActivitiesCount,
   seniorMode = false,
 }) => {
-  const { light } = useHaptics();
 
   if (!isOpen) return null;
 

@@ -1,5 +1,5 @@
 import React from 'react';
-import { History, RotateCcw, Play, CheckCircle2, Trash2 } from 'lucide-react';
+import { History, RotateCcw, Play, Trash2 } from 'lucide-react';
 import { VideoContent } from '../types';
 import { VideoThumbnail } from './VideoThumbnail';
 import { soundService } from '../services/soundService';

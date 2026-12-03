@@ -192,6 +192,86 @@ export function findMatchingCameraDevice(
 
 export interface NativeAndroidBridge {
   openNativeCamera?: (mode: 'photo' | 'video', facing: 'user' | 'environment') => void;
+  getCameraPermissionStatus?: () => string;
+  openAppSettings?: () => boolean | void;
+}
+
+const CAMERA_PERM_FLAG_KEY = 'joyearn_camera_perm_status';
+
+export function readPersistedCameraPermissionFlag():
+  | 'denied'
+  | 'permanently_blocked'
+  | 'granted'
+  | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = localStorage.getItem(CAMERA_PERM_FLAG_KEY);
+    if (val === 'denied' || val === 'permanently_blocked' || val === 'granted') {
+      return val;
+    }
+  } catch {}
+  return null;
+}
+
+export function writePersistedCameraPermissionFlag(
+  state: 'denied' | 'permanently_blocked' | 'granted' | null
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!state) {
+      localStorage.removeItem(CAMERA_PERM_FLAG_KEY);
+    } else {
+      localStorage.setItem(CAMERA_PERM_FLAG_KEY, state);
+    }
+  } catch {}
+}
+
+export function getNativeCameraPermissionBridgeStatus():
+  | 'granted'
+  | 'denied'
+  | 'permanently_blocked'
+  | 'not_requested'
+  | 'unavailable' {
+  if (typeof window === 'undefined') return 'unavailable';
+  const win = window as unknown as {
+    AndroidCameraBridge?: NativeAndroidBridge;
+    JoyEarnNativeCamera?: NativeAndroidBridge;
+  };
+  const bridge = win.AndroidCameraBridge || win.JoyEarnNativeCamera;
+  if (bridge && typeof bridge.getCameraPermissionStatus === 'function') {
+    try {
+      const status = String(bridge.getCameraPermissionStatus() || '').trim();
+      if (
+        status === 'granted' ||
+        status === 'denied' ||
+        status === 'permanently_blocked' ||
+        status === 'not_requested'
+      ) {
+        return status;
+      }
+    } catch {
+      return 'unavailable';
+    }
+  }
+  return 'unavailable';
+}
+
+export function openNativeAppSettings(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as unknown as {
+    AndroidCameraBridge?: NativeAndroidBridge;
+    JoyEarnNativeCamera?: NativeAndroidBridge;
+  };
+  const bridge = win.AndroidCameraBridge || win.JoyEarnNativeCamera;
+  if (bridge && typeof bridge.openAppSettings === 'function') {
+    try {
+      const res = bridge.openAppSettings();
+      return res !== false;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export function openNativeAndroidCameraBridge(
@@ -261,6 +341,18 @@ export function getOptimalCameraCanvasDimensions(
 export async function queryBrowserPermission(
   name: 'camera' | 'microphone'
 ): Promise<'granted' | 'denied' | 'prompt' | 'unknown'> {
+  if (name === 'camera') {
+    const nativeStatus = getNativeCameraPermissionBridgeStatus();
+    if (nativeStatus === 'granted') {
+      writePersistedCameraPermissionFlag('granted');
+      return 'granted';
+    }
+    if (nativeStatus === 'permanently_blocked' || nativeStatus === 'denied') {
+      writePersistedCameraPermissionFlag(nativeStatus);
+      return 'denied';
+    }
+  }
+
   if (
     typeof navigator === 'undefined' ||
     !navigator.permissions ||
@@ -271,6 +363,10 @@ export async function queryBrowserPermission(
   try {
     const status = await navigator.permissions.query({ name: name as PermissionName });
     if (status.state === 'granted' || status.state === 'denied' || status.state === 'prompt') {
+      if (name === 'camera') {
+        if (status.state === 'granted') writePersistedCameraPermissionFlag('granted');
+        else if (status.state === 'denied') writePersistedCameraPermissionFlag('permanently_blocked');
+      }
       return status.state;
     }
     return 'unknown';
@@ -313,26 +409,31 @@ export function classifyCameraError(
   }
 
   if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
-    const isBlocked = opts.browserPermState === 'denied';
+    const nativeStatus = getNativeCameraPermissionBridgeStatus();
+    const persisted = readPersistedCameraPermissionFlag();
+    const isBlocked =
+      nativeStatus === 'permanently_blocked' ||
+      persisted === 'permanently_blocked' ||
+      opts.browserPermState === 'denied';
     if (isBlocked) {
       return {
         state: 'permanently_blocked',
         title: 'Camera Permission Blocked',
         message: opts.env.isEmbeddedIframe
-          ? 'Camera permission is blocked in this browser or preview frame. Allow Camera in browser site settings (or open JoyEarn in a full browser tab), then tap Retry — or use Open Device Camera (Native) below.'
-          : 'Camera permission is currently blocked in browser or Android settings. Enable Camera access and tap "Allow & Retry Camera Access".',
+          ? 'Camera permission is blocked in this browser or preview frame. Open App/Site Settings to enable Camera, then return here.'
+          : 'Camera permission is blocked. Open App Settings to allow Camera access, and the preview will resume automatically when you return.',
         settingsGuidance: opts.env.isAndroid
-          ? 'Android Settings -> Apps -> Chrome / JoyEarn -> Permissions -> Camera & Microphone -> Allow, then return here and tap Retry.'
+          ? 'Tap "Open App Settings" -> Permissions -> Camera -> Allow, then return to JoyEarn.'
           : 'Click the lock/site-settings icon in the address bar -> Camera -> Allow, then tap Retry.',
       };
     }
     return {
       state: 'denied',
-      title: 'Allow Camera Permission',
+      title: 'Camera Permission Needed',
       message:
-        'Camera permission was dismissed or denied. Tap "Allow & Retry Camera Access" and choose Allow when prompted — or use Open Device Camera (Native) below.',
+        'Camera access was denied. Tap "Grant Camera Permission" to try once more, or open App Settings if prompts no longer appear.',
       settingsGuidance: opts.env.isAndroid
-        ? 'If no prompt appears, open Android Settings -> Apps -> Chrome / JoyEarn -> Permissions -> Camera -> Allow.'
+        ? 'You can also tap "Open App Settings" -> Permissions -> Camera -> Allow.'
         : undefined,
     };
   }

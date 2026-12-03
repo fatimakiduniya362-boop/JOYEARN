@@ -23,10 +23,13 @@
 -keep class com.joyearn.rewards.learning.JoyEarnApplication { *; }
 -keep class com.joyearn.rewards.learning.MainActivity { *; }
 -keep class com.joyearn.rewards.learning.JoyEarnWebViewActivity { *; }
+-keep class com.joyearn.rewards.learning.JoyEarnWebViewActivity$* { *; }
 -keep class com.joyearn.rewards.learning.JoyEarnAdsController { *; }
+-keep class com.joyearn.rewards.learning.JoyEarnAdsController$* { *; }
 -keep class com.joyearn.rewards.learning.AndroidAdMobBridge { *; }
 -keep class com.joyearn.rewards.learning.NativeCameraActivity { *; }
 -keep class com.joyearn.rewards.learning.JoyEarnWebChromeClient { *; }
+-keep class com.joyearn.rewards.learning.JoyEarnWebChromeClient$* { *; }
 
 # Preserve CameraX & Camera2 implementation classes under R8
 -keep class androidx.camera.** { *; }

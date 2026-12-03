@@ -71,7 +71,7 @@ export interface LocalPointsVault {
   totalEarned: number;
   streakDays: number;
   approvedBalanceUSD: number;
-  // Verified Eligible Reward Points (ONLY from completed, SDK-verified Rewarded Ads: 1 ad = 1 pt; 10,000 pts = $1.00)
+  // Saved Eligible Points from legacy balances (strictly preserved; new ads earn 0 points / $0.00)
   eligiblePoints: number;
   totalEligiblePointsEarned: number;
   convertedDollarBalance: number;
@@ -107,6 +107,7 @@ export interface AtomicTxResult {
   eligiblePoints?: number;
   totalEligiblePointsEarned?: number;
   convertedDollarBalance?: number;
+  approvedBalanceUSD?: number;
   dollarsConvertedNow?: number;
   taskPoints?: number;
   activityXp?: number;
@@ -293,33 +294,8 @@ function applyCategoryBalances(
       referralTxs = [entry, ...referralTxs.filter((t) => t.txId !== entry.txId)].slice(0, 200);
     }
   } else if (category === 'verified_rewarded_ad') {
-    if (cleanDelta === ELIGIBLE_POINTS_PER_REWARDED_AD) {
-      eligiblePoints += ELIGIBLE_POINTS_PER_REWARDED_AD;
-      totalEligiblePointsEarned += ELIGIBLE_POINTS_PER_REWARDED_AD;
-      const conv = evaluateDollarConversion(eligiblePoints, conversionThresholdOverride);
-      if (conv.dollarsEarned > 0) {
-        const nextConversionIndex = conversionCount + 1;
-        const conversionId = sanitizeTxId(
-          `conv_${vault.uid}_${nextConversionIndex}_${conv.thresholdUsed}_${entry.txId}`
-        );
-        if (!conversionTxs.some((c) => c.conversionId === conversionId)) {
-          eligiblePoints = conv.remainingPoints;
-          convertedDollarBalance = +(convertedDollarBalance + conv.dollarsEarned).toFixed(2);
-          conversionCount = nextConversionIndex;
-          conversionRecord = {
-            conversionId,
-            uid: vault.uid,
-            pointsConverted: conv.pointsConverted,
-            thresholdUsed: conv.thresholdUsed,
-            dollarsAdded: conv.dollarsEarned,
-            remainingPointsCarriedForward: conv.remainingPoints,
-            dollarBalanceAfter: convertedDollarBalance,
-            createdAt: nowIso,
-          };
-          conversionTxs = [conversionRecord, ...conversionTxs].slice(0, 200);
-        }
-      }
-    }
+    // STRICT POLICY SEPARATION: Ads unlock non-cash in-app perks ONLY and NEVER mint
+    // eligiblePoints, points, or convertedDollarBalance. Existing balances remain untouched.
   }
 
   // Enforce strict invariant: dollar balance can NEVER exceed floor(totalEligiblePointsEarned / 10000)
@@ -558,6 +534,7 @@ export async function commitAtomicPointsTransaction(params: {
   email?: string | null;
   displayName?: string | null;
   streakDays?: number;
+  isOfflineReplay?: boolean;
 }): Promise<AtomicTxResult> {
   const {
     uid,
@@ -571,6 +548,7 @@ export async function commitAtomicPointsTransaction(params: {
     email = null,
     displayName = null,
     streakDays,
+    isOfflineReplay = false,
   } = params;
 
   const category: PointCategory = params.category || classifyPointCategory(activityRef, reason);
@@ -580,31 +558,17 @@ export async function commitAtomicPointsTransaction(params: {
   }
 
   // STRICT REWARD INTEGRITY GATE:
-  // Only positive eligible point increments require a verified Rewarded Ad (`sdkVerified === true && adStatus === 'reward_earned'`)
-  // and MUST be capped at +1 eligible point per completed Rewarded Ad.
-  // Non-cash activity_xp (quizzes, games, check-ins) NEVER enters eligiblePoints or convertedDollarBalance.
+  // Ads NEVER mint wallet points or USD ($0.00 / 0 pts — non-cash in-app perks only).
+  // Non-cash activity_xp & task_reward NEVER fabricate eligiblePoints or convertedDollarBalance.
   if (cleanDelta > 0) {
     if (category === 'verified_rewarded_ad') {
-      if (
-        !sdkVerified ||
-        adStatus !== 'reward_earned' ||
-        (adFormat !== 'rewarded' && adFormat !== 'rewarded_interstitial') ||
-        cleanDelta !== ELIGIBLE_POINTS_PER_REWARDED_AD
-      ) {
-        safeLog('Wallet', 'warn', 'Rejected unverified Rewarded Ad point claim', {
-          txId: params.txId,
-          adStatus,
-          sdkVerified,
-          cleanDelta,
-        });
-        return {
-          status: 'rejected',
-          txId: params.txId,
-          balance: readLocalPointsVault(uid).points,
-          totalEarned: readLocalPointsVault(uid).totalEarned,
-          reason: 'Eligible points require a completed, SDK-verified Rewarded Ad (+1 point per ad).',
-        };
-      }
+      return {
+        status: 'rejected',
+        txId: params.txId,
+        balance: readLocalPointsVault(uid).points,
+        totalEarned: readLocalPointsVault(uid).totalEarned,
+        reason: 'Rewarded Ads unlock non-cash in-app perks only and never award wallet points or cash.',
+      };
     } else if (category === 'task_reward') {
       if (cleanDelta < 1 || cleanDelta > 500 || isProhibitedAutoOrAdMintForTask(activityRef, reason)) {
         safeLog('Wallet', 'warn', 'Rejected invalid task reward claim', {
@@ -644,13 +608,15 @@ export async function commitAtomicPointsTransaction(params: {
   const todayKey = getLocalDateKey();
   const vault = readLocalPointsVault(uid);
 
-  const alreadyInLocal =
+  const alreadyInVerifiedLocal =
     vault.verifiedTxs.some((t) => t.txId === cleanTxId) ||
-    vault.pendingTxs.some((t) => t.txId === cleanTxId) ||
-    (vault.taskRewardTxs || []).some((t) => t.txId === cleanTxId) ||
-    vault.activityXpTxs.some((t) => t.txId === cleanTxId) ||
-    vault.dailyRewardTxs.some((t) => t.txId === cleanTxId) ||
-    vault.referralTxs.some((t) => t.txId === cleanTxId);
+    (vault.taskRewardTxs || []).some((t) => t.txId === cleanTxId && t.status !== 'pending_sync') ||
+    vault.activityXpTxs.some((t) => t.txId === cleanTxId && t.status !== 'pending_sync') ||
+    vault.dailyRewardTxs.some((t) => t.txId === cleanTxId && t.status !== 'pending_sync') ||
+    vault.referralTxs.some((t) => t.txId === cleanTxId && t.status !== 'pending_sync');
+  const alreadyInPendingLocal = vault.pendingTxs.some((t) => t.txId === cleanTxId);
+  const alreadyInLocal = isOfflineReplay ? alreadyInVerifiedLocal : (alreadyInVerifiedLocal || alreadyInPendingLocal);
+
   if (alreadyInLocal) {
     return {
       status: 'duplicate',
@@ -661,6 +627,7 @@ export async function commitAtomicPointsTransaction(params: {
       eligiblePoints: vault.eligiblePoints,
       totalEligiblePointsEarned: vault.totalEligiblePointsEarned,
       convertedDollarBalance: vault.convertedDollarBalance,
+      approvedBalanceUSD: vault.approvedBalanceUSD,
       dollarsConvertedNow: 0,
       taskPoints: vault.taskPoints || 0,
       activityXp: vault.activityXp,
@@ -669,12 +636,13 @@ export async function commitAtomicPointsTransaction(params: {
     };
   }
 
-  if (cleanDelta < 0 && vault.points + cleanDelta < 0) {
+  if (cleanDelta < 0 && !(isOfflineReplay && alreadyInPendingLocal) && vault.points + cleanDelta < 0) {
     return {
       status: 'rejected',
       txId: cleanTxId,
       balance: vault.points,
       totalEarned: vault.totalEarned,
+      approvedBalanceUSD: vault.approvedBalanceUSD,
       reason: 'Insufficient points balance.',
     };
   }
@@ -684,12 +652,24 @@ export async function commitAtomicPointsTransaction(params: {
     category === 'verified_rewarded_ad' || category === 'task_reward' || cleanDelta < 0
       ? cleanDelta
       : 0;
-  const optimisticBalance = Math.max(0, vault.points + walletDelta);
+  const remainingPendingOthers = vault.pendingTxs.filter((t) => t.txId !== cleanTxId);
+  const remainingPendingDelta = remainingPendingOthers.reduce((sum, t) => sum + (t.points || 0), 0);
+  const optimisticBalance =
+    isOfflineReplay && alreadyInPendingLocal
+      ? vault.points
+      : Math.max(0, vault.points + walletDelta);
   const optimisticTotal =
-    walletDelta > 0
+    isOfflineReplay && alreadyInPendingLocal
+      ? vault.totalEarned
+      : walletDelta > 0
       ? Math.max(vault.totalEarned, vault.points) + walletDelta
       : vault.totalEarned;
-  const optimisticToday = walletDelta > 0 ? vault.todayPoints + walletDelta : vault.todayPoints;
+  const optimisticToday =
+    isOfflineReplay && alreadyInPendingLocal
+      ? vault.todayPoints
+      : walletDelta > 0
+      ? vault.todayPoints + walletDelta
+      : vault.todayPoints;
 
   const localEntry: PointsLedgerEntry = {
     txId: cleanTxId,
@@ -711,6 +691,11 @@ export async function commitAtomicPointsTransaction(params: {
     nowIso,
     conversionThresholdOverride
   );
+  const localApprovedAfter = Math.max(
+    vault.approvedBalanceUSD || 0,
+    +((vault.approvedBalanceUSD || 0) + (catUpdate.conversionRecord?.dollarsAdded || 0)).toFixed(2),
+    catUpdate.convertedDollarBalance
+  );
 
   // Unauthenticated / local-only session OR non-cash activity XP (stays strictly off dollar/eligible balances)
   if (!isAuthenticatedUid(uid) || walletDelta === 0) {
@@ -721,7 +706,7 @@ export async function commitAtomicPointsTransaction(params: {
       todayDateKey: todayKey,
       totalEarned: optimisticTotal,
       streakDays: typeof streakDays === 'number' ? Math.max(vault.streakDays, streakDays) : vault.streakDays,
-      approvedBalanceUSD: Math.max(vault.approvedBalanceUSD || 0, catUpdate.convertedDollarBalance),
+      approvedBalanceUSD: localApprovedAfter,
       eligiblePoints: catUpdate.eligiblePoints,
       totalEligiblePointsEarned: catUpdate.totalEligiblePointsEarned,
       convertedDollarBalance: catUpdate.convertedDollarBalance,
@@ -735,7 +720,8 @@ export async function commitAtomicPointsTransaction(params: {
       dailyRewardTxs: catUpdate.dailyRewardTxs,
       referralPoints: catUpdate.referralPoints,
       referralTxs: catUpdate.referralTxs,
-      verifiedTxs: [localEntry, ...vault.verifiedTxs].slice(0, 200),
+      pendingTxs: remainingPendingOthers,
+      verifiedTxs: [localEntry, ...vault.verifiedTxs.filter((t) => t.txId !== cleanTxId)].slice(0, 200),
     };
     saveLocalPointsVault(uid, nextVault);
     return {
@@ -747,6 +733,7 @@ export async function commitAtomicPointsTransaction(params: {
       eligiblePoints: catUpdate.eligiblePoints,
       totalEligiblePointsEarned: catUpdate.totalEligiblePointsEarned,
       convertedDollarBalance: catUpdate.convertedDollarBalance,
+      approvedBalanceUSD: localApprovedAfter,
       dollarsConvertedNow: catUpdate.conversionRecord?.dollarsAdded || 0,
       taskPoints: catUpdate.taskPoints,
       activityXp: catUpdate.activityXp,
@@ -899,9 +886,9 @@ export async function commitAtomicPointsTransaction(params: {
             txId: cleanTxId,
             format: adFormat || 'rewarded',
             placement: activityRef.slice(0, 100),
-            perkType: 'eligible_reward_point',
-            perkAmount: ELIGIBLE_POINTS_PER_REWARDED_AD,
-            walletPointsDelta: ELIGIBLE_POINTS_PER_REWARDED_AD,
+            perkType: 'in_app_perk',
+            perkAmount: 1,
+            walletPointsDelta: 0,
             cashValueUsd: 0,
             sdkVerified: true,
             adStatus: 'reward_earned',
@@ -946,15 +933,31 @@ export async function commitAtomicPointsTransaction(params: {
       });
 
       if (txOutcome.duplicate) {
+        const cleanedBalance = Math.max(0, txOutcome.balance + remainingPendingDelta);
+        const dupApprovedUsd = Math.max(vault.approvedBalanceUSD || 0, txOutcome.serverCat.convertedDollarBalance);
+        if (alreadyInPendingLocal) {
+          saveLocalPointsVault(uid, {
+            ...vault,
+            points: cleanedBalance,
+            totalEarned: Math.max(txOutcome.totalEarned, cleanedBalance),
+            approvedBalanceUSD: dupApprovedUsd,
+            pendingTxs: remainingPendingOthers,
+            verifiedTxs: [
+              { ...localEntry, balanceAfter: txOutcome.balance, status: 'verified' as const },
+              ...vault.verifiedTxs.filter((t) => t.txId !== cleanTxId),
+            ].slice(0, 200),
+          });
+        }
         return {
           status: 'duplicate',
           txId: cleanTxId,
-          balance: txOutcome.balance,
-          totalEarned: txOutcome.totalEarned,
+          balance: cleanedBalance,
+          totalEarned: Math.max(txOutcome.totalEarned, cleanedBalance),
           category,
           eligiblePoints: txOutcome.serverCat.eligiblePoints,
           totalEligiblePointsEarned: txOutcome.serverCat.totalEligiblePointsEarned,
           convertedDollarBalance: txOutcome.serverCat.convertedDollarBalance,
+          approvedBalanceUSD: dupApprovedUsd,
           taskPoints: txOutcome.serverCat.taskPoints,
           activityXp: txOutcome.serverCat.activityXp,
           dailyRewardPoints: txOutcome.serverCat.dailyRewardPoints,
@@ -968,15 +971,22 @@ export async function commitAtomicPointsTransaction(params: {
         status: 'verified',
       };
       const committedCat = txOutcome.serverCat;
+      const finalLocalBalance = Math.max(0, txOutcome.balance + remainingPendingDelta);
+      const finalLocalTotal = Math.max(txOutcome.totalEarned, finalLocalBalance);
+      const committedApprovedUsd = Math.max(
+        vault.approvedBalanceUSD || 0,
+        +((vault.approvedBalanceUSD || 0) + (committedCat.conversionRecord?.dollarsAdded || 0)).toFixed(2),
+        committedCat.convertedDollarBalance
+      );
 
       const nextVault: LocalPointsVault = {
         ...vault,
-        points: txOutcome.balance,
+        points: finalLocalBalance,
         todayPoints: txOutcome.todayPoints,
         todayDateKey: todayKey,
-        totalEarned: txOutcome.totalEarned,
+        totalEarned: finalLocalTotal,
         streakDays: txOutcome.streakDays,
-        approvedBalanceUSD: Math.max(vault.approvedBalanceUSD || 0, committedCat.convertedDollarBalance),
+        approvedBalanceUSD: committedApprovedUsd,
         eligiblePoints: committedCat.eligiblePoints,
         totalEligiblePointsEarned: committedCat.totalEligiblePointsEarned,
         convertedDollarBalance: committedCat.convertedDollarBalance,
@@ -991,7 +1001,7 @@ export async function commitAtomicPointsTransaction(params: {
         referralPoints: committedCat.referralPoints,
         referralTxs: committedCat.referralTxs,
         lastVerifiedAt: nowIso,
-        pendingTxs: vault.pendingTxs.filter((t) => t.txId !== cleanTxId),
+        pendingTxs: remainingPendingOthers,
         verifiedTxs: [verifiedEntry, ...vault.verifiedTxs.filter((t) => t.txId !== cleanTxId)].slice(0, 200),
       };
       saveLocalPointsVault(uid, nextVault);
@@ -1005,12 +1015,13 @@ export async function commitAtomicPointsTransaction(params: {
       return {
         status: 'committed',
         txId: cleanTxId,
-        balance: txOutcome.balance,
-        totalEarned: txOutcome.totalEarned,
+        balance: finalLocalBalance,
+        totalEarned: finalLocalTotal,
         category,
         eligiblePoints: committedCat.eligiblePoints,
         totalEligiblePointsEarned: committedCat.totalEligiblePointsEarned,
         convertedDollarBalance: committedCat.convertedDollarBalance,
+        approvedBalanceUSD: committedApprovedUsd,
         dollarsConvertedNow: committedCat.conversionRecord?.dollarsAdded || 0,
         taskPoints: committedCat.taskPoints,
         activityXp: committedCat.activityXp,
@@ -1026,6 +1037,7 @@ export async function commitAtomicPointsTransaction(params: {
           txId: cleanTxId,
           balance: vault.points,
           totalEarned: vault.totalEarned,
+          approvedBalanceUSD: vault.approvedBalanceUSD,
           reason: 'Insufficient verified balance.',
         };
       }
@@ -1039,6 +1051,26 @@ export async function commitAtomicPointsTransaction(params: {
     }
   }
 
+  if (isOfflineReplay && alreadyInPendingLocal) {
+    return {
+      status: 'queued_offline',
+      txId: cleanTxId,
+      balance: vault.points,
+      totalEarned: vault.totalEarned,
+      category,
+      eligiblePoints: vault.eligiblePoints,
+      totalEligiblePointsEarned: vault.totalEligiblePointsEarned,
+      convertedDollarBalance: vault.convertedDollarBalance,
+      approvedBalanceUSD: vault.approvedBalanceUSD,
+      dollarsConvertedNow: 0,
+      taskPoints: vault.taskPoints || 0,
+      activityXp: vault.activityXp,
+      dailyRewardPoints: vault.dailyRewardPoints,
+      referralPoints: vault.referralPoints,
+      entry: vault.pendingTxs.find((t) => t.txId === cleanTxId) || localEntry,
+    };
+  }
+
   const queuedVault: LocalPointsVault = {
     ...vault,
     points: optimisticBalance,
@@ -1046,7 +1078,7 @@ export async function commitAtomicPointsTransaction(params: {
     todayDateKey: todayKey,
     totalEarned: optimisticTotal,
     streakDays: typeof streakDays === 'number' ? Math.max(vault.streakDays, streakDays) : vault.streakDays,
-    approvedBalanceUSD: Math.max(vault.approvedBalanceUSD || 0, catUpdate.convertedDollarBalance),
+    approvedBalanceUSD: localApprovedAfter,
     eligiblePoints: catUpdate.eligiblePoints,
     totalEligiblePointsEarned: catUpdate.totalEligiblePointsEarned,
     convertedDollarBalance: catUpdate.convertedDollarBalance,
@@ -1060,7 +1092,7 @@ export async function commitAtomicPointsTransaction(params: {
     dailyRewardTxs: catUpdate.dailyRewardTxs,
     referralPoints: catUpdate.referralPoints,
     referralTxs: catUpdate.referralTxs,
-    pendingTxs: [localEntry, ...vault.pendingTxs].slice(0, 100),
+    pendingTxs: [localEntry, ...remainingPendingOthers].slice(0, 100),
   };
   saveLocalPointsVault(uid, queuedVault);
 
@@ -1092,6 +1124,7 @@ export async function commitAtomicPointsTransaction(params: {
     eligiblePoints: catUpdate.eligiblePoints,
     totalEligiblePointsEarned: catUpdate.totalEligiblePointsEarned,
     convertedDollarBalance: catUpdate.convertedDollarBalance,
+    approvedBalanceUSD: localApprovedAfter,
     dollarsConvertedNow: catUpdate.conversionRecord?.dollarsAdded || 0,
     taskPoints: catUpdate.taskPoints,
     activityXp: catUpdate.activityXp,
@@ -1103,10 +1136,10 @@ export async function commitAtomicPointsTransaction(params: {
 }
 
 /**
- * STRICT PRODUCTION RULE:
- * Grants EXACTLY +1 eligible point per successfully completed & SDK-verified Rewarded Ad.
- * Converts 10,000 eligible points -> $1.00 USD automatically while carrying remainder forward.
- * Rejects clicks, early dismissals, ad loads, unavailable ads, or duplicate ad nonces.
+ * STRICT PRODUCTION POLICY:
+ * Rewarded Ads unlock non-cash in-app perks ONLY ($0.00 cash / 0 wallet points).
+ * Records an idempotent non-cash verification audit entry when SDK-verified without
+ * ever incrementing points, eligiblePoints, or dollar balances.
  */
 export async function commitVerifiedRewardedAdPoint(params: {
   uid?: string;
@@ -1120,24 +1153,107 @@ export async function commitVerifiedRewardedAdPoint(params: {
   displayName?: string | null;
   streakDays?: number;
 }): Promise<AtomicTxResult> {
-  if (!params.txId || !params.placement) {
-    return { status: 'rejected', txId: params.txId || '', balance: 0, totalEarned: 0, reason: 'Missing ad verification nonce or placement.' };
+  const vault = readLocalPointsVault(params.uid);
+  if (
+    !params.txId ||
+    !params.placement ||
+    !params.sdkVerified ||
+    params.adStatus !== 'reward_earned' ||
+    (params.adFormat !== 'rewarded' && params.adFormat !== 'rewarded_interstitial')
+  ) {
+    return {
+      status: 'rejected',
+      txId: params.txId || '',
+      balance: vault.points,
+      totalEarned: vault.totalEarned,
+      eligiblePoints: vault.eligiblePoints,
+      totalEligiblePointsEarned: vault.totalEligiblePointsEarned,
+      convertedDollarBalance: vault.convertedDollarBalance,
+      approvedBalanceUSD: vault.approvedBalanceUSD,
+      dollarsConvertedNow: 0,
+      reason: 'Rewarded ad not verified for non-cash in-app perk.',
+    };
   }
-  return commitAtomicPointsTransaction({
-    uid: params.uid,
-    txId: params.txId,
-    pointsDelta: ELIGIBLE_POINTS_PER_REWARDED_AD,
-    reason: `Verified Rewarded Ad (${params.placement})`,
-    activityRef: `ad_rew_${params.placement}`,
+
+  const cleanTxId = sanitizeTxId(params.txId);
+  const alreadyRecorded = vault.verifiedTxs.some((t) => t.txId === cleanTxId);
+  if (alreadyRecorded) {
+    return {
+      status: 'duplicate',
+      txId: cleanTxId,
+      balance: vault.points,
+      totalEarned: vault.totalEarned,
+      eligiblePoints: vault.eligiblePoints,
+      totalEligiblePointsEarned: vault.totalEligiblePointsEarned,
+      convertedDollarBalance: vault.convertedDollarBalance,
+      approvedBalanceUSD: vault.approvedBalanceUSD,
+      dollarsConvertedNow: 0,
+      reason: 'Duplicate rewarded ad nonce blocked.',
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const auditEntry: PointsLedgerEntry = {
+    txId: cleanTxId,
+    uid: params.uid || 'local',
+    points: 0,
+    balanceAfter: vault.points,
+    reason: `Non-Cash Ad Perk (${params.placement})`,
+    activityRef: `ad_perk_${params.placement}`.slice(0, 100),
     category: 'verified_rewarded_ad',
-    sdkVerified: params.sdkVerified,
-    adStatus: params.adStatus,
-    adFormat: params.adFormat,
-    conversionThresholdOverride: params.conversionThresholdOverride,
-    email: params.email,
-    displayName: params.displayName,
-    streakDays: params.streakDays,
+    status: 'verified',
+    createdAt: nowIso,
+  };
+
+  saveLocalPointsVault(params.uid, {
+    ...vault,
+    verifiedTxs: [auditEntry, ...vault.verifiedTxs.filter((t) => t.txId !== cleanTxId)].slice(0, 200),
   });
+
+  if (isAuthenticatedUid(params.uid) && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+    const db = getFirestoreDB();
+    if (db) {
+      try {
+        await Promise.race([
+          setDoc(
+            doc(db, 'users', params.uid, 'ad_reward_verifications', cleanTxId),
+            {
+              uid: params.uid,
+              txId: cleanTxId,
+              format: params.adFormat,
+              placement: params.placement.slice(0, 100),
+              perkType: 'in_app_perk',
+              perkAmount: 1,
+              walletPointsDelta: 0,
+              cashValueUsd: 0,
+              sdkVerified: true,
+              adStatus: 'reward_earned',
+              verifiedAt: nowIso,
+            },
+            { merge: false }
+          ),
+          new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      } catch {
+        // Never disrupt user or reduce existing balance if optional audit log write is offline
+      }
+    }
+  }
+
+  return {
+    status: 'committed',
+    txId: cleanTxId,
+    balance: vault.points,
+    totalEarned: vault.totalEarned,
+    category: 'verified_rewarded_ad',
+    eligiblePoints: vault.eligiblePoints,
+    totalEligiblePointsEarned: vault.totalEligiblePointsEarned,
+    convertedDollarBalance: vault.convertedDollarBalance,
+    approvedBalanceUSD: vault.approvedBalanceUSD,
+    dollarsConvertedNow: 0,
+    entry: auditEntry,
+    reason: 'Non-cash in-app perk unlocked (0 wallet points / $0.00 cash).',
+  };
 }
 
 /**
@@ -1217,7 +1333,7 @@ export async function recordEligibleActivityPoint(params: {
     txId: params.txId,
     balance: readLocalPointsVault(params.uid).points,
     totalEarned: readLocalPointsVault(params.uid).totalEarned,
-    reason: 'Non-ad activity cannot mint eligible cash points; only verified Rewarded Ads award +1 eligible point.',
+    reason: 'Non-ad activity cannot mint eligible cash points.',
   };
 }
 
@@ -1297,7 +1413,7 @@ export async function loadVerifiedUserBalance(uid: string): Promise<VerifiedBala
         todayPoints: vault.todayPoints,
         totalEarned: Math.max(vault.totalEarned, vault.points),
         streakDays: vault.streakDays,
-        approvedBalanceUSD: 0,
+        approvedBalanceUSD: vault.approvedBalanceUSD || 0,
         pendingSyncCount: vault.pendingTxs.length,
         transactions: [...vault.pendingTxs, ...serverLedger].slice(0, 150),
       };
@@ -1311,8 +1427,16 @@ export async function loadVerifiedUserBalance(uid: string): Promise<VerifiedBala
         ? Math.max(0, data.todayPoints)
         : 0;
     const serverStreak = typeof data.streakDays === 'number' ? Math.max(0, data.streakDays) : 0;
+    const serverConverted =
+      typeof data.convertedDollarBalance === 'number' ? Math.max(0, data.convertedDollarBalance) : 0;
+    const serverTotalEligible =
+      typeof data.totalEligiblePointsEarned === 'number' ? Math.max(0, data.totalEligiblePointsEarned) : 0;
+    const legacyApprovedFromConverted =
+      serverConverted > Math.floor(serverTotalEligible / DEFAULT_POINTS_PER_DOLLAR) ? serverConverted : 0;
     const approvedBalanceUSD =
-      typeof data.approvedBalanceUSD === 'number' ? Math.max(0, data.approvedBalanceUSD) : 0;
+      typeof data.approvedBalanceUSD === 'number'
+        ? Math.max(0, data.approvedBalanceUSD, legacyApprovedFromConverted)
+        : legacyApprovedFromConverted;
 
     const serverResetMigrationId =
       typeof data.pointsResetMigrationId === 'string' ? data.pointsResetMigrationId : undefined;
@@ -1383,58 +1507,43 @@ export async function loadVerifiedUserBalance(uid: string): Promise<VerifiedBala
       }
     }
 
-    const isFreshServerReset = Boolean(
-      serverResetMigrationId && vault.pointsResetMigrationId !== serverResetMigrationId
-    );
-    const effectivePoints = Math.max(0, serverPoints + remainingPendingDelta);
-    const effectiveTotal = isFreshServerReset ? effectivePoints : Math.max(serverTotal, effectivePoints);
+    // CRITICAL BALANCE PROTECTION: NEVER allow reset migration flags to erase existing saved balances
+    const effectivePoints = Math.max(0, serverPoints + remainingPendingDelta, vault.points);
+    const effectiveTotal = Math.max(serverTotal, effectivePoints, vault.totalEarned);
 
     const updatedVault: LocalPointsVault = {
       ...vault,
       uid,
       points: effectivePoints,
-      todayPoints: isFreshServerReset
-        ? serverToday
-        : Math.max(serverToday, vault.todayDateKey === todayKey ? vault.todayPoints : 0),
+      todayPoints: Math.max(serverToday, vault.todayDateKey === todayKey ? vault.todayPoints : 0),
       todayDateKey: todayKey,
       totalEarned: effectiveTotal,
       streakDays: Math.max(serverStreak, vault.streakDays),
-      approvedBalanceUSD,
-      eligiblePoints: isFreshServerReset
-        ? (typeof data.eligiblePoints === 'number' ? Math.max(0, data.eligiblePoints) : 0)
-        : Math.max(
-            vault.eligiblePoints,
-            typeof data.eligiblePoints === 'number' ? Math.max(0, data.eligiblePoints) : 0
-          ),
-      totalEligiblePointsEarned: isFreshServerReset
-        ? (typeof data.totalEligiblePointsEarned === 'number' ? Math.max(0, data.totalEligiblePointsEarned) : 0)
-        : Math.max(
-            vault.totalEligiblePointsEarned,
-            typeof data.totalEligiblePointsEarned === 'number' ? Math.max(0, data.totalEligiblePointsEarned) : 0
-          ),
-      convertedDollarBalance: isFreshServerReset
-        ? (typeof data.convertedDollarBalance === 'number' ? Math.max(0, data.convertedDollarBalance) : 0)
-        : typeof data.convertedDollarBalance === 'number'
-        ? Math.max(0, data.convertedDollarBalance)
-        : vault.convertedDollarBalance,
-      taskPoints: isFreshServerReset
-        ? (typeof data.taskPoints === 'number' ? Math.max(0, data.taskPoints) : 0)
-        : Math.max(
-            vault.taskPoints || 0,
-            typeof data.taskPoints === 'number' ? Math.max(0, data.taskPoints) : 0
-          ),
-      dailyRewardPoints: isFreshServerReset
-        ? (typeof data.dailyRewardPoints === 'number' ? Math.max(0, data.dailyRewardPoints) : 0)
-        : Math.max(
-            vault.dailyRewardPoints,
-            typeof data.dailyRewardPoints === 'number' ? Math.max(0, data.dailyRewardPoints) : 0
-          ),
-      referralPoints: isFreshServerReset
-        ? (typeof data.referralPoints === 'number' ? Math.max(0, data.referralPoints) : 0)
-        : Math.max(
-            vault.referralPoints,
-            typeof data.referralPoints === 'number' ? Math.max(0, data.referralPoints) : 0
-          ),
+      approvedBalanceUSD: Math.max(approvedBalanceUSD, vault.approvedBalanceUSD || 0, serverConverted),
+      eligiblePoints: Math.max(
+        vault.eligiblePoints,
+        typeof data.eligiblePoints === 'number' ? Math.max(0, data.eligiblePoints) : 0
+      ),
+      totalEligiblePointsEarned: Math.max(
+        vault.totalEligiblePointsEarned,
+        typeof data.totalEligiblePointsEarned === 'number' ? Math.max(0, data.totalEligiblePointsEarned) : 0
+      ),
+      convertedDollarBalance: Math.max(
+        vault.convertedDollarBalance,
+        typeof data.convertedDollarBalance === 'number' ? Math.max(0, data.convertedDollarBalance) : 0
+      ),
+      taskPoints: Math.max(
+        vault.taskPoints || 0,
+        typeof data.taskPoints === 'number' ? Math.max(0, data.taskPoints) : 0
+      ),
+      dailyRewardPoints: Math.max(
+        vault.dailyRewardPoints,
+        typeof data.dailyRewardPoints === 'number' ? Math.max(0, data.dailyRewardPoints) : 0
+      ),
+      referralPoints: Math.max(
+        vault.referralPoints,
+        typeof data.referralPoints === 'number' ? Math.max(0, data.referralPoints) : 0
+      ),
       pointsResetMigrationId: serverResetMigrationId ?? vault.pointsResetMigrationId,
       pointsResetAt: serverResetAt ?? vault.pointsResetAt,
       lastVerifiedAt: new Date().toISOString(),

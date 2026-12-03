@@ -1,8 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Trophy,
   CheckCircle2,
-  Circle,
   Sparkles,
   ArrowRight,
   Gift,
@@ -12,8 +10,7 @@ import {
   ClipboardList,
   ChevronDown,
   ChevronUp,
-  Flame,
-  ShieldCheck
+  Flame
 } from 'lucide-react';
 import { soundService } from '../services/soundService';
 import { hapticService } from '../services/haptics';
@@ -66,7 +63,6 @@ export const ActivityGoals: React.FC<ActivityGoalsProps> = ({
     }
   });
 
-  const [claimSuccessAnim, setClaimSuccessAnim] = useState(false);
   const [justCompletedGoalAnim, setJustCompletedGoalAnim] = useState(false);
 
   // Sync state if date changes
@@ -111,12 +107,7 @@ export const ActivityGoals: React.FC<ActivityGoalsProps> = ({
     } catch {}
 
     setRewardClaimed(true);
-    setClaimSuccessAnim(true);
     onClaimGoalReward(bonusAmount);
-
-    setTimeout(() => {
-      setClaimSuccessAnim(false);
-    }, 4000);
   };
 
   const activities = [

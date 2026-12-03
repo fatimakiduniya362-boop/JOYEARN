@@ -1,14 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   X,
   Send,
-  MessageSquare,
-  Users,
-  Search,
-  CheckCheck,
-  Smile,
-  Mic,
-  Gift,
   Flag,
   UserX,
   ShieldCheck,
@@ -63,7 +56,7 @@ export const CommunityChatModal: React.FC<CommunityChatModalProps> = ({
   });
   const [safetyNotice, setSafetyNotice] = useState<string | null>(null);
   const [reportSuccessId, setReportSuccessId] = useState<string | null>(null);
-  const { light, success, warning } = useHaptics();
+  const { light, warning } = useHaptics();
 
   if (!isOpen) return null;
 

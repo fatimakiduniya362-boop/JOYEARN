@@ -231,7 +231,7 @@ async function runGameTasksAndAdMobFullSuite() {
       assert.ok(tasksPageSrc.includes(`'${tabLabel}'`), `TasksPage must render ${tabLabel} section tab`);
     }
     assert.ok(tasksPageSrc.includes('All 9 Games'), 'TasksPage must provide per-game filter across all 9 games');
-    assert.ok(tasksPageSrc.includes('Watch Ad (+1 Pt)'), 'TasksPage must offer voluntary Watch Ad bonus on eligible game tasks');
+    assert.ok(!tasksPageSrc.includes('Watch Ad (+1 Pt)'), 'TasksPage must not advertise ads for wallet points');
     assert.ok(tasksPageSrc.includes('Reward History'), 'TasksPage must include Reward History section');
     assert.ok(tasksPageSrc.includes('JOY EARN ACTIVITY TASKS'), 'TasksPage must preserve JOY EARN ACTIVITY TASKS');
 
@@ -327,7 +327,7 @@ async function runGameTasksAndAdMobFullSuite() {
 
     const rewardedModalSrc = fs.readFileSync(path.join(root, 'src/components/AdMobRewardedModal.tsx'), 'utf8');
     assert.ok(rewardedModalSrc.includes('Continue Without Ad'));
-    assert.ok(rewardedModalSrc.includes('Retry Ad (+1 Pt)'));
+    assert.ok(rewardedModalSrc.includes('Retry Ad') && !rewardedModalSrc.includes('(+1 Pt)'));
 
     const controllerSrc = fs.readFileSync(
       path.join(root, 'android-studio-project/app/src/main/java/com/joyearn/rewards/learning/JoyEarnAdsController.java'),

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Sparkles, Trophy, RotateCcw, ArrowLeft, Heart, CheckCircle2, Star, Zap } from 'lucide-react';
+import { RotateCcw, ArrowLeft, CheckCircle2 } from 'lucide-react';
 import { LudoGame } from './LudoGame';
 import { adMobManager } from '../services/adMobService';
 import { AdBannerSlot } from './AdBannerSlot';
@@ -218,7 +218,7 @@ export const MiniGames: React.FC<MiniGamesProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3">
-      <div className="bg-white rounded-3xl w-full max-w-md max-h-[92vh] flex flex-col shadow-2xl overflow-hidden border-4 border-pink-200">
+      <div className="bg-white rounded-3xl w-full max-w-md max-h-[92vh] flex flex-col shadow-2xl overflow-hidden border-4 border-pink-200 animate-arcade-screen-in">
         {/* Top Header */}
         <div className="bg-gradient-to-r from-pink-500 via-purple-500 to-indigo-500 p-4 text-white flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -234,7 +234,7 @@ export const MiniGames: React.FC<MiniGamesProps> = ({
               <h2 className={`font-bold flex items-center gap-1.5 ${seniorMode ? 'text-2xl' : 'text-lg'}`}>
                 <span>🎮</span> Family Mini-Games
               </h2>
-              <p className="text-xs text-white/90">Safe, non-violent, 100% free & legitimate</p>
+              <p className="text-xs text-white/90">Family-friendly puzzle &amp; memory games</p>
             </div>
           </div>
           <button
@@ -254,40 +254,6 @@ export const MiniGames: React.FC<MiniGamesProps> = ({
                 <div>
                   <p className="font-bold">Family Play Guarantee</p>
                   <p>No gambling, no real cash betting, no paid loot boxes. Play for fun & eligible reward points!</p>
-                </div>
-              </div>
-
-              {/* FEATURED: JoyLudo Royal (لودو اسٹار) */}
-              <div
-                onClick={() => {
-                  setActiveTab('ludo');
-                }}
-                className="bg-gradient-to-r from-rose-500 via-pink-600 to-amber-500 text-white rounded-3xl p-4 cursor-pointer hover:shadow-xl transition-all shadow-md tap-bounce flex items-center gap-4 relative overflow-hidden group border-2 border-amber-300"
-              >
-                <div className="absolute top-0 right-0 bg-amber-400 text-amber-950 font-black text-[9px] px-3 py-0.5 rounded-bl-xl uppercase tracking-wider shadow-xs">
-                  🔥 Most Popular
-                </div>
-                <div className="w-16 h-16 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center text-3xl shadow-inner group-hover:scale-110 transition-transform">
-                  🎲
-                </div>
-                <div className="flex-1">
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-black text-white text-base flex items-center gap-1.5">
-                      JoyLudo Royal
-                      <span className="text-xs font-normal opacity-90">(لودو)</span>
-                    </h3>
-                    <span className="text-xs bg-white text-rose-600 px-2.5 py-0.5 rounded-full font-black shadow-xs">
-                      +100 Pts
-                    </span>
-                  </div>
-                  <p className="text-xs text-rose-100 mt-1 line-clamp-1">
-                    {seniorMode
-                      ? 'اصلی لودو: روبوٹ یا دوستوں کے ساتھ کھیلیں اور جیتیں!'
-                      : 'Classic 15x15 Ludo vs Bot AI or Pass & Play with friends!'}
-                  </p>
-                  <span className="inline-block mt-2 text-xs font-black text-amber-200 group-hover:text-white transition-colors">
-                    {seniorMode ? 'کھیلنے کے لیے ٹیپ کریں ←' : 'Tap to Play Ludo →'}
-                  </span>
                 </div>
               </div>
 
@@ -382,9 +348,9 @@ export const MiniGames: React.FC<MiniGamesProps> = ({
                   const isSelected = selectedIndex === index;
                   return (
                     <button
-                      key={index}
+                      key={`${index}-${item}`}
                       onClick={() => handleTileClick(index)}
-                      className={`h-14 rounded-xl flex items-center justify-center text-2xl transition-all shadow-sm ${
+                      className={`h-14 rounded-xl flex items-center justify-center text-2xl transition-all shadow-sm animate-game-tile-pop ${
                         isSelected
                           ? 'bg-pink-300 ring-4 ring-pink-500 scale-105'
                           : 'bg-white hover:bg-pink-50 border border-pink-200'
@@ -397,7 +363,7 @@ export const MiniGames: React.FC<MiniGamesProps> = ({
               </div>
 
               {matchGameOver && (
-                <div className="bg-emerald-50 border-2 border-emerald-300 rounded-2xl p-4 space-y-2 animate-bounce-subtle">
+                <div className="bg-emerald-50 border-2 border-emerald-300 rounded-2xl p-4 space-y-2 animate-badge-pop">
                   <div className="text-3xl">🎉</div>
                   <h4 className="font-bold text-emerald-800">Garden Match Complete!</h4>
                   <p className="text-xs text-emerald-700">You earned +25 reward points for completing the round.</p>
@@ -433,7 +399,9 @@ export const MiniGames: React.FC<MiniGamesProps> = ({
                           : 'bg-gray-50 border-dashed border-gray-300'
                       }`}
                     >
-                      <div className="text-3xl min-h-[36px]">{isPlaced ? animal.emoji : '❓'}</div>
+                      <div className={`text-3xl min-h-[36px] ${isPlaced ? 'animate-game-tile-pop' : ''}`}>
+                        {isPlaced ? animal.emoji : '❓'}
+                      </div>
                       <div className="text-xs font-bold text-gray-800 mt-1">{animal.name}</div>
                       <div className="text-[10px] text-gray-500">{animal.habitat}</div>
                     </div>
@@ -461,7 +429,7 @@ export const MiniGames: React.FC<MiniGamesProps> = ({
               )}
 
               {puzzleCompleted && (
-                <div className="bg-emerald-100 border-2 border-emerald-400 rounded-2xl p-4 text-center space-y-2">
+                <div className="bg-emerald-100 border-2 border-emerald-400 rounded-2xl p-4 text-center space-y-2 animate-badge-pop">
                   <div className="text-4xl">🐼🌸🐰</div>
                   <h4 className="font-bold text-emerald-900">All Animals Happy in Nature!</h4>
                   <p className="text-xs text-emerald-800">You earned +30 reward points for solving the animal puzzle!</p>
@@ -502,7 +470,7 @@ export const MiniGames: React.FC<MiniGamesProps> = ({
                     <p className="text-xs font-bold text-indigo-900">Your Turn! Recreate the sequence:</p>
                     <div className="flex gap-1.5 justify-center mt-2">
                       {playerInput.map((sym, idx) => (
-                        <span key={idx} className="w-8 h-8 rounded-lg bg-white shadow flex items-center justify-center text-lg">
+                        <span key={idx} className="w-8 h-8 rounded-lg bg-white shadow flex items-center justify-center text-lg animate-game-tile-pop">
                           {sym}
                         </span>
                       ))}
@@ -517,7 +485,7 @@ export const MiniGames: React.FC<MiniGamesProps> = ({
                     </div>
                   </div>
                 ) : memoryStatus === 'success' ? (
-                  <div className="text-emerald-700 font-bold text-sm flex items-center gap-1.5">
+                  <div className="text-emerald-700 font-bold text-sm flex items-center gap-1.5 animate-badge-pop">
                     <CheckCircle2 className="w-5 h-5" /> Super Memory! +20 Points
                   </div>
                 ) : memoryStatus === 'failed' ? (

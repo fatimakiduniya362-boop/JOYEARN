@@ -31,6 +31,7 @@ import {
   Globe,
   Lock,
   EyeOff,
+  Settings,
 } from 'lucide-react';
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
 import { soundService } from '../services/soundService';
@@ -64,6 +65,10 @@ import {
   hasLiveVideoTrack,
   stopMediaStreamTracks,
   getOptimalCameraCanvasDimensions,
+  readPersistedCameraPermissionFlag,
+  writePersistedCameraPermissionFlag,
+  getNativeCameraPermissionBridgeStatus,
+  openNativeAppSettings,
 } from '../services/cameraPermissionService';
 import {
   BEAUTY_PRESETS,
@@ -135,7 +140,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   isOpen,
   onClose,
   seniorMode = false,
-  onEarnPoints,
   onSetProfilePhoto,
   currentUser,
   initialMode = 'video',
@@ -225,7 +229,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   const [videoCategory, setVideoCategory] = useState<VlogCategory>('other');
   const [videoVisibility, setVideoVisibility] = useState<'public' | 'private' | 'unlisted'>('public');
   const [commentPrivacy, setCommentPrivacy] = useState<'public' | 'private'>('public');
-  const [hasClaimedPoints, setHasClaimedPoints] = useState(false);
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
   const [isPublishing, setIsPublishing] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
@@ -653,16 +656,42 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         return;
       }
 
+      const nativePermStatus = getNativeCameraPermissionBridgeStatus();
+      const persistedPermFlag = readPersistedCameraPermissionFlag();
       const browserPermState = await queryBrowserPermission('camera');
       if (!isMountedRef.current || requestId !== cameraRequestIdRef.current) return;
 
-      if (!fromUserGesture && browserPermState === 'denied') {
+      const isExplicitlyGranted =
+        nativePermStatus === 'granted' || browserPermState === 'granted';
+      if (isExplicitlyGranted) {
+        writePersistedCameraPermissionFlag('granted');
+      }
+
+      const isPermanentlyBlocked =
+        !isExplicitlyGranted &&
+        (nativePermStatus === 'permanently_blocked' ||
+          browserPermState === 'denied' ||
+          persistedPermFlag === 'permanently_blocked');
+
+      const isPreviouslyDenied =
+        !isExplicitlyGranted &&
+        (isPermanentlyBlocked ||
+          nativePermStatus === 'denied' ||
+          persistedPermFlag === 'denied');
+
+      // Guard against OS/browser permission prompt loops:
+      // 1) Never call getUserMedia automatically when previously denied or permanently blocked.
+      // 2) Even on user tap, if OS/browser marked permission permanently_blocked, guide straight to App Settings.
+      if (isPermanentlyBlocked || (!fromUserGesture && isPreviouslyDenied)) {
         const classified = classifyCameraError(
           { name: 'NotAllowedError' },
-          { env: envInfo, browserPermState: 'denied' }
+          {
+            env: envInfo,
+            browserPermState: isPermanentlyBlocked ? 'denied' : 'prompt',
+          }
         );
         setIsInitializing(false);
-        setPermissionState(classified.state);
+        setPermissionState(isPermanentlyBlocked ? 'permanently_blocked' : 'denied');
         setCameraErrorKind('permission');
         setCameraErrorTitle(classified.title);
         setCameraError(classified.message);
@@ -813,6 +842,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
 
         streamRef.current = mediaStream;
         setStream(mediaStream);
+        writePersistedCameraPermissionFlag('granted');
         setPermissionState(audioDeniedFallback ? 'microphone_unavailable' : 'granted');
         attachStreamToVideoElement(videoPreviewRef.current, mediaStream);
 
@@ -831,6 +861,20 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         console.warn('Camera error:', err);
         const refreshedPermState = await queryBrowserPermission('camera');
         if (!isMountedRef.current || requestId !== cameraRequestIdRef.current) return;
+
+        const errName = (err as { name?: string } | null)?.name || '';
+        const errLower = String((err as { message?: string } | null)?.message || '').toLowerCase();
+        if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+          const priorFlag = readPersistedCameraPermissionFlag();
+          const nativeAfterFail = getNativeCameraPermissionBridgeStatus();
+          const shouldMarkBlocked =
+            nativeAfterFail === 'permanently_blocked' ||
+            refreshedPermState === 'denied' ||
+            priorFlag === 'denied' ||
+            priorFlag === 'permanently_blocked' ||
+            errLower.includes('dismissed');
+          writePersistedCameraPermissionFlag(shouldMarkBlocked ? 'permanently_blocked' : 'denied');
+        }
 
         const classified = classifyCameraError(err, {
           env: envInfo,
@@ -928,9 +972,27 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
-  // Background/foreground lifecycle handling
+  // Background/foreground lifecycle + Android native permission change recovery (loop-free)
   useEffect(() => {
     if (!isOpen || typeof document === 'undefined') return;
+
+    const winRecord = window as unknown as Record<string, unknown>;
+    winRecord.__joyearnOnNativePermissionChange = (nativeState: string) => {
+      if (!isMountedRef.current) return;
+      if (nativeState === 'granted') {
+        writePersistedCameraPermissionFlag('granted');
+        if (
+          !capturedPhotoUrl &&
+          !recordedVideoUrl &&
+          (!streamRef.current || !hasLiveVideoTrack(streamRef.current))
+        ) {
+          startCamera(facingMode, mode === 'video', undefined, false);
+        }
+      } else if (nativeState === 'permanently_blocked' || nativeState === 'denied') {
+        writePersistedCameraPermissionFlag(nativeState);
+        setPermissionState(nativeState);
+      }
+    };
 
     const handleVisibilityOrFocus = async () => {
       if (document.visibilityState === 'hidden') {
@@ -951,7 +1013,17 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
           (!streamRef.current ||
             !streamRef.current.getVideoTracks().some((t) => t.readyState === 'live'))
         ) {
+          writePersistedCameraPermissionFlag('granted');
           startCamera(facingMode, mode === 'video', undefined, false);
+        } else if (perm === 'denied') {
+          const nativeAfterFocus = getNativeCameraPermissionBridgeStatus();
+          const persistedAfterFocus = readPersistedCameraPermissionFlag();
+          const nextPermState =
+            nativeAfterFocus === 'permanently_blocked' ||
+            persistedAfterFocus === 'permanently_blocked'
+              ? 'permanently_blocked'
+              : 'denied';
+          setPermissionState(nextPermState);
         }
       }
     };
@@ -959,6 +1031,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     window.addEventListener('focus', handleVisibilityOrFocus);
     return () => {
+      delete winRecord.__joyearnOnNativePermissionChange;
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
     };
@@ -974,10 +1047,19 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   ]);
 
   useEffect(() => {
-    if (isOpen && stream && !capturedPhotoUrl && !recordedVideoUrl && !cameraError) {
+    if (
+      isOpen &&
+      stream &&
+      !capturedPhotoUrl &&
+      !recordedVideoUrl &&
+      !cameraError &&
+      permissionState !== 'denied' &&
+      permissionState !== 'permanently_blocked' &&
+      permissionState !== 'unsupported_browser'
+    ) {
       const hasLiveVideo = stream.getVideoTracks().some((t) => t.readyState === 'live');
       if (!hasLiveVideo) {
-        startCamera(facingMode, mode === 'video');
+        startCamera(facingMode, mode === 'video', undefined, false);
         return;
       }
       if (videoPreviewRef.current) {
@@ -990,6 +1072,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     capturedPhotoUrl,
     recordedVideoUrl,
     cameraError,
+    permissionState,
     attachStreamToVideoElement,
     startCamera,
     facingMode,
@@ -2046,13 +2129,37 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                 </div>
 
                 <div className="space-y-2 pt-1">
-                  {permissionState !== 'unsupported_browser' && (
+                  {permissionState !== 'unsupported_browser' &&
+                    permissionState !== 'permanently_blocked' && (
+                      <button
+                        type="button"
+                        onClick={() => startCamera(facingMode, mode === 'video', undefined, true)}
+                        className="w-full py-2.5 bg-[#ec0078] hover:bg-pink-600 text-white font-black text-xs rounded-xl tap-bounce shadow"
+                      >
+                        {cameraErrorKind === 'permission'
+                          ? 'Grant Camera Permission'
+                          : 'Allow & Retry Camera Access'}
+                      </button>
+                    )}
+
+                  {(envInfo.hasNativeAndroidBridge ||
+                    permissionState === 'permanently_blocked' ||
+                    permissionState === 'denied') && (
                     <button
                       type="button"
-                      onClick={() => startCamera(facingMode, mode === 'video', undefined, true)}
-                      className="w-full py-2.5 bg-[#ec0078] hover:bg-pink-600 text-white font-black text-xs rounded-xl tap-bounce shadow"
+                      onClick={() => {
+                        soundService.playClick();
+                        const opened = openNativeAppSettings();
+                        if (!opened) {
+                          setFeedbackNotice(
+                            'Open your browser Site Settings -> Permissions -> Camera -> Allow, then return here.'
+                          );
+                        }
+                      }}
+                      className="w-full py-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-black text-xs rounded-xl tap-bounce shadow flex items-center justify-center gap-2"
                     >
-                      Allow &amp; Retry Camera Access
+                      <Settings className="w-3.5 h-3.5" />
+                      <span>Open App Settings</span>
                     </button>
                   )}
 

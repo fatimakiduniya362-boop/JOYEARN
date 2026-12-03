@@ -26,7 +26,7 @@ async function runTasksNavAndCloudflareBuildTests() {
   assert.ok(!enHtml.includes('>4<'), 'Numeric badge "4" must NOT render anywhere in AndroidBottomNav');
   assert.ok(!enHtml.includes('bg-rose-600 text-white text-[9px]'), 'Numeric badge pill classes must be absent');
 
-  for (const label of ['Home', 'Vlogs', 'Learn', 'Tasks', 'Wallet']) {
+  for (const label of ['Home', 'Vlogs', 'Games', 'Tasks', 'Wallet']) {
     assert.ok(enHtml.includes(`aria-label="${label}"`), `Navigation tab ${label} must remain intact`);
   }
 

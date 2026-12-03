@@ -1,13 +1,7 @@
 import React, { useState } from 'react';
 import {
   X,
-  ShoppingBag,
-  Shield,
-  Sparkles,
-  Award,
-  Flame,
-  Check,
-  Coins
+  Check
 } from 'lucide-react';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';

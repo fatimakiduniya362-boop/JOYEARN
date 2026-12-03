@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { ExternalLink, ShieldCheck, Sparkles } from 'lucide-react';
+import { ExternalLink, ShieldCheck } from 'lucide-react';
 import { SponsorAd } from '../types';
 import { recordAdImpression, recordAdClick, loadActiveSponsorAds } from '../services/sponsorAdsService';
 import { soundService } from '../services/soundService';
@@ -149,7 +149,6 @@ interface RotatingSponsorAdCardProps {
 export const RotatingSponsorAdCard: React.FC<RotatingSponsorAdCardProps> = ({
   variant = 'card',
   className = '',
-  onOpenAdvertise,
 }) => {
   const [ads, setAds] = React.useState<SponsorAd[]>([]);
   const [currentIndex, setCurrentIndex] = React.useState(0);

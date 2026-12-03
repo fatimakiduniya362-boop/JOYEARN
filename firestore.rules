@@ -15,13 +15,13 @@ service cloud.firestore {
       // Users can only read their own wallet document; Admin can read all users
       allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
 
-      // New users must start at 0..1 verified ad point or an initial bounded taskPoints completion; USD balances must start at 0
+      // New users must start at 0 (or an initial bounded taskPoints completion); eligiblePoints and USD balances must start at 0
       allow create: if request.auth != null &&
         request.auth.uid == userId &&
         request.resource.data.points is int &&
         request.resource.data.points >= 0 &&
         (
-          request.resource.data.points <= 1 ||
+          request.resource.data.points == 0 ||
           (
             'taskPoints' in request.resource.data &&
             request.resource.data.taskPoints is int &&
@@ -29,18 +29,18 @@ service cloud.firestore {
             request.resource.data.points <= 500
           )
         ) &&
-        (!('eligiblePoints' in request.resource.data) || (request.resource.data.eligiblePoints is int && request.resource.data.eligiblePoints >= 0 && request.resource.data.eligiblePoints <= 1)) &&
-        (!('totalEligiblePointsEarned' in request.resource.data) || (request.resource.data.totalEligiblePointsEarned is int && request.resource.data.totalEligiblePointsEarned >= 0 && request.resource.data.totalEligiblePointsEarned <= 1)) &&
+        (!('eligiblePoints' in request.resource.data) || (request.resource.data.eligiblePoints is int && request.resource.data.eligiblePoints == 0)) &&
+        (!('totalEligiblePointsEarned' in request.resource.data) || (request.resource.data.totalEligiblePointsEarned is int && request.resource.data.totalEligiblePointsEarned == 0)) &&
         (!('convertedDollarBalance' in request.resource.data) || request.resource.data.convertedDollarBalance == 0) &&
-        (!('approvedBalanceUSD' in request.resource.data) || request.resource.data.approvedBalanceUSD <= 0) &&
+        (!('approvedBalanceUSD' in request.resource.data) || request.resource.data.approvedBalanceUSD == 0) &&
         (!('role' in request.resource.data) || request.resource.data.role == 'member');
 
-      // Users can update their document:
+      // Users can update their document while strictly preserving existing balances:
       // 1. Role cannot be elevated to admin
-      // 2. approvedBalanceUSD CANNOT be arbitrarily elevated by users
+      // 2. approvedBalanceUSD, eligiblePoints, totalEligiblePointsEarned, and convertedDollarBalance CANNOT be increased by users
       // 3. publishedMonthsCredited / isExcludedFromPool / pointsResetMigrationId CANNOT be tampered with
-      // 4. Eligible points can only increase by at most +1 per verified Rewarded Ad (or decrease on conversion)
-      // 5. convertedDollarBalance MUST NEVER exceed floor(totalEligiblePointsEarned / 10000)
+      // 4. Ads NEVER award wallet points or USD (0 points / $0.00)
+      // 5. Only reductions (spend/withdrawal) OR bounded taskPoints/referralPoints additions are allowed
       // 6. Streak can only increase by at most 1 day per update
       allow update: if request.auth != null &&
         (
@@ -58,10 +58,8 @@ service cloud.firestore {
             (!('isExcludedFromPool' in request.resource.data) || !('isExcludedFromPool' in resource.data) || request.resource.data.isExcludedFromPool == resource.data.isExcludedFromPool) &&
             (!('pointsResetMigrationId' in request.resource.data) || !('pointsResetMigrationId' in resource.data) || request.resource.data.pointsResetMigrationId == resource.data.pointsResetMigrationId) &&
             (
-              // Points reduction (conversion, withdrawal, or perk spend) OR max +1 eligible point per verified Rewarded Ad OR bounded task_reward matching taskPoints delta
-              (!('points' in resource.data) && request.resource.data.points is int && request.resource.data.points >= 0 && request.resource.data.points <= 1) ||
+              // Preserve or reduce points (conversion, withdrawal, or perk spend) OR bounded task_reward matching taskPoints delta OR bounded referral matching referralPoints delta
               (request.resource.data.points is int && request.resource.data.points >= 0 && request.resource.data.points <= resource.data.get('points', 0)) ||
-              (request.resource.data.points is int && request.resource.data.points - resource.data.get('points', 0) <= 1) ||
               (
                 'taskPoints' in request.resource.data &&
                 request.resource.data.taskPoints is int &&
@@ -72,26 +70,28 @@ service cloud.firestore {
                 request.resource.data.points - resource.data.get('points', 0) == request.resource.data.taskPoints - resource.data.get('taskPoints', 0) &&
                 request.resource.data.get('eligiblePoints', 0) == resource.data.get('eligiblePoints', 0) &&
                 request.resource.data.get('totalEligiblePointsEarned', 0) == resource.data.get('totalEligiblePointsEarned', 0)
+              ) ||
+              (
+                'referralPoints' in request.resource.data &&
+                request.resource.data.referralPoints is int &&
+                request.resource.data.referralPoints > resource.data.get('referralPoints', 0) &&
+                request.resource.data.referralPoints - resource.data.get('referralPoints', 0) <= 50 &&
+                request.resource.data.points is int &&
+                request.resource.data.points >= 0 &&
+                request.resource.data.points - resource.data.get('points', 0) == request.resource.data.referralPoints - resource.data.get('referralPoints', 0) &&
+                request.resource.data.get('eligiblePoints', 0) == resource.data.get('eligiblePoints', 0) &&
+                request.resource.data.get('totalEligiblePointsEarned', 0) == resource.data.get('totalEligiblePointsEarned', 0)
               )
             ) &&
             (
               !('eligiblePoints' in request.resource.data) ||
-              (!('eligiblePoints' in resource.data) && request.resource.data.eligiblePoints is int && request.resource.data.eligiblePoints >= 0 && request.resource.data.eligiblePoints <= 1) ||
-              (request.resource.data.eligiblePoints is int && request.resource.data.eligiblePoints >= 0 && request.resource.data.eligiblePoints <= resource.data.eligiblePoints) ||
-              (request.resource.data.eligiblePoints is int && request.resource.data.eligiblePoints - resource.data.eligiblePoints <= 1)
+              (request.resource.data.eligiblePoints is int && request.resource.data.eligiblePoints >= 0 && request.resource.data.eligiblePoints <= resource.data.get('eligiblePoints', 0))
             ) &&
             (
               !('totalEligiblePointsEarned' in request.resource.data) ||
               (
-                !('totalEligiblePointsEarned' in resource.data) &&
                 request.resource.data.totalEligiblePointsEarned is int &&
-                request.resource.data.totalEligiblePointsEarned >= 0 &&
-                request.resource.data.totalEligiblePointsEarned <= 1
-              ) ||
-              (
-                request.resource.data.totalEligiblePointsEarned is int &&
-                request.resource.data.totalEligiblePointsEarned >= resource.data.totalEligiblePointsEarned &&
-                request.resource.data.totalEligiblePointsEarned - resource.data.totalEligiblePointsEarned <= 1
+                request.resource.data.totalEligiblePointsEarned == resource.data.get('totalEligiblePointsEarned', 0)
               )
             ) &&
             (
@@ -99,13 +99,7 @@ service cloud.firestore {
               (
                 request.resource.data.convertedDollarBalance is number &&
                 request.resource.data.convertedDollarBalance >= 0 &&
-                (
-                  request.resource.data.convertedDollarBalance <= resource.data.get('convertedDollarBalance', 0) ||
-                  (
-                    'totalEligiblePointsEarned' in request.resource.data &&
-                    request.resource.data.convertedDollarBalance * 10000 <= request.resource.data.totalEligiblePointsEarned
-                  )
-                )
+                request.resource.data.convertedDollarBalance <= resource.data.get('convertedDollarBalance', 0)
               )
             ) &&
             (
@@ -157,14 +151,17 @@ service cloud.firestore {
             request.resource.data.points is int &&
             request.resource.data.points >= -5000000 &&
             (
-              (
-                request.resource.data.points <= 1 &&
-                (request.resource.data.points <= 0 || request.resource.data.sdkVerified == true)
-              ) ||
+              request.resource.data.points <= 0 ||
               (
                 request.resource.data.category == 'task_reward' &&
                 request.resource.data.points >= 1 &&
                 request.resource.data.points <= 500 &&
+                !exists(/databases/$(database)/documents/users/$(userId)/reward_ledger/$(txId))
+              ) ||
+              (
+                request.resource.data.category == 'referral' &&
+                request.resource.data.points >= 1 &&
+                request.resource.data.points <= 50 &&
                 !exists(/databases/$(database)/documents/users/$(userId)/reward_ledger/$(txId))
               )
             ) &&
@@ -240,7 +237,7 @@ service cloud.firestore {
       }
 
       // Immutable Rewarded Ad Verification Ledger:
-      // Enforces 1 SDK-verified completed Rewarded Ad = +1 eligible point (or 0 for perk-only), 0 instant cash override
+      // Enforces non-cash perks ONLY: walletPointsDelta == 0 and cashValueUsd == 0 on every ad verification record
       match /ad_reward_verifications/{txId} {
         allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
         allow create: if request.auth != null &&
@@ -254,15 +251,11 @@ service cloud.firestore {
           request.resource.data.perkType is string &&
           request.resource.data.perkType.size() > 0 &&
           request.resource.data.perkType.size() <= 60 &&
+          request.resource.data.perkType != 'eligible_reward_point' &&
           request.resource.data.cashValueUsd == 0 &&
-          (
-            request.resource.data.walletPointsDelta == 0 ||
-            (
-              request.resource.data.walletPointsDelta == 1 &&
-              request.resource.data.sdkVerified == true &&
-              request.resource.data.adStatus == 'reward_earned'
-            )
-          );
+          request.resource.data.walletPointsDelta == 0 &&
+          request.resource.data.sdkVerified == true &&
+          request.resource.data.adStatus == 'reward_earned';
         allow update, delete: if false;
       }
 
@@ -331,9 +324,20 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin();
     }
 
-    // Safety and content reports collection
+    // Safety and content reports collection (bounded schema validation)
     match /reports/{reportId} {
-      allow create: if true;
+      allow create: if request.resource.data.itemType is string &&
+        request.resource.data.itemType.size() > 0 &&
+        request.resource.data.itemType.size() <= 40 &&
+        request.resource.data.itemId is string &&
+        request.resource.data.itemId.size() > 0 &&
+        request.resource.data.itemId.size() <= 128 &&
+        request.resource.data.titleOrText is string &&
+        request.resource.data.titleOrText.size() <= 400 &&
+        request.resource.data.reason is string &&
+        request.resource.data.reason.size() > 0 &&
+        request.resource.data.reason.size() <= 200 &&
+        request.resource.data.status == 'pending_review';
       allow read, update, delete: if isAdmin();
     }
 
@@ -366,9 +370,18 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin();
     }
 
-    // Sponsor Requests
+    // Sponsor Requests (bounded schema validation)
     match /sponsor_requests/{requestId} {
-      allow create: if true;
+      allow create: if request.resource.data.id == requestId &&
+        request.resource.data.businessName is string &&
+        request.resource.data.businessName.size() > 0 &&
+        request.resource.data.businessName.size() <= 150 &&
+        request.resource.data.email is string &&
+        request.resource.data.email.size() > 0 &&
+        request.resource.data.email.size() <= 120 &&
+        request.resource.data.websiteUrl is string &&
+        request.resource.data.websiteUrl.size() <= 300 &&
+        request.resource.data.status == 'New';
       allow read, update, delete: if isAdmin();
     }
 
@@ -433,7 +446,9 @@ service cloud.firestore {
       allow update: if isAdmin() ||
         (
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reportCount']) &&
-          request.resource.data.reportCount == (resource.data.get('reportCount', 0) + 1)
+          request.resource.data.reportCount is int &&
+          request.resource.data.reportCount == (resource.data.get('reportCount', 0) + 1) &&
+          request.resource.data.reportCount <= 100
         ) ||
         (
           // Owner can switch commentPrivacy ('public' <-> 'private') at any time without hiding the vlog
@@ -576,6 +591,9 @@ service cloud.firestore {
     // Community Vlog Reports collection
     match /vlog_reports/{reportId} {
       allow create: if request.resource.data.vlogId is string &&
+                       request.resource.data.vlogId.size() > 0 &&
+                       request.resource.data.vlogId.size() <= 128 &&
+                       (!('details' in request.resource.data) || (request.resource.data.details is string && request.resource.data.details.size() <= 400)) &&
                        request.resource.data.reason in ['inappropriate clothing or content', 'offensive language', 'copyright', 'spam', 'other'];
       allow read, update, delete: if isAdmin();
     }

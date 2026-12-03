@@ -253,7 +253,7 @@ export const AdminPointsSettingsPanel: React.FC = () => {
       <div className="flex items-center justify-between pb-2 border-b border-slate-700">
         <div>
           <h4 className="font-black text-sm text-white">Points & Rewards Configuration</h4>
-          <p className="text-[11px] text-slate-400">1 verified Rewarded Ad = 1 eligible point • 10,000 eligible points = $1.00 USD</p>
+          <p className="text-[11px] text-slate-400">Ads grant non-cash perks only (0 wallet pts / $0.00) • Saved conversion rate: 10,000 pts = $1.00 USD</p>
         </div>
         <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-950 text-amber-300 border border-amber-800">
           Point System
@@ -374,7 +374,7 @@ export const AdminPointsSettingsPanel: React.FC = () => {
             onChange={() => setPointsPerDollar(10000)}
             className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-emerald-400 font-mono font-bold cursor-not-allowed"
           />
-          <span className="text-[10px] text-slate-400">Locked: 10,000 Eligible Points = $1.00 USD (1 verified Rewarded Ad = 1 pt)</span>
+          <span className="text-[10px] text-slate-400">Locked: 10,000 Saved Eligible Points = $1.00 USD (Ads earn 0 wallet points)</span>
         </div>
       </div>
 
@@ -969,18 +969,13 @@ export const AdminUsersManagerPanel: React.FC = () => {
         setUsers(list);
         return;
       }
+      setUsers([]);
     } catch (e) {
-      console.warn('Could not query users directly, using fallback list:', e);
+      console.warn('Could not query users directly:', e);
+      setUsers([]);
     } finally {
       setLoading(false);
     }
-
-    // Sensible fallback
-    setUsers([
-      { uid: 'demo_user_1', displayName: 'Primary Owner', email: 'joyearnlearner@gmail.com', points: 0, role: 'admin' },
-      { uid: 'demo_user_2', displayName: 'Ahmad Tariq', email: 'ahmad@example.com', points: 0, role: 'member' },
-      { uid: 'demo_user_3', displayName: 'Zainab Bibi', email: 'zainab@example.com', points: 0, role: 'member' },
-    ]);
   };
 
   useEffect(() => {
@@ -1011,7 +1006,11 @@ export const AdminUsersManagerPanel: React.FC = () => {
       const db = getFirestoreDB();
       if (db) {
         const userRef = doc(db, 'users', editingUser.uid);
-        await setDoc(userRef, { points: Number(newPoints) }, { merge: true });
+        await setDoc(
+          userRef,
+          { points: Number(newPoints), updatedAt: new Date().toISOString() },
+          { merge: true }
+        );
       }
       setUsers((prev) => prev.map((u) => (u.uid === editingUser.uid ? { ...u, points: Number(newPoints) } : u)));
       soundService.playFanfare();

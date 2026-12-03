@@ -93,42 +93,45 @@ async function run14Scenarios() {
   saveDynamicAdsConfig({ adsEnabled: true, adAfterFeature: true, interstitialCooldownSeconds: 90 });
   assert.equal(adMobManager.canShowInterstitial('learner@example.com'), false, 'Cooldown must block immediate repeat interstitial');
 
-  // Scenario 4: Completed SDK-Verified Rewarded Ad Awards +1 Eligible Point
+  // Scenario 4: Completed SDK-Verified Rewarded Ad Unlocks Non-Cash Perk ONLY (0 Wallet Points, $0 Cash)
   const w = (globalThis as any).window;
   w.AndroidAdMob = {
     showRewardedAd: (_unitId: string, _placement: string, cbName: string) => {
-      w[cbName]({ earned: true, perkType: 'eligible_reward_point', amount: 1 });
+      w[cbName]({ earned: true, perkType: 'in_app_perk', amount: 1 });
     },
   };
   const adNonce1 = `rew_verify_${Date.now()}`;
-  const sdkRes = await adMobManager.showNativeRewarded('earn_more_points', adNonce1, {
+  const sdkRes = await adMobManager.showNativeRewarded('block_blast_extra_space_rescue', adNonce1, {
     format: 'rewarded',
-    perkType: 'eligible_reward_point',
+    perkType: 'in_app_perk',
   });
   assert.equal(sdkRes.status, 'reward_earned');
   assert.equal(sdkRes.sdkVerified, true);
+  assert.equal(adMobManager.isRewardPolicyCompliant('withdrawable_points'), false);
+  assert.equal(adMobManager.isRewardPolicyCompliant('cash'), false);
 
   const localUid = 'local';
   const commit1 = await commitVerifiedRewardedAdPoint({
     uid: localUid,
     txId: adNonce1,
     adFormat: 'rewarded',
-    placement: 'earn_more_points',
+    placement: 'block_blast_extra_space_rescue',
     sdkVerified: true,
     adStatus: 'reward_earned',
   });
   assert.equal(commit1.status, 'committed');
-  assert.equal(commit1.eligiblePoints, 1);
+  assert.equal(commit1.eligiblePoints, 0);
+  assert.equal(commit1.balance, 0);
   assert.equal(commit1.convertedDollarBalance, 0);
-  assert.equal(ELIGIBLE_POINTS_PER_REWARDED_AD, 1);
+  assert.equal(ELIGIBLE_POINTS_PER_REWARDED_AD, 0);
 
-  // Scenario 5: Dismissed / Unavailable / Unverified Rewarded Ad Grants 0 Eligible Points
+  // Scenario 5: Dismissed / Unavailable / Unverified Rewarded Ad Grants 0 Points & Rejects Audit
   w.AndroidAdMob = {
     showRewardedAd: (_unitId: string, _placement: string, cbName: string) => {
       w[cbName]({ earned: false });
     },
   };
-  const dismissedOutcome = await adMobManager.showNativeRewarded('earn_more_points', `dismiss_${Date.now()}`);
+  const dismissedOutcome = await adMobManager.showNativeRewarded('block_blast_extra_space_rescue', `dismiss_${Date.now()}`);
   assert.equal(dismissedOutcome.status, 'dismissed_no_reward');
   delete w.AndroidAdMob;
 
@@ -136,7 +139,7 @@ async function run14Scenarios() {
     uid: localUid,
     txId: `rej_dis_${Date.now()}`,
     adFormat: 'rewarded',
-    placement: 'earn_more_points',
+    placement: 'block_blast_extra_space_rescue',
     sdkVerified: false,
     adStatus: 'dismissed_no_reward',
   });
@@ -144,27 +147,27 @@ async function run14Scenarios() {
     uid: localUid,
     txId: `rej_unv_${Date.now()}`,
     adFormat: 'rewarded',
-    placement: 'earn_more_points',
+    placement: 'block_blast_extra_space_rescue',
     sdkVerified: false,
     adStatus: 'reward_earned',
   });
   assert.equal(rejectedDismiss.status, 'rejected');
   assert.equal(rejectedUnverified.status, 'rejected');
-  assert.equal(readLocalPointsVault(localUid).eligiblePoints, 1, 'Rejected claims must never change eligiblePoints');
+  assert.equal(readLocalPointsVault(localUid).eligiblePoints, 0, 'Rejected claims must never change eligiblePoints');
 
   // Scenario 6: Duplicate Rewarded Ad Transaction / Replay Blocked
   const dupCommit = await commitVerifiedRewardedAdPoint({
     uid: localUid,
     txId: adNonce1,
     adFormat: 'rewarded',
-    placement: 'earn_more_points',
+    placement: 'block_blast_extra_space_rescue',
     sdkVerified: true,
     adStatus: 'reward_earned',
   });
   assert.equal(dupCommit.status, 'duplicate');
-  const dupAdOutcome = await adMobManager.showNativeRewarded('earn_more_points', adNonce1);
+  const dupAdOutcome = await adMobManager.showNativeRewarded('block_blast_extra_space_rescue', adNonce1);
   assert.equal(dupAdOutcome.status, 'duplicate_blocked');
-  assert.equal(readLocalPointsVault(localUid).eligiblePoints, 1, 'Duplicate txId must never double-credit');
+  assert.equal(readLocalPointsVault(localUid).eligiblePoints, 0, 'Duplicate txId must never double-credit');
 
   // Scenario 7: Exact Conversion Thresholds (9,999=$0; 10k=$1; 20k=$2; 50k=$5; 100k=$10)
   assert.equal(MIN_POINTS_PER_DOLLAR, 10000);
@@ -186,7 +189,7 @@ async function run14Scenarios() {
     thresholdUsed: 10000,
   });
 
-  // Verify ledger transitions cleanly on the 10,000th eligible point
+  // Preserve pre-existing saved eligible points & converted dollar balance (9,999 stays 9,999; 10,000=$1 preserved; ads add 0 pts / $0)
   const vault9999 = readLocalPointsVault(localUid);
   vault9999.eligiblePoints = 9999;
   vault9999.totalEligiblePointsEarned = 9999;
@@ -196,20 +199,26 @@ async function run14Scenarios() {
   vault9999.approvedBalanceUSD = 0;
   saveLocalPointsVault(localUid, vault9999);
 
-  const commit10000 = await commitVerifiedRewardedAdPoint({
+  const commitAdAt9999 = await commitVerifiedRewardedAdPoint({
     uid: localUid,
     txId: `rew_10000_${Date.now()}`,
     adFormat: 'rewarded',
-    placement: 'earn_more_points',
+    placement: 'cannon_extra_balls',
     sdkVerified: true,
     adStatus: 'reward_earned',
   });
-  assert.equal(commit10000.status, 'committed');
-  assert.equal(commit10000.eligiblePoints, 0);
-  assert.equal(commit10000.convertedDollarBalance, 1);
-  assert.equal(commit10000.dollarsConvertedNow, 1);
+  assert.equal(commitAdAt9999.status, 'committed');
+  assert.equal(commitAdAt9999.eligiblePoints, 9999);
+  assert.equal(commitAdAt9999.convertedDollarBalance, 0);
+  assert.equal(commitAdAt9999.dollarsConvertedNow, 0);
 
-  // Scenario 8: Dollar Balance Never Increases Without Valid Eligible Points
+  // Scenario 8: Dollar Balance Never Increases Without Valid Saved Eligible Points
+  const vaultExistingDollar = readLocalPointsVault(localUid);
+  vaultExistingDollar.totalEligiblePointsEarned = 10000;
+  vaultExistingDollar.eligiblePoints = 0;
+  vaultExistingDollar.convertedDollarBalance = 1;
+  vaultExistingDollar.approvedBalanceUSD = 1;
+  saveLocalPointsVault(localUid, vaultExistingDollar);
   const preXpVault = readLocalPointsVault(localUid);
   assert.equal(preXpVault.convertedDollarBalance, 1);
 
@@ -244,7 +253,7 @@ async function run14Scenarios() {
   assert.equal(postXpVault.totalEligiblePointsEarned, 10000);
   assert.equal(postXpVault.convertedDollarBalance, 1, 'Non-ad Activity XP must never raise dollar balance');
 
-  // Tamper guard: forged convertedDollarBalance > floor(totalEligiblePointsEarned / 10000) gets clamped
+  // Tamper guard: forged convertedDollarBalance > floor(totalEligiblePointsEarned / 10000) gets clamped while preserving $1.00
   saveLocalPointsVault(localUid, {
     ...postXpVault,
     convertedDollarBalance: 999,
@@ -368,8 +377,9 @@ async function run14Scenarios() {
   assert.ok(nativeCameraSrc.includes('setWorkflowBusy("camera"'), 'NativeCameraActivity must set AdMob camera workflowBusy flag');
   assert.ok(nativeCameraXml.includes('reviewOverlay'), 'activity_native_camera.xml must include post-capture preview/retake/accept overlay');
   assert.ok(
-    rulesSrc.includes('convertedDollarBalance * 10000 <= request.resource.data.totalEligiblePointsEarned'),
-    'firestore.rules must enforce 10,000 eligible points = $1.00 USD invariant'
+    rulesSrc.includes("request.resource.data.convertedDollarBalance <= resource.data.get('convertedDollarBalance', 0)") &&
+      rulesSrc.includes("request.resource.data.totalEligiblePointsEarned == resource.data.get('totalEligiblePointsEarned', 0)"),
+    'firestore.rules must block client-side inflation of convertedDollarBalance or totalEligiblePointsEarned'
   );
 
   // Scenario 15: Wallet Reward Alignment, Camera vs Gallery Separation, Simplified Vlog Upload & Task Ad Wiring
@@ -380,10 +390,10 @@ async function run14Scenarios() {
   const tasksPageSrc = fs.readFileSync(path.join(root, 'src/components/TasksPage.tsx'), 'utf8');
   const appSrc = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
 
-  assert.ok(!walletModalSrc.includes('Separate from wallet'), 'WalletModal must not claim Rewarded Ad is separate from wallet');
-  assert.ok(!walletModalSrc.includes('0 wallet points'), 'WalletModal must not claim Rewarded Ad grants 0 wallet points');
-  assert.ok(!walletModalSrc.includes('Watched Rewarded Family Partner Ad'), 'WalletModal must preserve quiz hint security assertion');
-  assert.ok(walletModalSrc.includes('+1 Eligible'), 'WalletModal must display +1 Eligible Point reward');
+  assert.ok(!walletModalSrc.includes('+1 Eligible'), 'WalletModal must not advertise +1 Eligible Point for ads');
+  assert.ok(!walletModalSrc.includes('1 verified ad = 1 point'), 'WalletModal must not advertise 1 verified ad = 1 point');
+  assert.ok(!walletModalSrc.includes('Watched Rewarded Family Partner Ad'), 'WalletModal must preserve security assertion');
+  assert.ok(!walletModalSrc.includes('Ad-funded rewards'), 'WalletModal must not advertise ad-funded cash rewards');
 
   assert.ok(watchPageSrc.includes('createChoiceOpen'), 'WatchPage must include clean Create Vlog choice sheet');
   assert.ok(watchPageSrc.includes('Your vlog has been uploaded successfully.'), 'WatchPage must show exact upload success text');

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ListPlus, Plus, Check, Trash2, FolderCheck, X, Sparkles } from 'lucide-react';
+import { ListPlus, Plus, Check, Trash2, X } from 'lucide-react';
 import { CustomPlaylist, VideoContent } from '../types';
 import { playlistService } from '../services/playlistService';
 import { soundService } from '../services/soundService';

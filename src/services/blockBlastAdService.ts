@@ -126,7 +126,7 @@ export async function showRealRewardedAd(params: {
       rewardToken: finalTxId,
       txId: finalTxId,
       sdkVerified: Boolean(outcome.sdkVerified),
-      message: 'Rewarded ad verified (+1 eligible point)!',
+      message: 'Rewarded ad completed! In-game perk unlocked (non-cash).',
     };
   }
   if (outcome.status === 'duplicate_blocked') {

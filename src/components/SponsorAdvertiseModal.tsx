@@ -1,20 +1,13 @@
 import React, { useState, useRef } from 'react';
 import {
-  Megaphone,
   Mail,
-  ExternalLink,
   ShieldAlert,
   CheckCircle2,
   X,
   Send,
-  Building,
-  Globe,
-  Phone,
-  MessageSquare,
   AlertCircle,
   Tag,
   Check,
-  Sparkles,
   Info
 } from 'lucide-react';
 import { AppUser } from '../types';
@@ -40,7 +33,6 @@ export const SponsorAdvertiseModal: React.FC<SponsorAdvertiseModalProps> = ({
   isOpen,
   onClose,
   currentUser,
-  seniorMode = false,
 }) => {
   const { light, success, warning } = useHaptics();
   const formRef = useRef<HTMLDivElement>(null);

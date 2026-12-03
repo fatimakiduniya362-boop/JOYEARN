@@ -1,18 +1,10 @@
 import React, { useState } from 'react';
 import {
-  Award,
   Lock,
-  CheckCircle2,
   Sparkles,
   ChevronRight,
-  X,
-  Info,
-  Trophy,
-  Star,
   Share2,
-  Download,
-  Loader2,
-  Check
+  Loader2
 } from 'lucide-react';
 import { AchievementBadge } from '../types';
 import { StreakChart } from './StreakChart';

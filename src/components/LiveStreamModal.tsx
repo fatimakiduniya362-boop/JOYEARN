@@ -3,19 +3,10 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   X,
   Heart,
-  MessageCircle,
-  Gift,
-  Share2,
   Users,
   Sparkles,
   Send,
-  Video,
-  Mic,
-  MicOff,
-  Flame,
-  Award,
   Flag,
-  ShieldCheck,
   AlertCircle
 } from 'lucide-react';
 import { soundService } from '../services/soundService';

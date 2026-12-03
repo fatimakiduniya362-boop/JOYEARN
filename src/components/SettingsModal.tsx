@@ -111,8 +111,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const isUrdu = language === 'ur' || seniorMode;
   const { preference: motionPreference, setPreference: setMotionPreference } = useMotionPreferences();
   const displayTotalJoyPoints = totalJoyPointsEarned ?? currentPoints;
-  const displayTotalActivities = totalActivitiesCompleted ?? 12;
-  const displayTotalOfflineVideos = totalOfflineVideosSaved ?? 2;
+  const displayTotalActivities = totalActivitiesCompleted ?? 0;
+  const displayTotalOfflineVideos = totalOfflineVideosSaved ?? 0;
   const [isMuted, setIsMuted] = useState(soundService.getMuted());
   const [internalDark, setInternalDark] = useState(() => darkModeService.getIsDark());
   const effectiveDark = isDarkMode !== undefined ? isDarkMode : internalDark;
@@ -158,9 +158,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [usedVideoStorageMB, setUsedVideoStorageMB] = useState<number>(() => {
     try {
       const saved = localStorage.getItem('joyearn_video_cache_used_mb');
-      return saved ? parseFloat(saved) : 142.5;
+      return saved ? parseFloat(saved) : 0;
     } catch {
-      return 142.5;
+      return 0;
     }
   });
 
@@ -191,7 +191,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     soundService.playCoin();
     hapticService.vibrate([40, 30, 40]);
     const cleanedMB = Math.min(usedVideoStorageMB, Math.round((usedVideoStorageMB * 0.65) * 10) / 10);
-    const remaining = Math.max(12.4, Math.round((usedVideoStorageMB - cleanedMB) * 10) / 10);
+    const remaining = Math.max(0, Math.round((usedVideoStorageMB - cleanedMB) * 10) / 10);
     setUsedVideoStorageMB(remaining);
     try {
       localStorage.setItem('joyearn_video_cache_used_mb', String(remaining));

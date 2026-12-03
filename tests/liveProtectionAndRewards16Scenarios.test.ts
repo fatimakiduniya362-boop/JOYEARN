@@ -148,7 +148,7 @@ async function run16Scenarios() {
     console.log('✓ S2: Task reward credits JoyPoints without touching eligiblePoints or USD');
   }
 
-  // S3: Verify 10,000 eligible Rewarded Ad pts = $1 rule stays completely intact alongside task rewards
+  // S3: Strict ad-to-cash separation: neither task rewards nor Rewarded Ads mint eligiblePoints or $1 USD
   {
     memoryStorage.clear();
     const initial = readLocalPointsVault();
@@ -161,7 +161,7 @@ async function run16Scenarios() {
       convertedDollarBalance: 0,
     });
 
-    // Adding a task reward should NOT trigger $1 conversion
+    // Adding a task reward preserves existing 9999 eligiblePoints without minting $1
     const taskRes = await commitTaskRewardPoints({
       txId: `task_checkin_${Date.now()}`,
       pointsDelta: 50,
@@ -173,20 +173,21 @@ async function run16Scenarios() {
     assert.equal(taskRes.eligiblePoints, 9999);
     assert.equal(taskRes.convertedDollarBalance, 0);
 
-    // Completing 1 SDK-verified Rewarded Ad brings eligiblePoints to 10,000 => converts to $1.00
+    // Completing 1 SDK-verified Rewarded Ad grants ONLY non-cash perk audit: 0 wallet points, 0 eligible points, $0 USD
     const adRes = await commitVerifiedRewardedAdPoint({
       txId: `ad_rew_milestone_${Date.now()}`,
-      placement: 'wallet_verified_rewarded',
+      placement: 'block_blast_extra_space_rescue',
       sdkVerified: true,
       adStatus: 'reward_earned',
       adFormat: 'rewarded',
     });
     assert.equal(adRes.status, 'committed');
-    assert.equal(adRes.eligiblePoints, 0);
-    assert.equal(adRes.totalEligiblePointsEarned, 10000);
-    assert.equal(adRes.convertedDollarBalance, 1);
-    assert.equal(adRes.dollarsConvertedNow, 1);
-    console.log('✓ S3: 10,000 eligible Rewarded Ad pts = $1 rule strictly preserved');
+    assert.equal(adRes.balance, 10049);
+    assert.equal(adRes.eligiblePoints, 9999);
+    assert.equal(adRes.totalEligiblePointsEarned, 9999);
+    assert.equal(adRes.convertedDollarBalance, 0);
+    assert.equal(adRes.dollarsConvertedNow, 0);
+    console.log('✓ S3: Strict ad-to-cash separation verified (ads mint 0 points / $0 cash & keep existing balances intact)');
   }
 
   // S4: Future admin points config change does NOT alter previously earned ledger points
@@ -318,8 +319,9 @@ async function run16Scenarios() {
       todayCompletedIds: ['daily_checkin'],
       checkedInToday: true,
     });
-    assert.equal(tasks.length, 6);
-    assert.ok(tasks.every((t) => t.category === 'JOY EARN ACTIVITY TASKS'));
+    assert.equal(tasks.length, 14);
+    assert.ok(tasks.filter((t) => t.category === 'JOY EARN ACTIVITY TASKS').length >= 6);
+    assert.ok(tasks.every((t) => ['JOY EARN ACTIVITY TASKS', 'Learning', 'Community', 'Games'].includes(t.category)));
     const checkin = tasks.find((t) => t.id === 'activity_daily_checkin');
     const vlog = tasks.find((t) => t.id === 'activity_community_vlog');
     assert.equal(checkin?.claimStatus, 'claimed');
@@ -570,7 +572,8 @@ async function run16Scenarios() {
     assert.ok(rulesSrc.includes("request.resource.data.category == 'task_reward'"));
     assert.ok(rulesSrc.includes('request.resource.data.points <= 500'));
     assert.ok(rulesSrc.includes('!exists(/databases/$(database)/documents/users/$(userId)/reward_ledger/$(txId))'));
-    assert.ok(rulesSrc.includes('request.resource.data.convertedDollarBalance * 10000 <= request.resource.data.totalEligiblePointsEarned'));
+    assert.ok(rulesSrc.includes("request.resource.data.convertedDollarBalance <= resource.data.get('convertedDollarBalance', 0)"));
+    assert.ok(rulesSrc.includes("request.resource.data.totalEligiblePointsEarned == resource.data.get('totalEligiblePointsEarned', 0)"));
     assert.ok(rulesSrc.includes("request.auth.token.email.lower() == 'joyearnlearner@gmail.com'"));
     assert.ok(!rulesSrc.includes('romeelajutt23@gmail.com'));
     console.log('✓ S16: Firestore rules verify bounded task_reward + idempotency + $1/10k + joyearnlearner owner invariant');
