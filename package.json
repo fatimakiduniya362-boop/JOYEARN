@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
+    "deploy": "wrangler deploy",
     "build:bundle": "vite build && python3 build-aab-package.py",
     "build:aab": "vite build && python3 build-aab-package.py"
   },
@@ -41,7 +42,8 @@
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "vite-plugin-pwa": "^1.3.0",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.0"
   },
   "packageManager": "npm@10.9.9",
   "engines": {
