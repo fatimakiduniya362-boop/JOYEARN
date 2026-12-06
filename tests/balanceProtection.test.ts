@@ -44,7 +44,6 @@ import {
   saveLocalPointsVault,
   commitTaskRewardPoints,
   commitVerifiedRewardedAdPoint,
-  commitAtomicPointsTransaction,
 } from '../src/services/pointsLedgerService';
 import {
   flushOfflineWriteQueue,

@@ -9,7 +9,7 @@ import {
   Cell,
   ReferenceLine,
 } from 'recharts';
-import { Flame, Trophy, Sparkles, TrendingUp, CheckCircle2, Clock } from 'lucide-react';
+import { Trophy } from 'lucide-react';
 
 interface WeeklyStreakChartProps {
   streakDays: number;

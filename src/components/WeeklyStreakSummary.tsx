@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Flame, Trophy, Calendar, CheckCircle2, Star, Sparkles, TrendingUp } from 'lucide-react';
+import { Flame, Trophy, Calendar, Star } from 'lucide-react';
 
 interface WeeklyStreakSummaryProps {
   todayActivitiesCount: number;

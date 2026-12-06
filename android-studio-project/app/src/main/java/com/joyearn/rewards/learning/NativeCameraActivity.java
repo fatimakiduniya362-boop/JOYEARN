@@ -41,6 +41,7 @@ import androidx.camera.core.Preview;
 import androidx.camera.core.ZoomState;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.camera.video.FileOutputOptions;
+import androidx.camera.video.PendingRecording;
 import androidx.camera.video.Quality;
 import androidx.camera.video.QualitySelector;
 import androidx.camera.video.Recorder;
@@ -516,7 +517,7 @@ public class NativeCameraActivity extends AppCompatActivity {
         File outFile = new File(cameraDir, "joyearn_vid_" + System.currentTimeMillis() + ".mp4");
         FileOutputOptions outputOptions = new FileOutputOptions.Builder(outFile).build();
 
-        Recorder.PendingRecording pending = videoCapture.getOutput().prepareRecording(this, outputOptions);
+        PendingRecording pending = videoCapture.getOutput().prepareRecording(this, outputOptions);
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             == PackageManager.PERMISSION_GRANTED) {
             pending.withAudioEnabled();

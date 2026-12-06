@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Trophy, Medal, Crown, Flame, Award, ChevronRight, Sparkles, MapPin, ShieldCheck, TrendingUp, Users } from 'lucide-react';
+import { Trophy, Crown, Flame, Sparkles, ShieldCheck } from 'lucide-react';
 import { TopEarner } from '../types';
 import { soundService } from '../services/soundService';
 import { getFirestoreDB } from '../services/firestoreService';
@@ -18,12 +18,12 @@ export const TopEarnersSection: React.FC<TopEarnersSectionProps> = ({
   userName,
   streakDays,
   seniorMode,
-  onOpenActivity
+  onOpenActivity: _onOpenActivity
 }) => {
   const [filter, setFilter] = useState<'all' | 'month' | 'week'>('all');
-  const [isExpanded, setIsExpanded] = useState(false);
+  const [isExpanded] = useState(false);
   const [cloudEarners, setCloudEarners] = useState<TopEarner[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
+  const [, setIsLoading] = useState(false);
 
   // Fetch real users from Firestore (limited to 20 items, cached for 1 hour)
   useEffect(() => {

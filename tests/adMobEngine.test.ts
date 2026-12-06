@@ -700,6 +700,34 @@ async function runTests() {
   assert.ok(googleAuthSrc.includes('auth/operation-not-supported-in-this-environment'));
   assert.ok(fs.existsSync(path.join(root, 'public/app-ads.txt')), 'public/app-ads.txt template must exist');
 
+  // 24. Emergency Ads Restoration & Unwanted Popup Removal Invariants
+  assert.ok(
+    bridgeSrc.includes('appassets.androidplatform.net') &&
+      bridgeSrc.includes('.pages.dev') &&
+      bridgeSrc.includes('.web.app') &&
+      bridgeSrc.includes('.firebaseapp.com') &&
+      bridgeSrc.includes('preloadAllAds') &&
+      bridgeSrc.includes('showBannerAd') &&
+      bridgeSrc.includes('hideBannerAd'),
+    'AndroidAdMobBridge must trust offline assets + Pages/Firebase hosts and provide legacy bridge aliases'
+  );
+  assert.ok(
+    webViewActivitySrc.includes('registerBannerHost') &&
+      webViewActivitySrc.includes('.pages.dev') &&
+      webViewActivitySrc.includes('onReceivedHttpError') &&
+      controllerSrc.includes('consentFlowActive') &&
+      controllerSrc.includes('public void onNetworkAvailable(@NonNull Context appContext) {\n        final Context safeAppContext = appContext.getApplicationContext();\n        mainHandler.post(() -> {'),
+    'JoyEarnWebViewActivity and JoyEarnAdsController must register banner host early, handle HTTP fallbacks, deduplicate UMP consent, and run network recovery on mainHandler'
+  );
+  const tutorialSrc = fs.readFileSync(path.join(root, 'src/components/FirstTimeTutorialOverlay.tsx'), 'utf8');
+  const adMobSvcSrc = fs.readFileSync(path.join(root, 'src/services/adMobService.ts'), 'utf8');
+  assert.ok(!tutorialSrc.includes('setTimeout'), 'FirstTimeTutorialOverlay must not auto-open on timer');
+  assert.ok(
+    appTsxSrc.includes('evaluation.shouldPromptModal && evaluation.isMandatory'),
+    'App.tsx must not auto-open optional app-update modals on launch or resume'
+  );
+  assert.ok(!adMobSvcSrc.includes('(${errCode}: ${errMsg})'), 'adMobService must not expose raw errorCode/errorMsg strings to players');
+
   adMobManager.resetAllBackoffs();
   saveDynamicAdsConfig({ interstitialCooldownSeconds: 45 });
   console.log('ALL JOYEARN FINAL ADMOB AUDIT & ANDROID INTEGRITY TESTS PASSED');

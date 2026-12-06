@@ -780,7 +780,7 @@ export function renderBeautyFrame(params: {
 
 function drawFaceTrackedHijab(
   ctx: CanvasRenderingContext2D,
-  canvasW: number,
+  _canvasW: number,
   canvasH: number,
   anchors: ComputedFaceAnchors,
   cfg: HijabStyleConfig

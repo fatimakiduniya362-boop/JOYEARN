@@ -871,6 +871,51 @@ export async function createJoyEarnServer(options?: {
     });
   });
 
+  app.get('/api/v1/vlogs/likes', apiRateLimiter(120, 60_000), async (req, res) => {
+    const caller = await resolveCaller(req);
+    const idsParam = String(req.query.ids || '').trim();
+    const requestedIds = idsParam
+      ? idsParam
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 100)
+      : null;
+
+    const likesMap = store.readCollection<Record<string, string[]>>('likes', {});
+    const catalogCounts = store.readCollection<Record<string, number>>('catalog_like_counts', {});
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const vlogById = new Map(allVlogs.map((v) => [v.id, v]));
+
+    const targetIds =
+      requestedIds ||
+      Array.from(
+        new Set([
+          ...Object.keys(likesMap),
+          ...Object.keys(catalogCounts),
+          ...allVlogs.map((v) => v.id),
+        ])
+      );
+
+    const likedIds: string[] = [];
+    const counts: Record<string, number> = {};
+
+    for (const id of targetIds) {
+      const likers = likesMap[id] || [];
+      if (caller && likers.includes(caller.uid)) {
+        likedIds.push(id);
+      }
+      const vlogRec = vlogById.get(id);
+      if (vlogRec) {
+        counts[id] = Math.max(likers.length, vlogRec.likeCount || 0);
+      } else if (typeof catalogCounts[id] === 'number' || likers.length > 0) {
+        counts[id] = Math.max(likers.length, catalogCounts[id] || 0);
+      }
+    }
+
+    res.json({ likedIds, counts });
+  });
+
   app.get('/api/v1/vlogs/:vlogId', apiRateLimiter(120, 60_000), async (req, res) => {
     const caller = await resolveCaller(req);
     const { vlogId } = req.params;
@@ -1192,18 +1237,44 @@ export async function createJoyEarnServer(options?: {
     const { vlogId } = req.params;
     const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
     const idx = allVlogs.findIndex((v) => v.id === vlogId);
-    if (idx < 0) return res.status(404).json({ error: 'Video not found.' });
-
     const likesMap = store.readCollection<Record<string, string[]>>('likes', {});
     const list = likesMap[vlogId] || [];
     const exists = list.includes(caller.uid);
+
+    if (idx < 0) {
+      const allowCatalog = Boolean(req.body?.allowCatalog);
+      const validId = /^[a-zA-Z0-9_-]{3,120}$/.test(vlogId);
+      if (!allowCatalog || !validId) {
+        return res.status(404).json({ error: 'Video not found.' });
+      }
+      const catalogCounts = store.readCollection<Record<string, number>>('catalog_like_counts', {});
+      const baseCount =
+        typeof req.body?.baseCount === 'number' && Number.isFinite(req.body.baseCount)
+          ? Math.max(0, Math.floor(req.body.baseCount))
+          : 0;
+      const currentCount =
+        typeof catalogCounts[vlogId] === 'number' ? catalogCounts[vlogId] : Math.max(baseCount, list.length);
+
+      let nextCount = currentCount;
+      if (exists) {
+        likesMap[vlogId] = list.filter((u) => u !== caller.uid);
+        nextCount = Math.max(0, currentCount - 1);
+      } else {
+        likesMap[vlogId] = Array.from(new Set([...list, caller.uid]));
+        nextCount = Math.max(likesMap[vlogId].length, currentCount + 1);
+      }
+      catalogCounts[vlogId] = nextCount;
+      store.writeCollection('likes', likesMap);
+      store.writeCollection('catalog_like_counts', catalogCounts);
+      return res.json({ liked: !exists, likeCount: nextCount });
+    }
 
     if (exists) {
       likesMap[vlogId] = list.filter((u) => u !== caller.uid);
       allVlogs[idx].likeCount = Math.max(0, (allVlogs[idx].likeCount || 0) - 1);
     } else {
-      likesMap[vlogId] = [...list, caller.uid];
-      allVlogs[idx].likeCount = (allVlogs[idx].likeCount || 0) + 1;
+      likesMap[vlogId] = Array.from(new Set([...list, caller.uid]));
+      allVlogs[idx].likeCount = Math.max(likesMap[vlogId].length, (allVlogs[idx].likeCount || 0) + 1);
       pushNotification({
         targetUid: allVlogs[idx].uid,
         actorUid: caller.uid,
@@ -1767,6 +1838,14 @@ export async function createJoyEarnServer(options?: {
                 .replace(
                   'transport.connect(createHMRHandler(handleMessage));',
                   '/* HMR WebSocket disabled in middleware preview */'
+                )
+                .replace(
+                  'setupForwardConsoleHandler(transport, forwardConsole);',
+                  '/* forwardConsole disabled in middleware preview */'
+                )
+                .replace(
+                  /throw new SendBeforeConnectError\([^)]*\);?/g,
+                  'return;'
                 )
                 .replace(
                   /createConnection:\s*\(\)\s*=>\s*new WebSocket\([^)]*\)/g,

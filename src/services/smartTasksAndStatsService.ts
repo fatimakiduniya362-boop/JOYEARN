@@ -293,7 +293,7 @@ export function buildJoyEarnActivityTasks(params: {
     (t) =>
       getLocalDateKeyFromIso(t.createdAt) === todayKey &&
       t.points > 0 &&
-      /(ludo|block_blast|messy_room|cannon_blast|garden_match|animal_puzzle|rainbow_memory|lucky_wheel|game_task_)/i.test(
+      /(ludo|block_blast|messy_room|cannon_blast|garden_match|animal_puzzle|rainbow_memory|lucky_wheel|treasure_maze|game_task_)/i.test(
         `${t.activityRef} ${t.txId}`
       )
   );
@@ -301,7 +301,7 @@ export function buildJoyEarnActivityTasks(params: {
     (t) =>
       getLocalWeekKeyFromIso(t.createdAt) === weekKey &&
       t.points > 0 &&
-      /(ludo|block_blast|messy_room|cannon_blast|garden_match|animal_puzzle|rainbow_memory|lucky_wheel|game_task_)/i.test(
+      /(ludo|block_blast|messy_room|cannon_blast|garden_match|animal_puzzle|rainbow_memory|lucky_wheel|treasure_maze|game_task_)/i.test(
         `${t.activityRef} ${t.txId}`
       )
   );
@@ -574,7 +574,7 @@ export function buildJoyEarnActivityTasks(params: {
       status: 'active',
       claimStatus: dailyFeatureIds.includes('feature_vlog_engage') ? 'claimed' : 'available',
       completedCountToday: dailyFeatureIds.includes('feature_vlog_engage') ? 1 : 0,
-      completedCountWeek: dailyFeatureIds.includes('feature_vlog_engage') ? 1 : 0,
+      completedCountWeek: countByPrefixWeek('feature_vlog_engage').length + (dailyFeatureIds.includes('feature_vlog_engage') ? 1 : 0),
       targetProgress: 1,
       currentProgress: dailyFeatureIds.includes('feature_vlog_engage') ? 1 : 0,
       actionTab: 'vlogs',
@@ -594,7 +594,7 @@ export function buildJoyEarnActivityTasks(params: {
       status: 'active',
       claimStatus: dailyFeatureIds.includes('feature_garden_care') ? 'claimed' : 'available',
       completedCountToday: dailyFeatureIds.includes('feature_garden_care') ? 1 : 0,
-      completedCountWeek: dailyFeatureIds.includes('feature_garden_care') ? 1 : 0,
+      completedCountWeek: countByPrefixWeek('feature_garden_care').length + (dailyFeatureIds.includes('feature_garden_care') ? 1 : 0),
       targetProgress: 1,
       currentProgress: dailyFeatureIds.includes('feature_garden_care') ? 1 : 0,
       actionTab: 'garden',
@@ -614,7 +614,7 @@ export function buildJoyEarnActivityTasks(params: {
       status: 'active',
       claimStatus: dailyFeatureIds.includes('feature_fun_zone') ? 'claimed' : 'available',
       completedCountToday: dailyFeatureIds.includes('feature_fun_zone') ? 1 : 0,
-      completedCountWeek: dailyFeatureIds.includes('feature_fun_zone') ? 1 : 0,
+      completedCountWeek: countByPrefixWeek('feature_fun_zone').length + (dailyFeatureIds.includes('feature_fun_zone') ? 1 : 0),
       targetProgress: 1,
       currentProgress: dailyFeatureIds.includes('feature_fun_zone') ? 1 : 0,
       actionTab: 'kids',
@@ -685,7 +685,7 @@ export function computeDailyStats(params: {
         rewardedAdsToday += 1;
       } else {
         taskEntriesToday += 1;
-        if (/ludo|game|block|cannon|messy|garden|puzzle|memory|wheel/i.test(`${tx.activityRef} ${tx.reason}`)) {
+        if (/ludo|game|block|cannon|messy|garden|puzzle|memory|wheel|treasure|maze/i.test(`${tx.activityRef} ${tx.reason}`)) {
           gameRewardsToday += 1;
         }
       }
@@ -768,7 +768,7 @@ export function computeWeeklyStats(params: {
       if (tx.category !== 'verified_rewarded_ad') {
         tasksCompletedThisWeek += 1;
       }
-      if (/ludo|game|block|cannon|messy|garden|puzzle|memory|wheel/i.test(`${tx.activityRef} ${tx.reason}`)) {
+      if (/ludo|game|block|cannon|messy|garden|puzzle|memory|wheel|treasure|maze/i.test(`${tx.activityRef} ${tx.reason}`)) {
         gamesRewardedThisWeek += 1;
       }
       if (/vlog/i.test(`${tx.activityRef} ${tx.reason}`)) {
@@ -877,7 +877,7 @@ export function computeLifetimeStats(params: {
       if (tx.category !== 'verified_rewarded_ad') {
         completedTasksTotal += 1;
       }
-      if (/ludo|game|block|cannon|messy|garden|puzzle|memory|wheel/i.test(`${tx.activityRef} ${tx.reason}`)) {
+      if (/ludo|game|block|cannon|messy|garden|puzzle|memory|wheel|treasure|maze/i.test(`${tx.activityRef} ${tx.reason}`)) {
         completedGamesTotal += 1;
       }
     }

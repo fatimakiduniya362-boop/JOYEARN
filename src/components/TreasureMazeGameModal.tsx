@@ -470,8 +470,7 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
       setProfile(res.updatedProfile);
 
       if (!res.granted) {
-        const codeTag = res.errorCode ? `[${res.errorCode}] ` : '';
-        setAdFeedback({ tone: 'error', text: `${codeTag}${res.message}` });
+        setAdFeedback({ tone: 'error', text: res.message || 'No ad is available right now. Please try again shortly.' });
         return;
       }
 
@@ -497,8 +496,7 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
         uid: userUid,
       });
       if (res.status !== 'reward_earned' || !res.sdkVerified) {
-        const codeTag = res.errorCode ? `[${res.errorCode}] ` : '';
-        showToast(`${codeTag}${res.errorMessage || res.message}`);
+        showToast(res.message || 'No ad is available right now. Please try again shortly.');
         return;
       }
       setPlayState(grantExtraMazeMoves(playState, 14));
@@ -540,8 +538,7 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
         playTone(740, 0.1, 'triangle', 0.07);
         showToast('💡 Compass Hint unlocked via Rewarded Ad!');
       } else {
-        const codeTag = res.errorCode ? `[${res.errorCode}] ` : '';
-        showToast(`${codeTag}${res.errorMessage || res.message}`);
+        showToast(res.message || 'No ad is available right now. Please try again shortly.');
       }
     } finally {
       setAdBusy(false);
@@ -566,10 +563,7 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
       });
 
       if (res.status !== 'reward_earned' || !res.sdkVerified) {
-        const codeTag = res.errorCode ? `[${res.errorCode}] ` : '';
-        setSkipAdFeedback(
-          `${codeTag}${res.errorMessage || res.message} Level was NOT skipped.`
-        );
+        setSkipAdFeedback('Ad could not be completed. Level was NOT skipped.');
         return;
       }
 

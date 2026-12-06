@@ -12,66 +12,78 @@ JoyEarn strictly separates Google test IDs from production AdMob IDs:
 
 ---
 
-## 2. Step-by-Step Native Android Setup (`local.properties`)
+## 2. Connecting Your 7 Existing `JOY EARN LEARNER` AdMob IDs (Do NOT Create Duplicates)
 
-1. Copy `android-studio-project/local.properties.example` to `android-studio-project/local.properties`.
-2. Add your Android SDK path (`sdk.dir=...`) and your 7 real AdMob IDs from the [Google AdMob Console](https://admob.google.com/):
+1. Open [Google AdMob Console](https://admob.google.com/) under publisher `pub-6394573678638730` -> **Apps > JOY EARN LEARNER**.
+   - **App ID (`ADMOB_APP_ID`)**: Found under **Apps > JOY EARN LEARNER > App settings > App ID** (`ca-app-pub-6394573678638730~XXXXXXXXXX`). Do **not** use `ca-pub-6394573678638730` as an App ID.
+   - **6 Ad Unit IDs**: Found under **Apps > JOY EARN LEARNER > Ad units** (`ca-app-pub-6394573678638730/YYYYYYYYYY` for Adaptive Banner, Native Advanced, Interstitial, Rewarded, Rewarded Interstitial, and App Open). Copy the existing active unit IDs — do **not** create duplicate units.
+2. Copy `android-studio-project/local.properties.example` to `android-studio-project/local.properties` and set `sdk.dir=...` plus all 7 existing IDs:
    ```properties
    sdk.dir=/path/to/Android/Sdk
 
-   ADMOB_APP_ID=ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY
-   ADMOB_BANNER_UNIT_ID=ca-app-pub-XXXXXXXXXXXXXXXX/1111111111
-   ADMOB_INTERSTITIAL_UNIT_ID=ca-app-pub-XXXXXXXXXXXXXXXX/2222222222
-   ADMOB_REWARDED_UNIT_ID=ca-app-pub-XXXXXXXXXXXXXXXX/3333333333
-   ADMOB_NATIVE_UNIT_ID=ca-app-pub-XXXXXXXXXXXXXXXX/4444444444
-   ADMOB_APP_OPEN_UNIT_ID=ca-app-pub-XXXXXXXXXXXXXXXX/5555555555
-   ADMOB_REWARDED_INTERSTITIAL_UNIT_ID=ca-app-pub-XXXXXXXXXXXXXXXX/6666666666
+   ADMOB_APP_ID=ca-app-pub-6394573678638730~<YOUR_EXISTING_APP_ID>
+   ADMOB_BANNER_UNIT_ID=ca-app-pub-6394573678638730/<YOUR_EXISTING_BANNER_UNIT_ID>
+   ADMOB_NATIVE_UNIT_ID=ca-app-pub-6394573678638730/<YOUR_EXISTING_NATIVE_UNIT_ID>
+   ADMOB_INTERSTITIAL_UNIT_ID=ca-app-pub-6394573678638730/<YOUR_EXISTING_INTERSTITIAL_UNIT_ID>
+   ADMOB_REWARDED_UNIT_ID=ca-app-pub-6394573678638730/<YOUR_EXISTING_REWARDED_UNIT_ID>
+   ADMOB_REWARDED_INTERSTITIAL_UNIT_ID=ca-app-pub-6394573678638730/<YOUR_EXISTING_REWARDED_INTERSTITIAL_UNIT_ID>
+   ADMOB_APP_OPEN_UNIT_ID=ca-app-pub-6394573678638730/<YOUR_EXISTING_APP_OPEN_UNIT_ID>
    ```
-3. Never commit `local.properties` or signing keystores to Git.
+3. Also copy `.env.example` to `.env` and paste the same 7 IDs into `VITE_ADMOB_APP_ID` through `VITE_ADMOB_APP_OPEN_UNIT_ID` (`android-studio-project/app/build.gradle` reads both `local.properties` and `.env`). Never commit `.env`, `local.properties`, or signing keystores to Git.
 
 ---
 
 ## 3. Optional Web Environment Variables (`.env`)
 
-For web previews or an optional server-side AdMob Reporting API proxy, copy `.env.example` to `.env`:
-- `VITE_ADMOB_APP_ID` through `VITE_ADMOB_NATIVE_UNIT_ID`: Used for telemetry diagnostics on web.
-- `VITE_ADMOB_PUBLISHER_ID`: Enables real `<ins class="adsbygoogle">` AdSense slots on the web domain (`AdBannerSlot.tsx` / `AdMobBanner.tsx`).
+For web builds and Admin Telemetry diagnostics, copy `.env.example` to `.env`:
+- `VITE_ADMOB_PUBLISHER_ID="ca-pub-6394573678638730"`
+- `VITE_ADMOB_APP_ID` through `VITE_ADMOB_APP_OPEN_UNIT_ID`: Connects your 7 existing **JOY EARN LEARNER** IDs to web diagnostics and Gradle fallback lookup.
 - `VITE_ADMOB_REPORTING_ENDPOINT`: Connects the Admin AdMob Analytics Panel (`AdminAdMobAnalyticsPanel.tsx`) to live Google AdMob Reporting API earnings. Without this endpoint, monthly earnings honestly display `$0.00` instead of fabricated estimates.
+- `VITE_ADMOB_SSV_VERIFY_ENDPOINT`: Optional Server-Side Verification webhook for Rewarded callbacks.
 
 ---
 
-## 4. Architecture Note: TWA vs. Embedded WebView
+## 4. Architecture Note: Embedded WebView Host
 
-- `MainActivity.java` extends Android Browser Helper's `LauncherActivity` (Trusted Web Activity) loading `https://ais-pre-yu4imjtkrbbrtd3hcg63dd-498458785197.asia-east1.run.app`.
-  - In TWA mode, native UMP consent, `MobileAds.initialize`, `AppOpenAd` (`JoyEarnApplication`), and `JoyEarnAdsController` preloading/network recovery execute natively in Android.
-- `AndroidAdMobBridge.java` provides `@JavascriptInterface` (`window.AndroidAdMob`) for embedded `WebView` or Capacitor shells so web games and modals (`BlockBlast`, `CannonBlast`, `MessyRoom`, `LearnPage`, `LearnModal`, `LuckyWheelModal`) directly trigger native `InterstitialAd`, `RewardedAd`, and `RewardedInterstitialAd` and sync real telemetry.
+- `MainActivity.java` extends `JoyEarnWebViewActivity` (embedded WebView + Android Mobile Ads SDK host) with `AndroidAdMobBridge.java` (`window.AndroidAdMob`) and `JoyEarnAdsController.java`.
+- UMP consent, `MobileAds.initialize`, `AppOpenAd` (`JoyEarnApplication`), Adaptive Banner, Native Advanced, Interstitial, Rewarded, and Rewarded Interstitial execute natively in Android with jittered retry backoff and cooldown protection.
 
 ---
 
 ## 5. Google UMP Consent & Privacy Options (GDPR / UK / US States)
 
 1. `AndroidManifest.xml` sets `com.google.android.gms.ads.DELAY_APP_MEASUREMENT_INIT = true`.
-2. `MainActivity.onCreate` invokes `JoyEarnAdsController.getInstance().gatherConsentAndInitialize(this, ...)`. `MobileAds.initialize` is blocked until `consentInformation.canRequestAds()` returns `true`.
-3. In the [AdMob Console -> Privacy & messaging](https://admob.google.com/), publish your European regulations (GDPR) and US state regulations messages linked to your `ADMOB_APP_ID`.
-4. To expose privacy choices inside your app, invoke `AndroidAdMob.openPrivacyOptions()` (WebView) or launch deep link `https://privacy-options` handled in `MainActivity`.
+2. `MainActivity.onCreate` invokes `JoyEarnAdsController.getInstance().gatherConsentAndInitialize(this, ...)`. `MobileAds.initialize` waits until `consentInformation.canRequestAds()` returns `true`.
+3. In [AdMob Console -> Privacy & messaging](https://admob.google.com/), publish European regulations (GDPR) and US state regulations messages linked to your `ADMOB_APP_ID`.
+4. Privacy options can be reopened via `AndroidAdMob.openPrivacyOptions()` or deep link `joyearn://privacy-options`.
 
 ---
 
-## 6. Publishing `app-ads.txt`
+## 6. Deploying `app-ads.txt` to Cloudflare Workers (`joyearn.fatimakiduniya362.workers.dev`)
 
-Google AdMob requires an authorized seller file at the root of your developer website (`https://<your-domain>/app-ads.txt`):
-1. Create `public/app-ads.txt` containing the exact line from AdMob Console (**Apps > View all apps > app-ads.txt**):
+Google AdMob requires an authorized seller file at the root of your developer website (`https://joyearn.fatimakiduniya362.workers.dev/app-ads.txt`):
+1. Local `public/app-ads.txt` and `dist/app-ads.txt` already contain:
    ```text
-   google.com, pub-XXXXXXXXXXXXXXXX, DIRECT, f08c47fec0942fa0
+   google.com, pub-6394573678638730, DIRECT, f08c47fec0942fa0
    ```
-2. Verify that `https://<your-domain>/app-ads.txt` returns HTTP `200` (`text/plain`).
-3. Admin Analytics includes a live `/app-ads.txt` check (`adMobManager.checkAppAdsTxtStatus()`).
+2. Deploy the rebuilt `dist/` directory (`wrangler.jsonc` targets worker `"name": "joyearn"` and `"assets": { "directory": "./dist" }`):
+   ```bash
+   npm run build
+   npx wrangler login   # or export CLOUDFLARE_API_TOKEN=...
+   npx wrangler deploy
+   ```
+3. Verify live output immediately after deployment:
+   ```bash
+   curl -i -sS https://joyearn.fatimakiduniya362.workers.dev/app-ads.txt
+   ```
+   Confirm it returns `HTTP 200`, `text/plain`, and `google.com, pub-6394573678638730, DIRECT, f08c47fec0942fa0` (not `pub-0000000000000000`).
 
 ---
 
-## 7. Google Play Console Declarations Checklist
+## 7. Resolving "Limited Ad Serving", "Requires Review" & "Payment Setup: Incomplete"
 
-- **Advertising ID (`AD_ID`)**: Declared in `AndroidManifest.xml` (`com.google.android.gms.permission.AD_ID`). In Play Console **App content > Advertising ID**, answer **Yes** and select **Advertising or marketing** + **Analytics**.
-- **Data Safety Form**: Disclose Device ID / Advertising ID (Google Mobile Ads SDK & UMP), diagnostic crash/ad telemetry, and Camera/Audio (user-initiated local CameraX + MediaPipe).
-- **Ads Declaration**: Declare **Yes, my app contains ads**.
-- **Compensation Policy Guard**: Never reward withdrawable cash or cash-convertible wallet points for viewing ads. Rewarded and Rewarded Interstitial placements in JoyEarn grant strictly non-cash in-app perks (`+1 Bonus Quiz Hint`, `+1 Extra Ball`, `+1 Space Rescue`, etc.) with `walletPointsDelta == 0`.
+Code changes alone **cannot** lift account-level AdMob restrictions. Complete all console items below:
+- **Payment setup (AdMob Console > Payments)**: Add payee details, tax information, and payment method to clear `Payment setup: Incomplete`.
+- **App Review & Google Play Link (`Apps > JOY EARN LEARNER > App settings`)**: Link exact Android package `com.joyearn.rewards.learning` to the published Google Play listing and set the Play Console developer website to `https://joyearn.fatimakiduniya362.workers.dev`.
+- **Policy Center (`AdMob Console > Policy center`)**: Review any temporary invalid-traffic / new-app serving limit notice and avoid tapping real ads on personal devices (register test devices if debugging).
+- **Play Console Declarations**: Declare `AD_ID` (`com.google.android.gms.permission.AD_ID`), Data Safety (Device ID / Advertising ID + Camera/Audio), **Yes, my app contains ads**, and strictly **0 cash / 0 withdrawable wallet points** from ads.

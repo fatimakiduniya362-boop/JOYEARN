@@ -17,12 +17,12 @@
         android:maxSdkVersion="32" />
 
     <!-- Explicitly mark optional hardware features so Play Console does not restrict device compatibility -->
-    <uses-feature android:name="android.hardware.screen.portrait" android:required="false" tools:replace="android:required" />
-    <uses-feature android:name="android.hardware.wifi" android:required="false" tools:replace="android:required" />
-    <uses-feature android:name="android.hardware.camera" android:required="false" tools:replace="android:required" />
+    <uses-feature android:name="android.hardware.screen.portrait" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
-    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" tools:replace="android:required" />
-    <uses-feature android:name="android.hardware.microphone" android:required="false" tools:replace="android:required" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <application
         android:name=".JoyEarnApplication"

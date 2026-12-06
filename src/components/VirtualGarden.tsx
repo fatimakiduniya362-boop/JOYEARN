@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
-import { Droplet, Sun, Sparkles, Plus, Flower2, Heart } from 'lucide-react';
+import { Droplet, Sun, Plus } from 'lucide-react';
 import { GardenPlant } from '../types';
+import { recordDailyFeatureActivity } from '../services/smartTasksAndStatsService';
 
 interface VirtualGardenProps {
   onClose: () => void;
   seniorMode: boolean;
+  uid?: string | null;
 }
 
 const AVAILABLE_SEEDS = [
@@ -15,7 +17,7 @@ const AVAILABLE_SEEDS = [
   { type: 'Apple Tree', emoji: '🌳' },
 ] as const;
 
-export const VirtualGarden: React.FC<VirtualGardenProps> = ({ onClose, seniorMode }) => {
+export const VirtualGarden: React.FC<VirtualGardenProps> = ({ onClose, seniorMode, uid = 'local' }) => {
   const [plots, setPlots] = useState<GardenPlant[]>([
     { id: 1, seedType: 'Sunflower', emoji: '🌻', growthStage: 2, waterCount: 3, unlockedAt: '2 days ago' },
     { id: 2, seedType: 'Rose', emoji: '🌹', growthStage: 2, waterCount: 4, unlockedAt: 'Yesterday' },
@@ -24,7 +26,6 @@ export const VirtualGarden: React.FC<VirtualGardenProps> = ({ onClose, seniorMod
   ]);
 
   const [waterCan, setWaterCan] = useState(5);
-  const [decorations, setDecorations] = useState(['🏡 Cute Cottage', '🌉 Wooden Bridge', '🌈 Morning Rainbow', '🦋 Blue Butterfly']);
   const [showSeedPicker, setShowSeedPicker] = useState(false);
 
   const waterPlant = (id: number) => {
@@ -43,6 +44,7 @@ export const VirtualGarden: React.FC<VirtualGardenProps> = ({ onClose, seniorMod
       })
     );
     setWaterCan((w) => Math.max(0, w - 1));
+    recordDailyFeatureActivity(uid, 'feature_garden_care');
   };
 
   const plantNewSeed = (seedType: 'Rose' | 'Sunflower' | 'Tulip' | 'Lavender' | 'Apple Tree') => {
@@ -64,6 +66,7 @@ export const VirtualGarden: React.FC<VirtualGardenProps> = ({ onClose, seniorMod
     };
     setPlots([...plots, newPlant]);
     setShowSeedPicker(false);
+    recordDailyFeatureActivity(uid, 'feature_garden_care');
   };
 
   return (

@@ -44,7 +44,7 @@ import {
   getPlayableVlogUrl,
   checkVlogContentSafety,
   toggleVlogLike,
-  getUserLikedVlogIds,
+  fetchVlogLikeCounts,
   getVlogComments,
   addVlogComment,
   deleteVlogComment,
@@ -64,7 +64,10 @@ import {
   buildYouTubeEmbedUrl,
 } from '../services/dataSaverService';
 import { validateSelectedMediaFile } from '../services/cameraPermissionService';
-import { adMobManager } from '../services/adMobService';
+import { adMobManager, NATIVE_AD_EVERY_N_ITEMS } from '../services/adMobService';
+import { AdBannerSlot } from './AdBannerSlot';
+import type { VerifiedRewardedAdCallbackPayload } from './AdMobRewardedModal';
+import { recordDailyFeatureActivity } from '../services/smartTasksAndStatsService';
 
 interface VlogsSectionProps {
   isOpen: boolean;
@@ -85,6 +88,7 @@ interface VlogsSectionProps {
   onOpenProfile?: () => void;
   unreadNotificationCount?: number;
   hasAdFree?: boolean;
+  onVerifiedRewardedAd?: (verified: VerifiedRewardedAdCallbackPayload) => void;
 }
 
 export const VlogsSection: React.FC<VlogsSectionProps> = ({
@@ -106,6 +110,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
   onOpenProfile,
   unreadNotificationCount = 0,
   hasAdFree = false,
+  onVerifiedRewardedAd,
 }) => {
   const { success, warning } = useHaptics();
 
@@ -185,14 +190,20 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
     setLoading(true);
     try {
       const items = await getApprovedVlogs(forceRefresh);
-      setVlogs(items);
-      if (currentUser?.uid && currentUser.uid !== 'guest' && items.length > 0) {
-        const userLikes = await getUserLikedVlogIds(
-          currentUser.uid,
-          items.map((v) => v.id)
+      if (items.length > 0) {
+        const { likedIds: userLikes, counts } = await fetchVlogLikeCounts(
+          items.map((v) => v.id),
+          currentUser?.uid
         );
+        const syncedItems = items.map((v) =>
+          typeof counts[v.id] === 'number'
+            ? { ...v, likeCount: Math.max(v.likeCount || 0, counts[v.id]) }
+            : v
+        );
+        setVlogs(syncedItems);
         setLikedIds(userLikes);
       } else {
+        setVlogs(items);
         setLikedIds(new Set());
       }
     } catch (e) {
@@ -205,25 +216,40 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
   const handleToggleLike = async (vlog: VlogItem) => {
     if (likingId === vlog.id) return;
     if (!currentUser?.uid || currentUser.uid === 'guest') {
+      showToast('Please sign in with Google to like vlogs.');
       onOpenAuth?.();
       return;
     }
     soundService.playClick();
     setLikingId(vlog.id);
     try {
-      const res = await toggleVlogLike(vlog.id, currentUser.uid);
-      if (!res.error) {
-        setLikedIds((prev) => {
-          const next = new Set(prev);
-          if (res.liked) next.add(vlog.id);
-          else next.delete(vlog.id);
-          return next;
-        });
-        setVlogs((prev) =>
-          prev.map((item) =>
-            item.id === vlog.id ? { ...item, likeCount: res.likeCount } : item
-          )
-        );
+      const res = await toggleVlogLike(vlog.id, currentUser.uid, {
+        allowCatalogFallback: true,
+        baseCount: vlog.likeCount || 0,
+      });
+      if (res.error) {
+        warning();
+        showToast(res.error);
+        return;
+      }
+      setLikedIds((prev) => {
+        const next = new Set(prev);
+        if (res.liked) next.add(vlog.id);
+        else next.delete(vlog.id);
+        return next;
+      });
+      setVlogs((prev) =>
+        prev.map((item) =>
+          item.id === vlog.id ? { ...item, likeCount: res.likeCount } : item
+        )
+      );
+      setMyVlogs((prev) =>
+        prev.map((item) =>
+          item.id === vlog.id ? { ...item, likeCount: res.likeCount } : item
+        )
+      );
+      if (res.liked) {
+        recordDailyFeatureActivity(currentUser.uid, 'feature_vlog_engage');
       }
     } finally {
       setLikingId(null);
@@ -291,6 +317,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
         prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
       );
       setCommentVlog((curr) => (curr ? { ...curr, commentCount: updatedCount } : curr));
+      recordDailyFeatureActivity(currentUser.uid, 'feature_vlog_engage');
     } finally {
       setSubmittingComment(false);
     }
@@ -736,6 +763,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
           onOpenAuth={onOpenAuth}
           refreshTrigger={refreshTrigger}
           hasAdFree={hasAdFree}
+          onVerifiedRewardedAd={onVerifiedRewardedAd}
           onOpenCommunityUpload={() => {
             setMainSection('vlogs');
             setActiveTab('share');
@@ -1085,6 +1113,8 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
               ) : (
                 <div className="space-y-4">
                   {displayedVlogs.map((vlog, idx) => {
+                    const showNativeAfter =
+                      !hasAdFree && (idx + 1) % NATIVE_AD_EVERY_N_ITEMS === 0;
                     return (
                       <React.Fragment key={vlog.id}>
                         {/* Vlog Card */}
@@ -1278,6 +1308,15 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                           </div>
                         </motion.div>
 
+                        {showNativeAfter && (
+                          <AdBannerSlot
+                            placement="vlogs"
+                            variant="native_card"
+                            userEmail={currentUser?.email}
+                            hasAdFree={hasAdFree}
+                            seniorMode={seniorMode}
+                          />
+                        )}
                       </React.Fragment>
                     );
                   })}
@@ -1296,6 +1335,14 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                       </button>
                     </div>
                   )}
+
+                  <AdBannerSlot
+                    placement="vlogs"
+                    variant="adaptive_banner"
+                    userEmail={currentUser?.email}
+                    hasAdFree={hasAdFree}
+                    seniorMode={seniorMode}
+                  />
                 </div>
               )}
             </div>
@@ -1493,7 +1540,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                   >
                     <span>Optional: Category &amp; YouTube Link</span>
                     <span className="text-[10px] text-pink-400">
-                      {showMoreOptions ? 'Hide' : `Show (${getSubmissionsCountToday()}/5 today)`}
+                      {showMoreOptions ? 'Hide' : `Show (${getSubmissionsCountToday(currentUser?.uid)}/5 today)`}
                     </span>
                   </button>
 

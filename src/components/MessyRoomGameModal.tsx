@@ -62,11 +62,9 @@ import {
   saveMessyRoomProfile,
 } from '../services/messyRoomStorage';
 import {
-  isMessyNativeAdMobAvailable,
   maybeShowMessyLevelInterstitial,
   showMessyRewardedAd,
 } from '../services/messyRoomAdService';
-import { adMobManager } from '../services/adMobService';
 import { getLocalDateKey } from '../services/learningStreakService';
 import {
   CategoryIconSvg,
@@ -729,9 +727,6 @@ export const MessyRoomGameModal: React.FC<MessyRoomGameModalProps> = ({
 
   if (!isOpen) return null;
 
-  const nativeAdsReady = isMessyNativeAdMobAvailable();
-  const isTestModeAds = adMobManager.isUsingTestAdUnits();
-
   // =========================================================================
   // 1. LOADING SCREEN
   // =========================================================================
@@ -913,14 +908,6 @@ export const MessyRoomGameModal: React.FC<MessyRoomGameModalProps> = ({
                 {profile.discoveredObjectKeys.length}/{OBJECT_CATALOG.length} Discovered
               </div>
             </button>
-          </div>
-
-          {/* Non-Gameplay Menu Banner Slot */}
-          <div className="mt-3 rounded-2xl bg-white/80 border border-purple-200 px-3.5 py-2.5 flex items-center justify-between text-[11px] text-slate-600">
-            <span className="font-bold">AdMob Menu Banner</span>
-            <span className="font-semibold text-purple-700">
-              {nativeAdsReady ? (isTestModeAds ? 'Google Test Banner Ready' : 'Live AdMob Banner Ready') : 'Active in Android Build'}
-            </span>
           </div>
         </div>
       )}
@@ -1790,8 +1777,7 @@ export const MessyRoomGameModal: React.FC<MessyRoomGameModalProps> = ({
             </button>
 
             <div className="rounded-xl bg-slate-100 p-2.5 text-[11px] text-slate-600">
-              In-game Messy Room Coins are virtual game currency only (not withdrawable cash). AdMob SDK:{' '}
-              <strong>{nativeAdsReady ? (isTestModeAds ? 'Google Test IDs' : 'Live Production') : 'Android Native Bridge Required'}</strong>
+              In-game Messy Room Coins are virtual game currency only (not withdrawable cash).
             </div>
           </div>
         </div>

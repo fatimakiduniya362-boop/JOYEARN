@@ -1,13 +1,15 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Lock, Volume2, VolumeX, RefreshCw } from 'lucide-react';
 import { soundService } from '../services/soundService';
+import { recordDailyFeatureActivity } from '../services/smartTasksAndStatsService';
 
 interface FunZoneProps {
   onClose: () => void;
   seniorMode: boolean;
+  uid?: string | null;
 }
 
-export const FunZone: React.FC<FunZoneProps> = ({ onClose, seniorMode }) => {
+export const FunZone: React.FC<FunZoneProps> = ({ onClose, seniorMode, uid = 'local' }) => {
   const [activeTab, setActiveTab] = useState<'home' | 'alphabet' | 'numbers' | 'urdu' | 'drawing' | 'animals'>('home');
   const [pinInput, setPinInput] = useState('');
   const [showPinDialog, setShowPinDialog] = useState(false);
@@ -74,12 +76,14 @@ export const FunZone: React.FC<FunZoneProps> = ({ onClose, seniorMode }) => {
   const speakWord = (text: string, lang: string = 'en-US') => {
     setActiveSpeech(text);
     soundService.speakPhonics(text, lang);
+    recordDailyFeatureActivity(uid, 'feature_fun_zone');
   };
 
   // Canvas drawing handlers
   const startDrawing = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
     setIsDrawing(true);
     draw(e);
+    recordDailyFeatureActivity(uid, 'feature_fun_zone');
   };
 
   const stopDrawing = () => {

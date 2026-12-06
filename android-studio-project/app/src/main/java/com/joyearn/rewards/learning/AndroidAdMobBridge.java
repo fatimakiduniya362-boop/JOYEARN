@@ -50,7 +50,14 @@ public class AndroidAdMobBridge {
             String scheme = uri.getScheme();
             String host = uri.getHost();
             if (host == null) return false;
-            if ("https".equalsIgnoreCase(scheme) && host.endsWith(".run.app")) {
+            if ("https".equalsIgnoreCase(scheme) && (
+                "appassets.androidplatform.net".equalsIgnoreCase(host) ||
+                host.endsWith(".run.app") ||
+                host.endsWith(".workers.dev") ||
+                host.endsWith(".pages.dev") ||
+                host.endsWith(".web.app") ||
+                host.endsWith(".firebaseapp.com")
+            )) {
                 return true;
             }
             if (("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
@@ -77,6 +84,11 @@ public class AndroidAdMobBridge {
             if (!isTrustedWebViewOrigin()) return;
             JoyEarnAdsController.getInstance().preloadAllFormats(activity.getApplicationContext());
         });
+    }
+
+    @JavascriptInterface
+    public void preloadAllAds() {
+        preloadAll();
     }
 
     @JavascriptInterface
@@ -109,10 +121,11 @@ public class AndroidAdMobBridge {
     public void showInterstitial(final String callbackName) {
         activity.runOnUiThread(() -> {
             if (!isTrustedWebViewOrigin()) {
-                dispatchJsCallback(callbackName, "{\"shown\":false,\"error\":\"Untrusted origin\"}");
+                dispatchJsCallback(callbackName, "{\"shown\":false,\"skipRetry\":true,\"reasonCode\":\"UNTRUSTED_ORIGIN\",\"error\":\"Untrusted origin\"}");
                 return;
             }
-            boolean shown = JoyEarnAdsController.getInstance().showInterstitial(
+            JoyEarnAdsController controller = JoyEarnAdsController.getInstance();
+            boolean shown = controller.showInterstitial(
                 activity,
                 new JoyEarnAdsController.InterstitialShowCallback() {
                     @Override
@@ -132,7 +145,14 @@ public class AndroidAdMobBridge {
                 }
             );
             if (!shown) {
-                dispatchJsCallback(callbackName, "{\"shown\":false,\"error\":\"Interstitial not ready\"}");
+                String reasonCode = controller.getLastRejectReasonCode() != null ? controller.getLastRejectReasonCode() : "AD_NOT_READY";
+                String reasonMsg = controller.getLastRejectMessage() != null ? controller.getLastRejectMessage() : "Interstitial not ready";
+                dispatchJsCallback(
+                    callbackName,
+                    "{\"shown\":false,\"skipRetry\":true,\"reasonCode\":" + JSONObject.quote(reasonCode) +
+                        ",\"errorCode\":" + JSONObject.quote(reasonCode) +
+                        ",\"error\":" + JSONObject.quote(reasonMsg) + "}"
+                );
             }
         });
     }
@@ -141,12 +161,13 @@ public class AndroidAdMobBridge {
     public void showRewardedAd(final String adUnitId, final String placement, final String callbackName) {
         activity.runOnUiThread(() -> {
             if (!isTrustedWebViewOrigin()) {
-                dispatchJsCallback(callbackName, "{\"earned\":false,\"error\":\"Untrusted origin\"}");
+                dispatchJsCallback(callbackName, "{\"earned\":false,\"skipRetry\":true,\"reasonCode\":\"UNTRUSTED_ORIGIN\",\"error\":\"Untrusted origin\"}");
                 return;
             }
             String safePlacement = sanitizeIdentifier(placement, "rewarded");
             String nonce = safePlacement + "_" + System.currentTimeMillis();
-            boolean shown = JoyEarnAdsController.getInstance().showRewardedForInAppPerk(
+            JoyEarnAdsController controller = JoyEarnAdsController.getInstance();
+            boolean shown = controller.showRewardedForInAppPerk(
                 activity,
                 nonce,
                 new JoyEarnAdsController.NonCashPerkCallback() {
@@ -194,7 +215,14 @@ public class AndroidAdMobBridge {
                 }
             );
             if (!shown) {
-                dispatchJsCallback(callbackName, "{\"earned\":false,\"error\":\"Rewarded ad unavailable\"}");
+                String reasonCode = controller.getLastRejectReasonCode() != null ? controller.getLastRejectReasonCode() : "AD_NOT_READY";
+                String reasonMsg = controller.getLastRejectMessage() != null ? controller.getLastRejectMessage() : "Rewarded ad unavailable";
+                dispatchJsCallback(
+                    callbackName,
+                    "{\"earned\":false,\"skipRetry\":true,\"reasonCode\":" + JSONObject.quote(reasonCode) +
+                        ",\"errorCode\":" + JSONObject.quote(reasonCode) +
+                        ",\"error\":" + JSONObject.quote(reasonMsg) + "}"
+                );
             }
         });
     }
@@ -203,12 +231,13 @@ public class AndroidAdMobBridge {
     public void showRewardedInterstitialAd(final String placement, final String callbackName) {
         activity.runOnUiThread(() -> {
             if (!isTrustedWebViewOrigin()) {
-                dispatchJsCallback(callbackName, "{\"earned\":false,\"error\":\"Untrusted origin\"}");
+                dispatchJsCallback(callbackName, "{\"earned\":false,\"skipRetry\":true,\"reasonCode\":\"UNTRUSTED_ORIGIN\",\"error\":\"Untrusted origin\"}");
                 return;
             }
             String safePlacement = sanitizeIdentifier(placement, "rewarded_interstitial");
             String nonce = safePlacement + "_ri_" + System.currentTimeMillis();
-            boolean shown = JoyEarnAdsController.getInstance().showRewardedInterstitialForInAppPerk(
+            JoyEarnAdsController controller = JoyEarnAdsController.getInstance();
+            boolean shown = controller.showRewardedInterstitialForInAppPerk(
                 activity,
                 nonce,
                 new JoyEarnAdsController.NonCashPerkCallback() {
@@ -256,7 +285,14 @@ public class AndroidAdMobBridge {
                 }
             );
             if (!shown) {
-                dispatchJsCallback(callbackName, "{\"earned\":false,\"error\":\"Rewarded interstitial unavailable\"}");
+                String reasonCode = controller.getLastRejectReasonCode() != null ? controller.getLastRejectReasonCode() : "AD_NOT_READY";
+                String reasonMsg = controller.getLastRejectMessage() != null ? controller.getLastRejectMessage() : "Rewarded interstitial unavailable";
+                dispatchJsCallback(
+                    callbackName,
+                    "{\"earned\":false,\"skipRetry\":true,\"reasonCode\":" + JSONObject.quote(reasonCode) +
+                        ",\"errorCode\":" + JSONObject.quote(reasonCode) +
+                        ",\"error\":" + JSONObject.quote(reasonMsg) + "}"
+                );
             }
         });
     }
@@ -270,24 +306,27 @@ public class AndroidAdMobBridge {
             }
             final boolean[] callFinished = new boolean[]{false};
             final boolean[] shownResult = new boolean[]{false};
-            boolean shown = JoyEarnAdsController.getInstance().showAppOpenIfAvailable(
+            JoyEarnAdsController controller = JoyEarnAdsController.getInstance();
+            boolean shown = controller.showAppOpenIfAvailable(
                 activity,
                 () -> {
                     if (!callFinished[0]) {
                         return;
                     }
+                    String reasonCode = controller.getLastRejectReasonCode() != null ? controller.getLastRejectReasonCode() : "not_ready_or_cooldown";
                     dispatchJsCallback(
                         callbackName,
                         shownResult[0]
                             ? "{\"shown\":true,\"dismissed\":true}"
-                            : "{\"shown\":false,\"reason\":\"not_ready_or_cooldown\"}"
+                            : "{\"shown\":false,\"reason\":" + JSONObject.quote(reasonCode) + "}"
                     );
                 }
             );
             shownResult[0] = shown;
             callFinished[0] = true;
             if (!shown) {
-                dispatchJsCallback(callbackName, "{\"shown\":false,\"reason\":\"not_ready_or_cooldown\"}");
+                String reasonCode = controller.getLastRejectReasonCode() != null ? controller.getLastRejectReasonCode() : "not_ready_or_cooldown";
+                dispatchJsCallback(callbackName, "{\"shown\":false,\"reason\":" + JSONObject.quote(reasonCode) + "}");
             }
         });
     }
@@ -301,11 +340,21 @@ public class AndroidAdMobBridge {
     }
 
     @JavascriptInterface
+    public void showBannerAd(final String placement) {
+        showBanner(placement);
+    }
+
+    @JavascriptInterface
     public void hideBanner() {
         activity.runOnUiThread(() -> {
             if (!isTrustedWebViewOrigin()) return;
             JoyEarnAdsController.getInstance().setBannerVisible(false);
         });
+    }
+
+    @JavascriptInterface
+    public void hideBannerAd() {
+        hideBanner();
     }
 
     @JavascriptInterface

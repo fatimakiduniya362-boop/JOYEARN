@@ -81,9 +81,12 @@ const TEST_IDS = {
   NATIVE_UNIT_ID: 'ca-app-pub-3940256099942544/2247696110',
 };
 
+export const JOYEARN_ADMOB_PUBLISHER_ID = 'pub-6394573678638730';
+export const PRODUCTION_APP_ADS_URL = 'https://joyearn.fatimakiduniya362.workers.dev/app-ads.txt';
+
 export const ADMOB_CONFIG = {
   ADMOB_APP_ID: env.VITE_ADMOB_APP_ID || TEST_IDS.ADMOB_APP_ID,
-  PUBLISHER_ID: env.VITE_ADMOB_PUBLISHER_ID || '',
+  PUBLISHER_ID: env.VITE_ADMOB_PUBLISHER_ID || 'ca-pub-6394573678638730',
   BANNER_HOME_UNIT_ID: env.VITE_ADMOB_BANNER_UNIT_ID || TEST_IDS.BANNER_HOME_UNIT_ID,
   INTERSTITIAL_UNIT_ID: env.VITE_ADMOB_INTERSTITIAL_UNIT_ID || TEST_IDS.INTERSTITIAL_UNIT_ID,
   REWARDED_UNIT_ID: env.VITE_ADMOB_REWARDED_UNIT_ID || TEST_IDS.REWARDED_UNIT_ID,
@@ -275,6 +278,269 @@ export interface AppAdsTxtCheckResult {
   status: 'verified' | 'placeholder_only' | 'missing' | 'unreachable';
   details: string;
   checkedAt: string;
+  targetUrl?: string;
+}
+
+export type AdUnitConfigMode = 'live' | 'test' | 'invalid' | 'unset';
+
+export type AdTrafficClassification =
+  | 'production_sdk'
+  | 'google_test_ids'
+  | 'web_adsense'
+  | 'web_preview_idle';
+
+export interface AdUnitAuditRow {
+  key: string;
+  label: string;
+  format: AdFormat | 'app_id';
+  envKey: string;
+  androidKey: string;
+  fullUnitId: string;
+  redactedId: string;
+  isTestId: boolean;
+  isValidFormat: boolean;
+  mode: AdUnitConfigMode;
+  isProductionConfigured: boolean;
+  duplicateWithKeys: string[];
+}
+
+export interface FormatComputedMetrics {
+  format: AdFormat;
+  requests: number;
+  matched: number;
+  loaded: number;
+  impressions: number;
+  clicks: number;
+  noFillErrors: number;
+  loadErrors: number;
+  showErrors: number;
+  failedAdLoads: number;
+  matchRatePct: number;
+  fillRatePct: number;
+  showRatePct: number;
+  reportedRevenueUsd: number;
+}
+
+export interface AdMobDiagnosticsSnapshot {
+  generatedAt: string;
+  appVersion: string;
+  sdkStatus: AdSdkStatus;
+  isUsingTestIds: boolean;
+  networkOnline: boolean;
+  consentStatus: ConsentStatus;
+  umpStatus: string;
+  canRequestAds: boolean | undefined;
+  mediationAdaptersReady: number;
+  mediationAdapterCount: number;
+  totalRequests: number;
+  totalMatched: number;
+  totalLoaded: number;
+  totalImpressions: number;
+  totalClicks: number;
+  totalNoFillErrors: number;
+  totalLoadErrors: number;
+  totalShowErrors: number;
+  totalFailedLoads: number;
+  matchRatePct: number;
+  fillRatePct: number;
+  showRatePct: number;
+  totalDailyRevenueUsd: number;
+  monthlyReportedRevenueUsd: number;
+  ecpmUsd: number;
+  trafficClassification: AdTrafficClassification;
+  missingProductionKeys: string[];
+  duplicateUnitWarnings: string[];
+  perFormat: Record<AdFormat, FormatComputedMetrics>;
+  unitAudit: AdUnitAuditRow[];
+  appAdsStatus: AppAdsTxtCheckResult['status'] | 'unchecked';
+  readinessBlockers: string[];
+}
+
+const ADMOB_APP_ID_REGEX = /^ca-app-pub-\d{16}~\d{10}$/;
+const ADMOB_UNIT_ID_REGEX = /^ca-app-pub-\d{16}\/\d{10}$/;
+
+const NON_RETRY_REJECTION_CODES = new Set([
+  'COOLDOWN_ACTIVE',
+  'ANTI_STACK_GAP',
+  'WORKFLOW_BUSY',
+  'DAILY_CAP_REACHED',
+  'ALREADY_IN_PROGRESS',
+  'SDK_SHOWING',
+  'CONSENT_PENDING',
+  'DUPLICATE_NONCE',
+]);
+
+export function validateAdUnitFormat(kind: 'app_id' | 'unit_id', id?: string | null): boolean {
+  if (!id) return false;
+  const trimmed = String(id).trim();
+  if (!trimmed) return false;
+  return kind === 'app_id' ? ADMOB_APP_ID_REGEX.test(trimmed) : ADMOB_UNIT_ID_REGEX.test(trimmed);
+}
+
+export function getAdUnitAuditRows(
+  overrideConfig?: Partial<Record<'ADMOB_APP_ID' | 'BANNER_HOME_UNIT_ID' | 'NATIVE_UNIT_ID' | 'INTERSTITIAL_UNIT_ID' | 'REWARDED_UNIT_ID' | 'REWARDED_INTERSTITIAL_UNIT_ID' | 'APP_OPEN_UNIT_ID', string>>
+): AdUnitAuditRow[] {
+  const cfg = {
+    ADMOB_APP_ID: overrideConfig?.ADMOB_APP_ID ?? ADMOB_CONFIG.ADMOB_APP_ID,
+    BANNER_HOME_UNIT_ID: overrideConfig?.BANNER_HOME_UNIT_ID ?? ADMOB_CONFIG.BANNER_HOME_UNIT_ID,
+    NATIVE_UNIT_ID: overrideConfig?.NATIVE_UNIT_ID ?? ADMOB_CONFIG.NATIVE_UNIT_ID,
+    INTERSTITIAL_UNIT_ID: overrideConfig?.INTERSTITIAL_UNIT_ID ?? ADMOB_CONFIG.INTERSTITIAL_UNIT_ID,
+    REWARDED_UNIT_ID: overrideConfig?.REWARDED_UNIT_ID ?? ADMOB_CONFIG.REWARDED_UNIT_ID,
+    REWARDED_INTERSTITIAL_UNIT_ID:
+      overrideConfig?.REWARDED_INTERSTITIAL_UNIT_ID ?? ADMOB_CONFIG.REWARDED_INTERSTITIAL_UNIT_ID,
+    APP_OPEN_UNIT_ID: overrideConfig?.APP_OPEN_UNIT_ID ?? ADMOB_CONFIG.APP_OPEN_UNIT_ID,
+  };
+
+  const entries: {
+    key: string;
+    label: string;
+    format: AdFormat | 'app_id';
+    envKey: string;
+    androidKey: string;
+    kind: 'app_id' | 'unit_id';
+    unitId: string;
+  }[] = [
+    {
+      key: 'ADMOB_APP_ID',
+      label: 'AdMob App ID',
+      format: 'app_id',
+      envKey: 'VITE_ADMOB_APP_ID',
+      androidKey: 'ADMOB_APP_ID',
+      kind: 'app_id',
+      unitId: cfg.ADMOB_APP_ID,
+    },
+    {
+      key: 'BANNER_HOME_UNIT_ID',
+      label: 'Adaptive Banner',
+      format: 'banner',
+      envKey: 'VITE_ADMOB_BANNER_UNIT_ID',
+      androidKey: 'ADMOB_BANNER_UNIT_ID',
+      kind: 'unit_id',
+      unitId: cfg.BANNER_HOME_UNIT_ID,
+    },
+    {
+      key: 'NATIVE_UNIT_ID',
+      label: 'Native Advanced',
+      format: 'native',
+      envKey: 'VITE_ADMOB_NATIVE_UNIT_ID',
+      androidKey: 'ADMOB_NATIVE_UNIT_ID',
+      kind: 'unit_id',
+      unitId: cfg.NATIVE_UNIT_ID,
+    },
+    {
+      key: 'INTERSTITIAL_UNIT_ID',
+      label: 'Interstitial',
+      format: 'interstitial',
+      envKey: 'VITE_ADMOB_INTERSTITIAL_UNIT_ID',
+      androidKey: 'ADMOB_INTERSTITIAL_UNIT_ID',
+      kind: 'unit_id',
+      unitId: cfg.INTERSTITIAL_UNIT_ID,
+    },
+    {
+      key: 'REWARDED_UNIT_ID',
+      label: 'Rewarded Video',
+      format: 'rewarded',
+      envKey: 'VITE_ADMOB_REWARDED_UNIT_ID',
+      androidKey: 'ADMOB_REWARDED_UNIT_ID',
+      kind: 'unit_id',
+      unitId: cfg.REWARDED_UNIT_ID,
+    },
+    {
+      key: 'REWARDED_INTERSTITIAL_UNIT_ID',
+      label: 'Rewarded Interstitial',
+      format: 'rewarded_interstitial',
+      envKey: 'VITE_ADMOB_REWARDED_INTERSTITIAL_UNIT_ID',
+      androidKey: 'ADMOB_REWARDED_INTERSTITIAL_UNIT_ID',
+      kind: 'unit_id',
+      unitId: cfg.REWARDED_INTERSTITIAL_UNIT_ID,
+    },
+    {
+      key: 'APP_OPEN_UNIT_ID',
+      label: 'App Open',
+      format: 'app_open',
+      envKey: 'VITE_ADMOB_APP_OPEN_UNIT_ID',
+      androidKey: 'ADMOB_APP_OPEN_UNIT_ID',
+      kind: 'unit_id',
+      unitId: cfg.APP_OPEN_UNIT_ID,
+    },
+  ];
+
+  const keysByUnitId = new Map<string, string[]>();
+  entries.forEach((item) => {
+    const trimmed = String(item.unitId || '').trim();
+    if (!trimmed) return;
+    const list = keysByUnitId.get(trimmed) || [];
+    list.push(item.key);
+    keysByUnitId.set(trimmed, list);
+  });
+
+  return entries.map((item) => {
+    const trimmed = String(item.unitId || '').trim();
+    const isValidFormat = validateAdUnitFormat(item.kind, trimmed);
+    const isTestId = trimmed.includes('3940256099942544');
+    const duplicateWithKeys = trimmed
+      ? (keysByUnitId.get(trimmed) || []).filter((k) => k !== item.key)
+      : [];
+    const mode: AdUnitConfigMode = !trimmed
+      ? 'unset'
+      : !isValidFormat
+      ? 'invalid'
+      : isTestId
+      ? 'test'
+      : 'live';
+    return {
+      key: item.key,
+      label: item.label,
+      format: item.format,
+      envKey: item.envKey,
+      androidKey: item.androidKey,
+      fullUnitId: trimmed || 'unset',
+      redactedId: redactAdUnitId(trimmed),
+      isTestId,
+      isValidFormat,
+      mode,
+      isProductionConfigured: mode === 'live' && duplicateWithKeys.length === 0,
+      duplicateWithKeys,
+    };
+  });
+}
+
+export function getMissingProductionConfigKeys(auditRows: AdUnitAuditRow[] = getAdUnitAuditRows()): string[] {
+  return auditRows
+    .filter((row) => !row.isProductionConfigured)
+    .map((row) => `${row.androidKey} / ${row.envKey}`);
+}
+
+export function computeFormatMetrics(format: AdFormat, row: FormatAnalytics): FormatComputedMetrics {
+  const requests = row.requests || 0;
+  const matched = row.matched || 0;
+  const loaded = row.loaded || 0;
+  const impressions = row.impressions || 0;
+  const clicks = row.clicks || 0;
+  const noFillErrors = row.noFillErrors || 0;
+  const loadErrors = row.loadErrors || 0;
+  const showErrors = row.showErrors || 0;
+  const failedAdLoads = loadErrors + showErrors;
+  const matchRatePct = requests > 0 ? Number(((matched / requests) * 100).toFixed(1)) : 0;
+  const fillRatePct = requests > 0 ? Number(((impressions / requests) * 100).toFixed(1)) : 0;
+  const showRatePct = matched > 0 ? Number(((impressions / matched) * 100).toFixed(1)) : 0;
+
+  return {
+    format,
+    requests,
+    matched,
+    loaded,
+    impressions,
+    clicks,
+    noFillErrors,
+    loadErrors,
+    showErrors,
+    failedAdLoads,
+    matchRatePct,
+    fillRatePct,
+    showRatePct,
+    reportedRevenueUsd: row.reportedRevenueUsd || 0,
+  };
 }
 
 const ANALYTICS_STORAGE_KEY = 'joyearn_admob_real_analytics_v2';
@@ -657,12 +923,26 @@ class AdMobManager {
       if (parsed.nativeReady) this.markSlotLoaded('native', now);
 
       if (parsed.formatDiagnostics && typeof parsed.formatDiagnostics === 'object') {
+        const report = this.getAnalyticsReport();
+        const todayImps = this.getTodayImpressions();
+        let reportChanged = false;
+        let impsChanged = false;
+
         for (const f of ALL_AD_FORMATS) {
           const nativeFmt = parsed.formatDiagnostics[f];
           if (!nativeFmt || typeof nativeFmt !== 'object') continue;
           const prev = this.slotHealth[f];
+          const mappedNativeState = this.mapNativeStateToSlotState(nativeFmt.state, prev.state);
+          const nativeErrCode =
+            typeof nativeFmt.lastErrorCode === 'number' && nativeFmt.lastErrorCode >= 0
+              ? String(nativeFmt.lastErrorCode)
+              : typeof nativeFmt.lastErrorCode === 'string' && nativeFmt.lastErrorCode
+              ? nativeFmt.lastErrorCode
+              : prev.lastErrorCode;
+
           this.slotHealth[f] = {
             ...prev,
+            state: mappedNativeState,
             redactedUnitId: typeof nativeFmt.redactedUnitId === 'string' ? nativeFmt.redactedUnitId : prev.redactedUnitId,
             retryAttempts: typeof nativeFmt.retryCount === 'number' ? nativeFmt.retryCount : prev.retryAttempts,
             nextRetryAt:
@@ -685,6 +965,15 @@ class AdMobManager {
               typeof nativeFmt.lastErrorAtMs === 'number' && nativeFmt.lastErrorAtMs > 0
                 ? new Date(nativeFmt.lastErrorAtMs).toISOString()
                 : prev.lastErrorAt,
+            lastErrorCode: nativeErrCode,
+            lastErrorDomain:
+              typeof nativeFmt.lastErrorDomain === 'string' && nativeFmt.lastErrorDomain
+                ? nativeFmt.lastErrorDomain
+                : prev.lastErrorDomain,
+            lastErrorMessage:
+              typeof nativeFmt.lastErrorMessage === 'string' && nativeFmt.lastErrorMessage
+                ? nativeFmt.lastErrorMessage
+                : prev.lastErrorMessage,
             loadStatus: typeof nativeFmt.loadStatus === 'string' ? nativeFmt.loadStatus : prev.loadStatus,
             showStatus: typeof nativeFmt.showStatus === 'string' ? nativeFmt.showStatus : prev.showStatus,
             rewardVerificationStatus:
@@ -700,18 +989,80 @@ class AdMobManager {
             mediationSummary:
               typeof nativeFmt.mediationSummary === 'string' ? nativeFmt.mediationSummary : prev.mediationSummary,
           };
-        }
-      }
 
-      const nativeErr = parsed.lastErrorMessage || parsed.lastError;
-      if (nativeErr && typeof nativeErr === 'string') {
-        const report = this.getAnalyticsReport();
-        report.lastError = nativeErr;
-        this.saveAnalyticsReport(report);
+          const row = report.formats[f];
+          const counterPairs: [keyof FormatAnalytics, unknown][] = [
+            ['requests', nativeFmt.requests],
+            ['matched', nativeFmt.matched],
+            ['loaded', nativeFmt.loaded],
+            ['impressions', nativeFmt.impressions],
+            ['clicks', nativeFmt.clicks],
+            ['noFillErrors', nativeFmt.noFill],
+            ['loadErrors', nativeFmt.loadErrors],
+            ['showErrors', nativeFmt.showErrors],
+          ];
+          for (const [jsField, nativeVal] of counterPairs) {
+            if (typeof nativeVal === 'number' && Number.isFinite(nativeVal) && nativeVal > (row[jsField] || 0)) {
+              (row[jsField] as number) = nativeVal;
+              reportChanged = true;
+            }
+          }
+          if (row.impressions > (todayImps[f] || 0)) {
+            todayImps[f] = row.impressions;
+            impsChanged = true;
+          }
+        }
+
+        const nativeErr = parsed.lastErrorMessage || parsed.lastError;
+        if (nativeErr && typeof nativeErr === 'string' && nativeErr !== report.lastError) {
+          report.lastError = nativeErr;
+          reportChanged = true;
+        }
+        if (reportChanged) {
+          this.saveAnalyticsReport(report);
+        }
+        if (impsChanged && typeof window !== 'undefined') {
+          try {
+            localStorage.setItem('joyearn_ad_impressions_today', JSON.stringify(todayImps));
+          } catch {}
+        }
+      } else {
+        const nativeErr = parsed.lastErrorMessage || parsed.lastError;
+        if (nativeErr && typeof nativeErr === 'string') {
+          const report = this.getAnalyticsReport();
+          report.lastError = nativeErr;
+          this.saveAnalyticsReport(report);
+        }
       }
       return parsed;
     } catch {
       return null;
+    }
+  }
+
+  private mapNativeStateToSlotState(nativeState: unknown, fallback: AdSlotState): AdSlotState {
+    if (typeof nativeState !== 'string') return fallback;
+    switch (nativeState.toUpperCase()) {
+      case 'READY':
+        return 'ready';
+      case 'LOADING':
+        return 'loading';
+      case 'SHOWING':
+        return 'showing';
+      case 'BACKOFF':
+        return 'backoff';
+      case 'EXPIRED':
+        return 'expired';
+      case 'UNAVAILABLE':
+        return 'unavailable';
+      case 'RECOVERING':
+        return 'recovering';
+      case 'FAILED':
+        return 'failed';
+      case 'IDLE':
+        return 'idle';
+      default:
+        return fallback;
     }
   }
 
@@ -1251,6 +1602,8 @@ class AdMobManager {
         w[callbackId] = (result: {
           shown?: boolean;
           showError?: boolean;
+          skipRetry?: boolean;
+          reasonCode?: string;
           errorCode?: string;
           errorDomain?: string;
           error?: string;
@@ -1267,6 +1620,24 @@ class AdMobManager {
             this.slotHealth.interstitial.state = 'reloading';
             this.preloadAllFormats();
             resolve({ shown: true, nativeHandled: true });
+          } else if (
+            result?.skipRetry === true ||
+            (result?.reasonCode && NON_RETRY_REJECTION_CODES.has(result.reasonCode) && !result?.showError)
+          ) {
+            const reasonCode = result?.reasonCode || result?.errorCode || 'PACING_SKIP';
+            this.slotHealth.interstitial = {
+              ...this.slotHealth.interstitial,
+              state: 'idle',
+              showStatus: `skipped_${reasonCode.toLowerCase()}`,
+            };
+            this.syncNativeDiagnostics();
+            resolve({
+              shown: false,
+              nativeHandled: true,
+              error: result?.error || 'Interstitial skipped by pacing policy',
+              errorCode: reasonCode,
+              errorDomain: result?.errorDomain || 'joyearn.ads',
+            });
           } else {
             const errKind = result?.showError ? 'SHOW_ERROR' : 'NO_FILL';
             this.scheduleSlotRetry(
@@ -1309,7 +1680,7 @@ class AdMobManager {
     return {
       shown: false,
       nativeHandled: false,
-      error: 'Native Android AdMob SDK not attached in browser preview',
+      error: 'No interstitial ad available right now.',
       errorCode: 'WEB_PREVIEW_NO_SDK',
       errorDomain: 'joyearn.environment',
     };
@@ -1450,7 +1821,7 @@ class AdMobManager {
           errorCode: errCode,
           errorDomain: 'com.google.android.gms.ads',
           errorMessage: errMsg,
-          message: `No rewarded ad available (${errCode}: ${errMsg}).`,
+          message: 'No rewarded ad is available right now. Please try again shortly.',
         };
       } finally {
         this.activeShowFormats.delete(format);
@@ -1484,7 +1855,7 @@ class AdMobManager {
                   errorCode: 'BRIDGE_TIMEOUT',
                   errorDomain: 'joyearn.bridge',
                   errorMessage: 'Rewarded bridge timeout (>65s)',
-                  message: 'Rewarded ad request timed out (BRIDGE_TIMEOUT). Please try again.',
+                  message: 'No ad could be loaded right now. Please try again shortly.',
                 });
               }
             }, 65000);
@@ -1495,6 +1866,8 @@ class AdMobManager {
           amount?: number;
           txId?: string;
           showError?: boolean;
+          skipRetry?: boolean;
+          reasonCode?: string;
           errorCode?: string;
           errorDomain?: string;
           error?: string;
@@ -1544,6 +1917,25 @@ class AdMobManager {
               perkAmount: 1,
               message: 'Rewarded ad completed! Non-cash in-app perk unlocked.',
             });
+          } else if (
+            result?.skipRetry === true &&
+            !result?.showError
+          ) {
+            const reasonCode = result?.reasonCode || result?.errorCode || 'SKIPPED';
+            const isDuplicateOrInProgress = reasonCode === 'ALREADY_IN_PROGRESS' || reasonCode === 'DUPLICATE_NONCE';
+            this.slotHealth[format] = {
+              ...this.slotHealth[format],
+              state: 'idle',
+              showStatus: `skipped_${reasonCode.toLowerCase()}`,
+            };
+            this.syncNativeDiagnostics();
+            resolve({
+              status: isDuplicateOrInProgress ? 'duplicate_blocked' : 'unavailable',
+              errorCode: reasonCode,
+              errorDomain: result?.errorDomain || 'joyearn.ads',
+              errorMessage: result?.error || 'Rewarded ad skipped.',
+              message: result?.error || 'No rewarded ad is available right now. Please try again shortly.',
+            });
           } else if (result?.showError || result?.error) {
             const errKind = result?.showError ? 'SHOW_ERROR' : 'NO_FILL';
             const errCode = result?.errorCode || errKind;
@@ -1559,7 +1951,7 @@ class AdMobManager {
               errorCode: errCode,
               errorDomain: errDomain,
               errorMessage: errMsg,
-              message: `Ad unavailable (${errCode}: ${errMsg}).`,
+              message: 'No ad is available right now. Please try again shortly.',
             });
           } else {
             this.slotHealth[format] = { ...this.slotHealth[format], state: 'reloading' };
@@ -1595,7 +1987,7 @@ class AdMobManager {
             errorCode: 'BRIDGE_EXCEPTION',
             errorDomain: 'joyearn.bridge',
             errorMessage: errMsg,
-            message: `Rewarded ad bridge error (BRIDGE_EXCEPTION: ${errMsg}).`,
+            message: 'Unable to display this ad right now. Please try again shortly.',
           });
         }
       });
@@ -1612,8 +2004,7 @@ class AdMobManager {
       errorCode: 'WEB_PREVIEW_NO_SDK',
       errorDomain: 'joyearn.environment',
       errorMessage: 'Web preview active — native Android AdMob SDK not attached.',
-      message:
-        'AdMob rewarded ads require the installed Android app (Error WEB_PREVIEW_NO_SDK: Native Android AdMob SDK not attached).',
+      message: 'No rewarded ad is available right now. Please try again shortly.',
     };
   }
 
@@ -1624,10 +2015,14 @@ class AdMobManager {
     if (!this.canShowAppOpenAd(userEmail)) {
       return { shown: false, reason: 'cooldown_or_exempt' };
     }
+    if (this.activeShowFormats.has('app_open')) {
+      return { shown: false, reason: 'already_in_progress' };
+    }
     const androidBridge = this.getNativeAndroidBridge();
     if (!androidBridge || typeof androidBridge.showAppOpenAd !== 'function') {
       return { shown: false, reason: 'no_native_bridge' };
     }
+    this.activeShowFormats.add('app_open');
     return new Promise((resolve) => {
       const w = window as any;
       const callbackId = `joyearn_app_open_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -1635,19 +2030,30 @@ class AdMobManager {
       const timer = setTimeout(() => {
         if (w[callbackId]) {
           delete w[callbackId];
+          this.activeShowFormats.delete('app_open');
           this.setIsAdShowing(false);
           resolve({ shown: false, reason: 'timeout' });
         }
       }, 15000);
-      w[callbackId] = (result: { shown?: boolean; reason?: string }) => {
+      w[callbackId] = (result: {
+        shown?: boolean;
+        reason?: string;
+        reasonCode?: string;
+        skipRetry?: boolean;
+      }) => {
         clearTimeout(timer);
         delete w[callbackId];
+        this.activeShowFormats.delete('app_open');
         this.setIsAdShowing(false);
         if (result?.shown) {
+          this.recordAdMatched('app_open');
+          this.recordAdLoaded('app_open');
           this.recordAppOpenShown();
+          this.syncNativeDiagnostics();
           resolve({ shown: true, reason: 'shown' });
         } else {
-          resolve({ shown: false, reason: result?.reason || 'not_ready' });
+          this.syncNativeDiagnostics();
+          resolve({ shown: false, reason: result?.reasonCode || result?.reason || 'not_ready' });
         }
       };
       try {
@@ -1655,6 +2061,7 @@ class AdMobManager {
       } catch {
         clearTimeout(timer);
         delete w[callbackId];
+        this.activeShowFormats.delete('app_open');
         this.setIsAdShowing(false);
         resolve({ shown: false, reason: 'bridge_error' });
       }
@@ -1795,45 +2202,58 @@ class AdMobManager {
     });
   }
 
-  public async checkAppAdsTxtStatus(): Promise<AppAdsTxtCheckResult> {
+  public async checkAppAdsTxtStatus(targetUrl: string = '/app-ads.txt'): Promise<AppAdsTxtCheckResult> {
     const checkedAt = new Date().toISOString();
     if (typeof fetch !== 'function') {
-      return { status: 'unreachable', details: 'Fetch unavailable in runtime', checkedAt };
+      return { status: 'unreachable', details: 'Fetch unavailable in runtime', checkedAt, targetUrl };
     }
     try {
-      const res = await fetch('/app-ads.txt', { cache: 'no-store' });
+      const res = await fetch(targetUrl, { cache: 'no-store' });
       if (!res.ok) {
         return {
           status: 'missing',
-          details: `HTTP ${res.status} — /app-ads.txt is not published yet`,
+          details: `HTTP ${res.status} — ${targetUrl} is not published yet`,
           checkedAt,
+          targetUrl,
         };
       }
       const text = (await res.text()).trim();
       if (!text.toLowerCase().includes('google.com')) {
         return {
           status: 'missing',
-          details: '/app-ads.txt does not contain a google.com authorized seller line',
+          details: `${targetUrl} does not contain a google.com authorized seller line`,
           checkedAt,
+          targetUrl,
         };
       }
       if (/pub-0{6,}|pub-x+|3940256099942544/i.test(text)) {
         return {
           status: 'placeholder_only',
-          details: 'Placeholder publisher ID found; replace with your real AdMob Publisher ID',
+          details: `Placeholder publisher ID found at ${targetUrl}; deploy pub-6394573678638730`,
           checkedAt,
+          targetUrl,
+        };
+      }
+      if (!text.includes(JOYEARN_ADMOB_PUBLISHER_ID)) {
+        return {
+          status: 'placeholder_only',
+          details: `Missing expected JoyEarn Publisher ID (${JOYEARN_ADMOB_PUBLISHER_ID}) at ${targetUrl}`,
+          checkedAt,
+          targetUrl,
         };
       }
       return {
         status: 'verified',
-        details: 'Verified live google.com AdMob publisher entry at /app-ads.txt',
+        details: `Verified ${JOYEARN_ADMOB_PUBLISHER_ID} entry at ${targetUrl}`,
         checkedAt,
+        targetUrl,
       };
     } catch (err: any) {
       return {
         status: 'unreachable',
-        details: err?.message || 'Unable to check /app-ads.txt',
+        details: err?.message || `Unable to check ${targetUrl}`,
         checkedAt,
+        targetUrl,
       };
     }
   }
@@ -2245,6 +2665,121 @@ class AdMobManager {
       return false;
     }
     return this.canShowInterstitial(userEmail);
+  }
+
+  public getFormatComputedMetrics(format: AdFormat): FormatComputedMetrics {
+    const report = this.getAnalyticsReport();
+    return computeFormatMetrics(format, report.formats[format] || emptyFormatStats());
+  }
+
+  public buildDiagnosticsSnapshot(
+    appAdsCheck?: AppAdsTxtCheckResult | null
+  ): AdMobDiagnosticsSnapshot {
+    const report = this.getAnalyticsReport();
+    const perFormat = {} as Record<AdFormat, FormatComputedMetrics>;
+    let totalRequests = 0;
+    let totalMatched = 0;
+    let totalLoaded = 0;
+    let totalImpressions = 0;
+    let totalClicks = 0;
+    let totalNoFillErrors = 0;
+    let totalLoadErrors = 0;
+    let totalShowErrors = 0;
+    let totalDailyRevenueUsd = 0;
+
+    for (const f of ALL_AD_FORMATS) {
+      const m = computeFormatMetrics(f, report.formats[f] || emptyFormatStats());
+      perFormat[f] = m;
+      totalRequests += m.requests;
+      totalMatched += m.matched;
+      totalLoaded += m.loaded;
+      totalImpressions += m.impressions;
+      totalClicks += m.clicks;
+      totalNoFillErrors += m.noFillErrors;
+      totalLoadErrors += m.loadErrors;
+      totalShowErrors += m.showErrors;
+      totalDailyRevenueUsd += m.reportedRevenueUsd;
+    }
+
+    const totalFailedLoads = totalLoadErrors + totalShowErrors;
+    const matchRatePct = totalRequests > 0 ? Number(((totalMatched / totalRequests) * 100).toFixed(1)) : 0;
+    const fillRatePct = totalRequests > 0 ? Number(((totalImpressions / totalRequests) * 100).toFixed(1)) : 0;
+    const showRatePct = totalMatched > 0 ? Number(((totalImpressions / totalMatched) * 100).toFixed(1)) : 0;
+    const ecpmUsd =
+      totalImpressions > 0 ? Number(((totalDailyRevenueUsd / totalImpressions) * 1000).toFixed(2)) : 0;
+
+    const unitAudit = getAdUnitAuditRows();
+    const missingProductionKeys = getMissingProductionConfigKeys(unitAudit);
+    const duplicateUnitWarnings = unitAudit
+      .filter((u) => u.duplicateWithKeys.length > 0)
+      .map((u) => `${u.key} shares unit ID with ${u.duplicateWithKeys.join(', ')}`);
+
+    let trafficClassification: AdTrafficClassification = 'web_preview_idle';
+    if (report.sdkStatus === 'native_bridge_ready' && !report.isUsingTestIds) {
+      trafficClassification = 'production_sdk';
+    } else if (report.isUsingTestIds && (report.sdkStatus === 'native_bridge_ready' || totalRequests > 0)) {
+      trafficClassification = 'google_test_ids';
+    } else if (report.sdkStatus === 'web_adsense_ready') {
+      trafficClassification = 'web_adsense';
+    }
+
+    const readinessBlockers: string[] = [];
+
+    if (report.isUsingTestIds) {
+      readinessBlockers.push(
+        `Test Ad Unit IDs active (ca-app-pub-3940256099942544): supply ${missingProductionKeys.length} production keys (${missingProductionKeys.join(', ')}) for live AdMob impressions.`
+      );
+    }
+    if (duplicateUnitWarnings.length > 0) {
+      readinessBlockers.push(`Duplicate unit IDs detected: ${duplicateUnitWarnings.join('; ')}`);
+    }
+    if (unitAudit.some((u) => !u.isValidFormat)) {
+      readinessBlockers.push('One or more configured AdMob App/Unit IDs failed ca-app-pub format validation.');
+    }
+    if (appAdsCheck && appAdsCheck.status !== 'verified') {
+      readinessBlockers.push(`app-ads.txt: ${appAdsCheck.details}`);
+    }
+    if (!report.reportingApiConnected) {
+      readinessBlockers.push('VITE_ADMOB_REPORTING_ENDPOINT unset (reported USD earnings remain $0.00).');
+    }
+    if (report.sdkStatus === 'web_preview_no_native_sdk') {
+      readinessBlockers.push('Running in desktop/web preview; native AdMob SDK executes inside the Android APK build.');
+    }
+
+    return {
+      generatedAt: new Date().toISOString(),
+      appVersion: report.appVersion,
+      sdkStatus: report.sdkStatus,
+      isUsingTestIds: report.isUsingTestIds,
+      networkOnline: report.networkOnline,
+      consentStatus: report.consentStatus,
+      umpStatus: report.umpStatus || 'unknown',
+      canRequestAds: report.canRequestAds,
+      mediationAdaptersReady: report.mediationAdaptersReady || 0,
+      mediationAdapterCount: report.mediationAdapterCount || 0,
+      totalRequests,
+      totalMatched,
+      totalLoaded,
+      totalImpressions,
+      totalClicks,
+      totalNoFillErrors,
+      totalLoadErrors,
+      totalShowErrors,
+      totalFailedLoads,
+      matchRatePct,
+      fillRatePct,
+      showRatePct,
+      totalDailyRevenueUsd,
+      monthlyReportedRevenueUsd: report.monthlyReportedRevenueUsd || 0,
+      ecpmUsd,
+      trafficClassification,
+      missingProductionKeys,
+      duplicateUnitWarnings,
+      perFormat,
+      unitAudit,
+      appAdsStatus: appAdsCheck ? appAdsCheck.status : 'unchecked',
+      readinessBlockers,
+    };
   }
 }
 

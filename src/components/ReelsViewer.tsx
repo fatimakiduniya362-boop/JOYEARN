@@ -34,7 +34,7 @@ import {
   getLikedReelIds,
   getEffectiveReelLikeCount,
   toggleVlogLike,
-  getUserLikedVlogIds,
+  fetchVlogLikeCounts,
   getSavedReelIds,
   toggleReelSave,
   getVlogComments,
@@ -139,7 +139,8 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
     const nextCommentCounts: Record<string, number> = {};
     const nextPrivacy: Record<string, 'public' | 'private'> = {};
     reels.forEach((r) => {
-      nextCounts[r.id] = getEffectiveReelLikeCount(r);
+      nextCounts[r.id] =
+        typeof r.likeCount === 'number' ? r.likeCount : getEffectiveReelLikeCount(r);
       nextCommentCounts[r.id] = typeof r.commentCount === 'number' ? r.commentCount : 0;
       nextPrivacy[r.id] = r.commentPrivacy === 'private' ? 'private' : 'public';
     });
@@ -309,12 +310,20 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
 
   useEffect(() => {
     let active = true;
-    if (uid && uid !== 'guest' && visibleReels.length > 0) {
-      getUserLikedVlogIds(
-        uid,
-        visibleReels.map((r) => r.id)
-      ).then((set) => {
-        if (active) setLikedIds(Array.from(set));
+    if (visibleReels.length > 0) {
+      fetchVlogLikeCounts(
+        visibleReels.map((r) => r.id),
+        uid
+      ).then(({ likedIds: serverLiked, counts }) => {
+        if (!active) return;
+        if (uid && uid !== 'guest') {
+          setLikedIds(Array.from(serverLiked));
+        } else {
+          setLikedIds([]);
+        }
+        if (Object.keys(counts).length > 0) {
+          setLikeCounts((prev) => ({ ...prev, ...counts }));
+        }
       });
     }
     return () => {
@@ -328,7 +337,10 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
       showToast('Please sign in with Google to like videos.');
       return;
     }
-    const cloudRes = await toggleVlogLike(reel.id, uid);
+    const cloudRes = await toggleVlogLike(reel.id, uid, {
+      allowCatalogFallback: true,
+      baseCount: likeCounts[reel.id] ?? reel.likeCount ?? 0,
+    });
     if (!cloudRes.error) {
       setLikedIds((prev) =>
         cloudRes.liked ? Array.from(new Set([...prev, reel.id])) : prev.filter((id) => id !== reel.id)

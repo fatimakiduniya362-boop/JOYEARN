@@ -50,6 +50,7 @@ import {
   recordDailyLearningActivity,
   LearningStreakState,
 } from '../services/learningStreakService';
+import { recordDailyFeatureActivity } from '../services/smartTasksAndStatsService';
 
 interface LearnPageProps {
   quizzes: QuizItem[];
@@ -61,7 +62,7 @@ interface LearnPageProps {
   onDailyQuizCompleted?: () => void;
   streakDays?: number;
   onBackToHome?: () => void;
-  initialSection?: 'alphabet' | 'numbers' | 'bioscience' | 'daily_quiz' | 'quizzes';
+  initialSection?: 'alphabet' | 'numbers' | 'bioscience' | 'offline' | 'daily_quiz' | 'quizzes';
   initialView?: 'browse' | 'daily_quiz' | 'lesson_quiz';
   navigationTrigger?: number;
   userName?: string;
@@ -140,6 +141,14 @@ export const LearnPage: React.FC<LearnPageProps> = ({
   const handleModuleEarnPoints = (points: number, reason: string) => {
     onEarnPoints(points, reason);
     void recordLearningStreakProgress(reason);
+    const lower = reason.toLowerCase();
+    if (lower.includes('alphabet') || lower.includes('phonics') || lower.includes('letter')) {
+      recordDailyFeatureActivity(userUid, 'feature_alphabet');
+    } else if (lower.includes('number') || lower.includes('math') || lower.includes('count')) {
+      recordDailyFeatureActivity(userUid, 'feature_numbers');
+    } else if (lower.includes('dna') || lower.includes('protein') || lower.includes('bio') || lower.includes('science')) {
+      recordDailyFeatureActivity(userUid, 'feature_bioscience');
+    }
   };
 
   // Active view: 'browse' (main educational curriculum) | 'daily_quiz' | 'lesson_quiz'
@@ -149,10 +158,17 @@ export const LearnPage: React.FC<LearnPageProps> = ({
 
   // Active curriculum section tab
   const [curriculumSection, setCurriculumSection] = useState<'alphabet' | 'numbers' | 'bioscience' | 'daily_quiz' | 'quizzes'>(
-    initialSection || 'alphabet'
+    initialSection && initialSection !== 'offline' ? initialSection : 'alphabet'
   );
 
   useEffect(() => {
+    if (initialSection === 'offline') {
+      setActiveView('browse');
+      requestAnimationFrame(() => {
+        progressSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      return;
+    }
     if (initialSection) {
       setCurriculumSection(initialSection);
     }
@@ -1271,8 +1287,12 @@ export const LearnPage: React.FC<LearnPageProps> = ({
                 quizzes={quizzes}
                 userUid={userUid}
                 seniorMode={seniorMode}
-                onCompleteLesson={onCompleteQuiz}
+                onCompleteLesson={(quizId) => {
+                  recordDailyFeatureActivity(userUid, 'feature_offline_study');
+                  onCompleteQuiz?.(quizId);
+                }}
                 onRecordStreakActivity={(label) => {
+                  recordDailyFeatureActivity(userUid, 'feature_offline_study');
                   void recordLearningStreakProgress(label);
                 }}
               />

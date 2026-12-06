@@ -63,15 +63,6 @@ export const FirstTimeTutorialOverlay: React.FC<FirstTimeTutorialOverlayProps> =
   useEffect(() => {
     if (forceShow) {
       setIsOpen(true);
-      return;
-    }
-    const hasSeen = localStorage.getItem('joyearn_tutorial_completed');
-    if (!hasSeen) {
-      // Delay slightly so app loads cleanly first
-      const timer = setTimeout(() => {
-        setIsOpen(true);
-      }, 1200);
-      return () => clearTimeout(timer);
     }
   }, [forceShow]);
 

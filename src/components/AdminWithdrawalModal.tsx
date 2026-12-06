@@ -1,9 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  ShieldCheck,
   CheckCircle2,
   XCircle,
-  Clock,
   AlertTriangle,
   RefreshCw,
   X,
@@ -14,13 +12,10 @@ import {
   Edit3,
   Calendar,
   DollarSign,
-  TrendingUp,
-  PieChart,
   Megaphone,
   ExternalLink,
   Save,
   Eye,
-  MousePointer,
   Mail,
   Phone,
   Inbox,
@@ -30,7 +25,6 @@ import {
   ArrowUp,
   ArrowDown,
   Video,
-  Target,
   Sliders,
   ShieldAlert,
   Ban,
@@ -52,7 +46,6 @@ import {
 import { DynamicAdsConfig } from '../config/adsConfig';
 import { WithdrawalRequest, SponsorAd, SponsorEnquiry } from '../types';
 import {
-  loadAllWithdrawalsForAdmin,
   loadPaginatedWithdrawalsForAdmin,
   updateWithdrawalStatus,
   loadAdminUserLiabilitySummary,
@@ -99,13 +92,9 @@ import {
   updateLaunchDateInFirestore
 } from '../services/rotationConfigService';
 import {
-  OWNER_PERCENT,
-  USERS_PERCENT,
   PAYOUT_FEE_PERCENT,
   POOL_CARRY_OVER,
   POINTS_PER_DOLLAR,
-  MANDATORY_REWARDS_NOTICE,
-  POOL_REVENUE_NOTICE,
 } from '../config/paymentConfig';
 import {
   loadAllMonthlyRevenues,
@@ -133,7 +122,7 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
   isOpen,
   onClose,
   currentUserEmail,
-  seniorMode = false,
+  seniorMode: _seniorMode = false,
 }) => {
   const [activeAdminTab, setActiveAdminTab] = useState<
     | 'withdrawals'
@@ -245,7 +234,7 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
 
   // Sponsor Ads state
   const [sponsorAds, setSponsorAds] = useState<SponsorAd[]>([]);
-  const [loadingAds, setLoadingAds] = useState(false);
+  const [, setLoadingAds] = useState(false);
   const [showAddAdForm, setShowAddAdForm] = useState(false);
 
   const [editingAdId, setEditingAdId] = useState<string | null>(null);
@@ -278,7 +267,7 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
 
   // Rotation Launch Date state
   const [launchDate, setLaunchDate] = useState<string>('');
-  const [loadingLaunchDate, setLoadingLaunchDate] = useState(false);
+  const [, setLoadingLaunchDate] = useState(false);
   const [savingLaunchDate, setSavingLaunchDate] = useState(false);
   const [launchDateSavedSuccess, setLaunchDateSavedSuccess] = useState(false);
   const [launchDateError, setLaunchDateError] = useState<string | null>(null);
@@ -1892,7 +1881,8 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
                         const minDays = ad.packageMinDays !== undefined ? ad.packageMinDays : (pkg?.minDays || 7);
                         const startMs = ad.startDate ? new Date(ad.startDate).getTime() : (ad.createdAt ? new Date(ad.createdAt).getTime() : Date.now());
                         const elapsedDays = Math.max(0, Math.floor((Date.now() - startMs) / (1000 * 60 * 60 * 24)));
-                        const isCompleted = delivered >= purchased && elapsedDays >= minDays;
+                        void minDays;
+                        void elapsedDays;
                         const percentDelivered = purchased > 0 ? Math.round((delivered / purchased) * 100) : 0;
                         const ctrDelivered = delivered > 0 ? ((clicks / delivered) * 100).toFixed(1) : '0.0';
                         const ctrPurchased = purchased > 0 ? ((clicks / purchased) * 100).toFixed(2) : '0.00';

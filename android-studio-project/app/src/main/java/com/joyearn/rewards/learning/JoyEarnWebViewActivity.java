@@ -214,6 +214,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         bannerContainer = findViewById(R.id.banner_ad_container);
         nativeAdContainer = findViewById(R.id.native_ad_container);
 
+        JoyEarnAdsController.getInstance().registerBannerHost(this, bannerContainer);
         JoyEarnAdsController.getInstance().onLaunchActivityCreated(this);
 
         CookieManager cookieManager = CookieManager.getInstance();
@@ -250,6 +251,10 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
                 }
                 String host = uri.getHost();
                 if (host != null && (host.endsWith(".run.app")
+                    || host.endsWith(".workers.dev")
+                    || host.endsWith(".pages.dev")
+                    || host.endsWith(".web.app")
+                    || host.endsWith(".firebaseapp.com")
                     || NATIVE_MEDIA_HOST.equalsIgnoreCase(host)
                     || host.equals("localhost")
                     || host.equals("127.0.0.1"))) {
@@ -343,6 +348,19 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(view, request, error);
                 if (request != null && request.isForMainFrame() && !fallbackLoaded) {
+                    fallbackLoaded = true;
+                    view.loadUrl(BUNDLED_FALLBACK_URL);
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+                super.onReceivedHttpError(view, request, errorResponse);
+                if (request != null
+                    && request.isForMainFrame()
+                    && errorResponse != null
+                    && errorResponse.getStatusCode() >= 400
+                    && !fallbackLoaded) {
                     fallbackLoaded = true;
                     view.loadUrl(BUNDLED_FALLBACK_URL);
                 }

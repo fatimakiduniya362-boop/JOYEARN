@@ -28,7 +28,7 @@ import {
   ReelComment,
   VlogCommentsFetchResult,
   fetchApprovedVlogsPage,
-  getUserLikedVlogIds,
+  fetchVlogLikeCounts,
   toggleVlogLike,
   getVlogComments,
   addVlogComment,
@@ -111,10 +111,17 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
       setFeedVlogs(page.vlogs);
       setNextCursor(page.nextCursor);
       setHasMoreFeed(page.hasMore);
-      if (currentUser?.uid && currentUser.uid !== 'guest' && page.vlogs.length > 0) {
-        const liked = await getUserLikedVlogIds(
-          currentUser.uid,
-          page.vlogs.map((v) => v.id)
+      if (page.vlogs.length > 0) {
+        const { likedIds: liked, counts } = await fetchVlogLikeCounts(
+          page.vlogs.map((v) => v.id),
+          currentUser?.uid
+        );
+        setFeedVlogs(
+          page.vlogs.map((v) =>
+            typeof counts[v.id] === 'number'
+              ? { ...v, likeCount: Math.max(v.likeCount || 0, counts[v.id]) }
+              : v
+          )
         );
         setLikedIds(liked);
       } else {
@@ -139,11 +146,20 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
       setFeedVlogs((prev) => [...prev, ...appended]);
       setNextCursor(page.nextCursor);
       setHasMoreFeed(page.hasMore);
-      if (currentUser?.uid && currentUser.uid !== 'guest' && appended.length > 0) {
-        const moreLiked = await getUserLikedVlogIds(
-          currentUser.uid,
-          appended.map((v) => v.id)
+      if (appended.length > 0) {
+        const { likedIds: moreLiked, counts } = await fetchVlogLikeCounts(
+          appended.map((v) => v.id),
+          currentUser?.uid
         );
+        if (Object.keys(counts).length > 0) {
+          setFeedVlogs((prev) =>
+            prev.map((v) =>
+              typeof counts[v.id] === 'number'
+                ? { ...v, likeCount: Math.max(v.likeCount || 0, counts[v.id]) }
+                : v
+            )
+          );
+        }
         setLikedIds((prev) => new Set([...prev, ...moreLiked]));
       }
     } finally {
@@ -222,20 +238,26 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
     light();
     setLikingId(vlog.id);
     try {
-      const res = await toggleVlogLike(vlog.id, currentUser.uid);
-      if (!res.error) {
-        setLikedIds((prev) => {
-          const next = new Set(prev);
-          if (res.liked) next.add(vlog.id);
-          else next.delete(vlog.id);
-          return next;
-        });
-        setFeedVlogs((prev) =>
-          prev.map((item) =>
-            item.id === vlog.id ? { ...item, likeCount: res.likeCount } : item
-          )
-        );
+      const res = await toggleVlogLike(vlog.id, currentUser.uid, {
+        allowCatalogFallback: true,
+        baseCount: vlog.likeCount || 0,
+      });
+      if (res.error) {
+        warning();
+        setUploadError(res.error);
+        return;
       }
+      setLikedIds((prev) => {
+        const next = new Set(prev);
+        if (res.liked) next.add(vlog.id);
+        else next.delete(vlog.id);
+        return next;
+      });
+      setFeedVlogs((prev) =>
+        prev.map((item) =>
+          item.id === vlog.id ? { ...item, likeCount: res.likeCount } : item
+        )
+      );
     } finally {
       setLikingId(null);
     }

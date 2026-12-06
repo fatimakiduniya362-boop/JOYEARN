@@ -44,7 +44,7 @@ export const StreakTrendChart: React.FC<StreakTrendChartProps> = ({
   onRenderComplete
 }) => {
   const [viewMode, setViewMode] = useState<'dual' | 'targetComparison' | 'streakGrowth'>('dual');
-  const [filterMode, setFilterMode] = useState<'all' | 'hitOnly' | 'missedOnly'>('all');
+  const [filterMode] = useState<'all' | 'hitOnly' | 'missedOnly'>('all');
 
   // Generate 30-day realistic historical sequence leading up to today
   const thirtyDaysData: StreakDayRecord[] = useMemo(() => {

@@ -6,7 +6,6 @@ import {
   Target
 } from 'lucide-react';
 import { soundService } from '../services/soundService';
-import { useHaptics } from '../hooks/useHaptics';
 
 interface DailyGoalsCalendarModalProps {
   isOpen: boolean;

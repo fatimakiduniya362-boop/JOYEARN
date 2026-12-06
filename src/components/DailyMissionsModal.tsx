@@ -16,6 +16,7 @@ import {
 import { soundService } from '../services/soundService';
 import { adMobManager } from '../services/adMobService';
 import { AdBannerSlot } from './AdBannerSlot';
+import { recordDailyFeatureActivity } from '../services/smartTasksAndStatsService';
 
 interface DailyMissionsModalProps {
   isOpen: boolean;
@@ -112,6 +113,7 @@ export const DailyMissionsModal: React.FC<DailyMissionsModalProps> = ({
   const progress = loadUserMissionsProgress(uid);
 
   const claimMissionReward = async (id: DailyMissionId) => {
+    recordDailyFeatureActivity(uid, 'feature_daily_mission');
     const res = await completeDailyMission(uid, id, displayName);
     if (!res.alreadyCompleted && res.rewardPoints > 0) {
       onEarnPoints(res.rewardPoints, `Daily Mission completed (${id.replace('_', ' ')})`);

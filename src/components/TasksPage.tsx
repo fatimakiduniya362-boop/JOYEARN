@@ -2,7 +2,6 @@ import React, { useState, useMemo, useRef } from 'react';
 import {
   CheckCircle2,
   Play,
-  RotateCw,
   Gift,
   ShieldCheck,
   Sparkles,
@@ -16,10 +15,7 @@ import {
   Share2,
   X,
   Star,
-  Gamepad2,
   History,
-  Clock,
-  Trophy,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { AppUser, SponsoredTask, TransactionRecord } from '../types';
@@ -29,11 +25,15 @@ import { useHaptics } from '../hooks/useHaptics';
 import { getScheduledDailyTask, getScheduleDayNumber } from '../services/contentScheduleService';
 import { appSettingsService } from '../services/appSettingsService';
 import type { TaskDefinition } from '../services/smartTasksAndStatsService';
-import { GAME_CATALOG, GameId, GameTaskItem } from '../services/gameTasksService';
+import type { GameId, GameTaskItem } from '../services/gameTasksService';
 import type { PointsLedgerEntry } from '../services/pointsLedgerService';
 import { AdBannerSlot } from './AdBannerSlot';
+import {
+  AdMobRewardedModal,
+  type VerifiedRewardedAdCallbackPayload,
+} from './AdMobRewardedModal';
 
-type TasksSectionTab = 'all' | 'daily' | 'weekly' | 'games' | 'new' | 'completed' | 'history';
+type TasksSectionTab = 'all' | 'daily' | 'weekly' | 'new' | 'completed' | 'history';
 
 interface TasksPageProps {
   tasks: SponsoredTask[];
@@ -60,6 +60,8 @@ interface TasksPageProps {
   claimingGameTaskId?: string | null;
   rewardHistoryTransactions?: TransactionRecord[];
   ledgerEntries?: PointsLedgerEntry[];
+  hasAdFree?: boolean;
+  onVerifiedRewardedAd?: (verified: VerifiedRewardedAdCallbackPayload) => void;
 }
 
 export const TasksPage: React.FC<TasksPageProps> = ({
@@ -80,19 +82,20 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   activityTasks = [],
   reducedMotion = false,
   onLaunchActivityTask,
-  gameTasks = [],
-  onLaunchGame,
-  onClaimGameTask,
-  claimingGameTaskId = null,
+  gameTasks: _gameTasks = [],
+  onLaunchGame: _onLaunchGame,
+  onClaimGameTask: _onClaimGameTask,
+  claimingGameTaskId: _claimingGameTaskId = null,
   rewardHistoryTransactions = [],
   ledgerEntries = [],
+  hasAdFree = false,
+  onVerifiedRewardedAd,
 }) => {
   const { success, selection } = useHaptics();
   const pointsConfig = appSettingsService.getSettings().points;
   const checkinPts = Math.max(10, pointsConfig.dailyCheckinPoints || 50);
   const videoPts = Math.max(10, pointsConfig.dailyVideoPoints || 25);
   const quizPts = Math.max(10, pointsConfig.dailyQuizPoints || 25);
-  const wheelMaxPts = Math.max(20, pointsConfig.luckyWheelMaxPoints || 100);
 
   // 150-Day Unified Content Schedule - Today's Quest
   const scheduledQuest = getScheduledDailyTask();
@@ -110,7 +113,6 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSection, setActiveSection] = useState<TasksSectionTab>('all');
-  const [selectedGameFilter, setSelectedGameFilter] = useState<'all' | GameId>('all');
   const moreTasksRef = useRef<HTMLDivElement | null>(null);
 
   // Selected community task modal state
@@ -120,12 +122,13 @@ export const TasksPage: React.FC<TasksPageProps> = ({
 
   // Duplicate check-in click guard within same session
   const [claimingCheckin, setClaimingCheckin] = useState(false);
+  const [focusPerkModalOpen, setFocusPerkModalOpen] = useState(false);
+  const [focusPerkUnlocked, setFocusPerkUnlocked] = useState(false);
 
   const completedDailyCount = completedDailyTaskIds.length;
   const isWatchDone = completedDailyTaskIds.includes('daily_video');
   const isQuizDone = completedDailyTaskIds.includes('daily_quiz');
   const isCheckinDone = completedDailyTaskIds.includes('daily_checkin');
-  const isWheelDone = completedDailyTaskIds.includes('daily_wheel');
   const isChestDone = completedDailyTaskIds.includes('daily_chest');
 
   const scrollToMoreTasks = () => {
@@ -323,42 +326,10 @@ export const TasksPage: React.FC<TasksPageProps> = ({
     );
   }, [seniorMode, isWatchDone, isQuizDone, isCheckinDone, searchQuery, onDailyTaskAction, videoPts, quizPts, checkinPts]);
 
-  // Unified game tasks filtering across search, section tab & selected game
-  const filteredGameTasks = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return gameTasks.filter((task) => {
-      if (selectedGameFilter !== 'all' && task.gameId !== selectedGameFilter) {
-        return false;
-      }
-      if (activeSection === 'daily' && task.cadence !== 'daily') return false;
-      if (activeSection === 'weekly' && task.cadence !== 'weekly') return false;
-      if (activeSection === 'new' && !task.isNew && task.cadence !== 'new') return false;
-      if (activeSection === 'completed' && task.status !== 'claimed') return false;
-      if (!q) return true;
-      return (
-        task.title.toLowerCase().includes(q) ||
-        task.instructions.toLowerCase().includes(q) ||
-        task.gameName.toLowerCase().includes(q) ||
-        task.cadence.toLowerCase().includes(q)
-      );
-    });
-  }, [gameTasks, selectedGameFilter, activeSection, searchQuery]);
-
-  const gameCatalogList = useMemo(() => Object.values(GAME_CATALOG), []);
-
-  const readyGameTaskCount = useMemo(
-    () => gameTasks.filter((t) => t.status === 'ready_to_claim').length,
-    [gameTasks]
-  );
-
-  const completedGameTaskCount = useMemo(
-    () => gameTasks.filter((t) => t.status === 'claimed').length,
-    [gameTasks]
-  );
-
   const filteredActivityTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return activityTasks.filter((t) => {
+      if (t.actionTab === 'games' || t.verificationMethod === 'game_win') return false;
       if (activeSection === 'daily' && t.verificationMethod === 'weekly_target') return false;
       if (activeSection === 'weekly' && t.verificationMethod !== 'weekly_target') return false;
       if (activeSection === 'completed' && t.claimStatus !== 'claimed') return false;
@@ -433,17 +404,8 @@ export const TasksPage: React.FC<TasksPageProps> = ({
     { id: 'all', label: seniorMode ? 'سب' : 'All' },
     { id: 'daily', label: seniorMode ? 'روزانہ' : 'Daily' },
     { id: 'weekly', label: seniorMode ? 'ہفتہ وار' : 'Weekly' },
-    {
-      id: 'games',
-      label: seniorMode ? 'گیمز' : 'Games',
-      badge: readyGameTaskCount > 0 ? readyGameTaskCount : undefined,
-    },
     { id: 'new', label: seniorMode ? 'نئے' : 'New' },
-    {
-      id: 'completed',
-      label: seniorMode ? 'مکمل' : 'Completed',
-      badge: completedGameTaskCount > 0 ? completedGameTaskCount : undefined,
-    },
+    { id: 'completed', label: seniorMode ? 'مکمل' : 'Completed' },
     { id: 'history', label: seniorMode ? 'ریکارڈ' : 'History' },
   ];
 
@@ -662,15 +624,15 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                 </p>
                 <p className="text-xs text-slate-600">
                   {seniorMode
-                    ? 'گیمز کھیلیں یا روزانہ ٹاسک مکمل کریں تاکہ تصدیق شدہ ریکارڈ نظر آئے۔'
-                    : 'Play games or finish verified tasks to build your ledger history.'}
+                    ? 'روزانہ ٹاسک مکمل کریں تاکہ تصدیق شدہ ریکارڈ نظر آئے۔'
+                    : 'Finish verified daily tasks and quests to build your ledger history.'}
                 </p>
                 <button
                   type="button"
-                  onClick={() => setActiveSection('games')}
+                  onClick={() => setActiveSection('daily')}
                   className="mt-1 px-4 py-2.5 rounded-full bg-[#ec0078] text-white font-extrabold text-xs tap-bounce"
                 >
-                  {seniorMode ? 'گیم ٹاسک دیکھیں' : 'Explore Game Tasks'}
+                  {seniorMode ? 'روزانہ ٹاسک دیکھیں' : 'Explore Daily Tasks'}
                 </button>
               </div>
             ) : (
@@ -710,232 +672,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
           </section>
         )}
 
-        {/* UNIFIED GAME TASKS SECTION (All 8 Games Connected to Real Gameplay Events & Central Ledger) */}
-        {activeSection !== 'history' && gameTasks.length > 0 && (
-          <section className="space-y-3" aria-label="Game Tasks">
-            <div className="flex items-center justify-between px-0.5">
-              <div className="flex items-center gap-2">
-                <Gamepad2 className="w-4 h-4 text-[#ec0078]" />
-                <h2 className="font-extrabold text-slate-900 text-[15px]">
-                  {activeSection === 'completed'
-                    ? seniorMode
-                      ? 'مکمل شدہ گیم ٹاسک'
-                      : 'Completed Game Tasks'
-                    : seniorMode
-                    ? 'گیم ٹاسک'
-                    : 'All-Games Tasks'}
-                </h2>
-              </div>
-              <span className="text-[11px] font-bold text-slate-500 tabular-nums">
-                {completedGameTaskCount}/{gameTasks.length} Claimed
-              </span>
-            </div>
-
-            {/* Per-Game Filter Bar */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-              <button
-                type="button"
-                onClick={() => {
-                  soundService.playClick();
-                  setSelectedGameFilter('all');
-                }}
-                className={`min-h-[36px] px-3 py-1.5 rounded-full text-[11px] font-extrabold whitespace-nowrap shrink-0 transition-colors ${
-                  selectedGameFilter === 'all'
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                All 9 Games
-              </button>
-              {gameCatalogList.map((game) => {
-                const active = selectedGameFilter === game.id;
-                return (
-                  <button
-                    key={game.id}
-                    type="button"
-                    onClick={() => {
-                      soundService.playClick();
-                      setSelectedGameFilter(game.id);
-                    }}
-                    className={`min-h-[36px] px-3 py-1.5 rounded-full text-[11px] font-extrabold whitespace-nowrap shrink-0 transition-colors inline-flex items-center gap-1 ${
-                      active
-                        ? 'bg-slate-900 text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                    }`}
-                  >
-                    <span>{game.emoji}</span>
-                    <span>{seniorMode ? game.nameUr : game.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {filteredGameTasks.length === 0 ? (
-              <div className="p-5 rounded-2xl bg-[#fdf2f8] border border-pink-100 text-center space-y-2">
-                <p className="text-xs font-extrabold text-slate-800">
-                  {activeSection === 'completed'
-                    ? 'No game tasks claimed in this filter yet.'
-                    : 'No matching game tasks in this filter.'}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedGameFilter('all');
-                    if (activeSection === 'completed') setActiveSection('games');
-                  }}
-                  className="px-4 py-2 rounded-full bg-[#ec0078] text-white font-extrabold text-xs tap-bounce"
-                >
-                  Show All Game Tasks
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                {filteredGameTasks.map((task) => {
-                  const pct = Math.min(
-                    100,
-                    Math.round((task.currentProgress / Math.max(1, task.targetProgress)) * 100)
-                  );
-                  const isClaimingThis = claimingGameTaskId === task.id;
-                  const cadenceLabel =
-                    task.cadence === 'daily'
-                      ? 'Daily'
-                      : task.cadence === 'weekly'
-                      ? 'Weekly'
-                      : 'Milestone';
-                  const statusText =
-                    task.status === 'claimed'
-                      ? 'Claimed'
-                      : task.status === 'pending_verification'
-                      ? 'Reward Pending Verification'
-                      : task.status === 'ready_to_claim'
-                      ? 'Ready to Claim'
-                      : 'In Progress';
-
-                  return (
-                    <div
-                      key={task.id}
-                      className={`p-3.5 rounded-[22px] border space-y-2.5 transition-all ${
-                        task.status === 'claimed'
-                          ? 'bg-slate-50 border-slate-200'
-                          : task.status === 'ready_to_claim'
-                          ? 'bg-gradient-to-br from-pink-50 via-white to-amber-50/70 border-pink-300 shadow-xs'
-                          : 'bg-[#fdf2f8] border-pink-100 shadow-2xs'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2.5">
-                        <div className="min-w-0 flex-1 space-y-1">
-                          {/* Clean unboxed inline metadata with · separators */}
-                          <p className="text-[11px] font-bold text-[#9d174d] flex items-center gap-1.5 flex-wrap">
-                            <span>
-                              {task.gameEmoji} {task.gameName}
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <span>{cadenceLabel}</span>
-                            {task.isNew && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="text-amber-700 font-black">New</span>
-                              </>
-                            )}
-                            <span aria-hidden="true">·</span>
-                            <span
-                              className={
-                                task.status === 'claimed'
-                                  ? 'text-emerald-700'
-                                  : task.status === 'ready_to_claim'
-                                  ? 'text-[#ec0078]'
-                                  : task.status === 'pending_verification'
-                                  ? 'text-amber-700'
-                                  : 'text-slate-600'
-                              }
-                            >
-                              {statusText}
-                            </span>
-                          </p>
-                          <h3 className="font-extrabold text-[14px] text-slate-900 leading-snug">
-                            {task.title}
-                          </h3>
-                          <p className="text-[11.5px] text-slate-600 leading-snug">
-                            {task.instructions}
-                          </p>
-                        </div>
-
-                        <div className="shrink-0 text-right">
-                          <span className="text-[13px] font-black text-[#ec0078] tabular-nums">
-                            ⭐ +{task.rewardPoints}
-                          </span>
-                          <div className="text-[10px] font-bold text-slate-500">JoyPoints</div>
-                        </div>
-                      </div>
-
-                      {/* Real Gameplay Progress Bar */}
-                      <div className="flex items-center gap-2.5">
-                        <div className="flex-1 h-2 bg-pink-100 rounded-full overflow-hidden">
-                          <div
-                            className={`h-full rounded-full transition-all duration-300 ${
-                              task.status === 'claimed'
-                                ? 'bg-emerald-500'
-                                : 'bg-gradient-to-r from-[#ec0078] to-rose-400'
-                            }`}
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                        <span className="text-[11px] font-extrabold text-slate-700 tabular-nums shrink-0">
-                          {task.currentProgress}/{task.targetProgress}
-                        </span>
-                      </div>
-
-                      {/* Action Buttons (44px accessible touch target height) */}
-                      <div className="flex items-center justify-between gap-2 pt-0.5 flex-wrap">
-                        {task.status === 'claimed' ? (
-                          <span className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-full bg-emerald-100 text-emerald-800 font-extrabold text-xs">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>Claimed (+{task.rewardPoints} Pts)</span>
-                          </span>
-                        ) : task.status === 'pending_verification' ? (
-                          <span className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-full bg-amber-100 text-amber-800 font-extrabold text-xs">
-                            <Clock className="w-3.5 h-3.5" />
-                            <span>Reward Pending Verification</span>
-                          </span>
-                        ) : task.status === 'ready_to_claim' ? (
-                          <button
-                            type="button"
-                            disabled={isClaimingThis}
-                            onClick={() => {
-                              soundService.playClick();
-                              onClaimGameTask?.(task.id);
-                            }}
-                            className="min-h-[42px] px-4 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-xs tap-bounce inline-flex items-center gap-1.5 disabled:opacity-60"
-                          >
-                            <Trophy className="w-3.5 h-3.5" />
-                            <span>
-                              {isClaimingThis ? 'Claiming...' : `Claim +${task.rewardPoints} Pts`}
-                            </span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              soundService.playClick();
-                              onLaunchGame?.(task.gameId);
-                            }}
-                            className="min-h-[42px] px-4 py-2 rounded-full bg-[#ec0078] hover:bg-[#d1006a] text-white font-extrabold text-xs shadow-xs tap-bounce inline-flex items-center gap-1.5"
-                          >
-                            <Play className="w-3.5 h-3.5 fill-white" />
-                            <span>{seniorMode ? 'کھیلیں' : 'Play'}</span>
-                          </button>
-                        )}
-
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* 3. AVAILABLE TASKS SECTION (EXACT REFERENCE CARD STYLE) */}
+        {/* 3. AVAILABLE TASKS SECTION (GENUINE TASKS ONLY) */}
         {(activeSection === 'all' || activeSection === 'daily' || activeSection === 'completed') && (
         <section className="space-y-3">
           <div className="flex items-center justify-between px-0.5">
@@ -1169,41 +906,6 @@ export const TasksPage: React.FC<TasksPageProps> = ({
               </span>
             </div>
 
-            {/* Lucky Joy Wheel */}
-            <div className="bg-[#fdf2f8] border border-pink-100 rounded-[22px] px-3.5 py-3 flex items-center justify-between gap-2.5">
-              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-fuchsia-500 to-pink-600 flex items-center justify-center shrink-0 text-white shadow-xs">
-                <RotateCw className="w-5 h-5" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <h3 className="font-extrabold text-[13.5px] text-slate-900 truncate">
-                  {seniorMode ? 'خوش قسمت وہیل' : 'Lucky Joy Wheel'}
-                </h3>
-                <p className="text-[11px] text-slate-600 truncate">
-                  Free daily spin for genuine JoyPoints bonuses
-                </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="text-xs font-black text-[#ec0078]">⭐ +{wheelMaxPts} Max</span>
-                {isWheelDone ? (
-                  <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-100 text-emerald-800 font-extrabold text-xs">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Done</span>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundService.playClick();
-                      onDailyTaskAction('wheel');
-                    }}
-                    className="px-3.5 py-1.5 rounded-full bg-[#ec0078] hover:bg-[#d1006a] text-white font-extrabold text-xs tap-bounce shadow-xs"
-                  >
-                    Spin ▶
-                  </button>
-                )}
-              </div>
-            </div>
-
             {/* Daily Streak Chest */}
             <div className="bg-[#fdf2f8] border border-pink-100 rounded-[22px] px-3.5 py-3 flex items-center justify-between gap-2.5">
               <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-400 to-rose-500 flex items-center justify-center shrink-0 text-white shadow-xs">
@@ -1309,6 +1011,45 @@ export const TasksPage: React.FC<TasksPageProps> = ({
             </div>
           </section>
 
+          {/* Optional Non-Cash Focus Perk & Native Ad Placement */}
+          {!hasAdFree && (
+            <div className="space-y-3">
+              <div className="rounded-[22px] border border-pink-200 bg-gradient-to-r from-[#fdf2f8] via-pink-50 to-amber-50 p-3.5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-black text-[#831843] flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-[#ec0078]" />
+                    <span>
+                      {seniorMode ? 'اسٹریک فوکس پرک (اختیاری)' : 'Streak Focus Pass (Optional Ad Perk)'}
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    {focusPerkUnlocked
+                      ? 'Daily Study Focus Pass active (Non-cash perk • 0 wallet points).'
+                      : 'Watch an optional short ad to unlock a non-cash Focus Pass badge (0 cash / 0 wallet pts).'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundService.playClick();
+                    setFocusPerkModalOpen(true);
+                  }}
+                  className="shrink-0 px-3.5 py-2 rounded-full bg-[#ec0078] hover:bg-[#d1006a] text-white text-xs font-black shadow-xs tap-bounce"
+                >
+                  {focusPerkUnlocked ? 'Unlocked ✓' : 'Watch Ad'}
+                </button>
+              </div>
+
+              <AdBannerSlot
+                placement="tasks"
+                variant="native_card"
+                userEmail={currentUser?.email}
+                hasAdFree={hasAdFree}
+                seniorMode={seniorMode}
+              />
+            </div>
+          )}
+
           {/* Verified Community & Partner Quests */}
           <section className="space-y-2.5">
             <div className="flex items-center justify-between px-0.5">
@@ -1392,6 +1133,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
             placement="tasks"
             variant="adaptive_banner"
             userEmail={currentUser?.email}
+            hasAdFree={hasAdFree}
             seniorMode={seniorMode}
           />
         </div>
@@ -1450,6 +1192,30 @@ export const TasksPage: React.FC<TasksPageProps> = ({
           </div>
         </div>
       )}
+
+      <AdMobRewardedModal
+        isOpen={focusPerkModalOpen}
+        onClose={() => setFocusPerkModalOpen(false)}
+        onRewardEarned={(_pts, verified) => {
+          if (verified?.sdkVerified && verified.adStatus === 'reward_earned') {
+            onVerifiedRewardedAd?.(verified);
+          }
+          setFocusPerkUnlocked(true);
+          setFocusPerkModalOpen(false);
+          setTaskSuccessNotice(
+            seniorMode
+              ? 'فوکس پاس پرک فعال ہو گیا! (غیر نقدی)'
+              : 'Focus Pass Perk activated for your study streak! (Non-cash)'
+          );
+          setTimeout(() => setTaskSuccessNotice(null), 4000);
+        }}
+        baseRewardPoints={0}
+        perkLabel={seniorMode ? 'اسٹریک فوکس پاس (غیر نقدی)' : 'Streak Focus Pass Badge (Non-Cash Perk)'}
+        format="rewarded"
+        placement="tasks_focus_perk"
+        userUid={currentUser?.uid || 'local'}
+        seniorMode={seniorMode}
+      />
     </div>
   );
 };

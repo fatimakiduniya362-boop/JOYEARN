@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Flame, Trophy, Award, Sparkles, Share2, ShieldCheck, ChevronRight, X, User, HeartHandshake } from 'lucide-react';
+import { Flame, Share2, ShieldCheck, X } from 'lucide-react';
 import { soundService } from '../services/soundService';
 import { shareMilestoneBadge } from '../services/shareImageService';
 import { getFirestoreDB } from '../services/firestoreService';
@@ -36,7 +36,7 @@ export const StreakLeaderboardModal: React.FC<StreakLeaderboardModalProps> = ({
   const [isSharing, setIsSharing] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [realLearners, setRealLearners] = useState<GlobalStreakLearner[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [, setLoading] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;

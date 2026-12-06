@@ -1,6 +1,6 @@
 import { darkModeService } from './services/darkModeService';
 import { crashlytics } from './services/crashlytics';
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { MotionConfig } from 'motion/react';
 import {
   Sparkles,
@@ -134,6 +134,7 @@ import {
   computeDailyStats,
   computeWeeklyStats,
   computeLifetimeStats,
+  getDailyFeatureActivities,
   getPrivacySafeWeeklyLeaderboard,
   claimWeeklyRewardBonus,
   TaskDefinition,
@@ -205,9 +206,13 @@ export default function App() {
   // Global motion preference (OS prefers-reduced-motion + user toggle + hidden tab pause)
   const { reducedMotion } = useMotionPreferences();
 
-  // Register AdMob verification persistence & non-destructive data version marker safely in useEffect
+  // Register AdMob verification persistence, preload native formats, and non-destructive data version marker safely in useEffect
   useEffect(() => {
     adMobManager.registerVerificationPersistence(recordAdRewardVerificationInFirestore);
+    adMobManager.initializeAdMob();
+    adMobManager.syncNativeDiagnostics();
+    adMobManager.preloadAllFormats();
+
     const CURRENT_DATA_VERSION_KEY = 'joyearn_data_version';
     const TARGET_DATA_VERSION = 'v4.1.0_preserve_balances';
     try {
@@ -216,6 +221,22 @@ export default function App() {
         localStorage.setItem(CURRENT_DATA_VERSION_KEY, TARGET_DATA_VERSION);
       }
     } catch {}
+
+    const launchAppOpenTimer = setTimeout(() => {
+      const sdk = adMobManager.getSdkStatus();
+      const userEmail = localStorage.getItem('joyearn_user_email');
+      const hasAdFreeLocal = localStorage.getItem('joyearn_ad_free_unlocked') === 'true';
+      if (
+        sdk === 'native_bridge_ready' &&
+        !hasAdFreeLocal &&
+        !adMobManager.isOwnerAdExempt(userEmail) &&
+        !adMobManager.isWorkflowBusy()
+      ) {
+        void adMobManager.showNativeAppOpen(userEmail);
+      }
+    }, 1800);
+
+    return () => clearTimeout(launchAppOpenTimer);
   }, []);
 
   // User state
@@ -976,7 +997,7 @@ export default function App() {
     void checkForAppUpdate().then((evaluation) => {
       if (!mounted) return;
       setAppUpdateEval(evaluation);
-      if (evaluation.shouldPromptModal) {
+      if (evaluation.shouldPromptModal && evaluation.isMandatory) {
         setIsUpdateModalOpen(true);
       }
     });
@@ -986,7 +1007,7 @@ export default function App() {
         void checkForAppUpdate().then((evaluation) => {
           if (!mounted) return;
           setAppUpdateEval(evaluation);
-          if (evaluation.shouldPromptModal) {
+          if (evaluation.shouldPromptModal && evaluation.isMandatory) {
             setIsUpdateModalOpen(true);
           }
         });
@@ -997,7 +1018,7 @@ export default function App() {
       void checkForAppUpdate().then((evaluation) => {
         if (!mounted) return;
         setAppUpdateEval(evaluation);
-        if (evaluation.shouldPromptModal) {
+        if (evaluation.shouldPromptModal && evaluation.isMandatory) {
           setIsUpdateModalOpen(true);
         }
       });
@@ -1183,12 +1204,19 @@ export default function App() {
   const [completedQuizIds, setCompletedQuizIds] = useState<string[]>([]);
   const [watchedVideoIds, setWatchedVideoIds] = useState<string[]>([]);
   const [gamesCompletedCount, setGamesCompletedCount] = useState<number>(0);
+  const [dailyFeatureVersion, setDailyFeatureVersion] = useState<number>(0);
+
+  useEffect(() => {
+    const onFeatureUpdated = () => setDailyFeatureVersion((v) => v + 1);
+    window.addEventListener('joyearn_feature_activity_updated', onFeatureUpdated);
+    return () => window.removeEventListener('joyearn_feature_activity_updated', onFeatureUpdated);
+  }, []);
 
   // Active primary bottom navigation tab & navigation history
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [vlogsInitialTab, setVlogsInitialTab] = useState<'videos' | 'vlogs'>('videos');
   const [learnNavTarget, setLearnNavTarget] = useState<{
-    section: 'alphabet' | 'numbers' | 'bioscience' | 'daily_quiz' | 'quizzes';
+    section: 'alphabet' | 'numbers' | 'bioscience' | 'offline' | 'daily_quiz' | 'quizzes';
     view: 'browse' | 'daily_quiz' | 'lesson_quiz';
     reqId: number;
   }>({ section: 'alphabet', view: 'browse', reqId: 0 });
@@ -1216,6 +1244,39 @@ export default function App() {
     adMobManager.setWorkflowBusy('wallet', activeTab === 'wallet' || activeModal === 'wallet');
     return () => adMobManager.setWorkflowBusy('wallet', false);
   }, [activeTab, activeModal]);
+
+  const appResumeStateRef = useRef({ hasAdFree, isCameraStudioOpen });
+  useEffect(() => {
+    appResumeStateRef.current = { hasAdFree, isCameraStudioOpen };
+  }, [hasAdFree, isCameraStudioOpen]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    let wasHidden = false;
+    const handleAppVisibility = () => {
+      if (document.visibilityState !== 'visible') {
+        wasHidden = true;
+        return;
+      }
+      if (!wasHidden) return;
+      wasHidden = false;
+      adMobManager.syncNativeDiagnostics();
+      adMobManager.preloadAllFormats();
+      const { hasAdFree: adFreeNow, isCameraStudioOpen: camOpenNow } = appResumeStateRef.current;
+      const emailNow = currentUserRef.current?.email || null;
+      if (
+        adMobManager.getSdkStatus() === 'native_bridge_ready' &&
+        !adFreeNow &&
+        !camOpenNow &&
+        !adMobManager.isOwnerAdExempt(emailNow) &&
+        !adMobManager.isWorkflowBusy()
+      ) {
+        void adMobManager.showNativeAppOpen(emailNow);
+      }
+    };
+    document.addEventListener('visibilitychange', handleAppVisibility);
+    return () => document.removeEventListener('visibilitychange', handleAppVisibility);
+  }, []);
 
   useEffect(() => {
     const uid = currentUser?.uid;
@@ -1376,7 +1437,7 @@ export default function App() {
 
   const handleOpenLearn = useCallback(
     (
-      section: 'alphabet' | 'numbers' | 'bioscience' | 'daily_quiz' | 'quizzes' = 'alphabet',
+      section: 'alphabet' | 'numbers' | 'bioscience' | 'offline' | 'daily_quiz' | 'quizzes' = 'alphabet',
       view: 'browse' | 'daily_quiz' | 'lesson_quiz' = section === 'daily_quiz' ? 'daily_quiz' : 'browse'
     ) => {
       setLearnNavTarget((prev) => ({ section, view, reqId: prev.reqId + 1 }));
@@ -1533,13 +1594,6 @@ export default function App() {
       });
 
       if (res.status === 'duplicate' || res.status === 'rejected') {
-        setActiveRewardCelebration({
-          id: `${txId}_${Date.now()}`,
-          status: res.status,
-          points: 0,
-          reason: res.reason || (res.status === 'duplicate' ? 'This task reward has already been claimed.' : 'Unable to verify reward.'),
-          txId,
-        });
         return res.status;
       }
 
@@ -1553,13 +1607,6 @@ export default function App() {
           status: 'Pending',
         };
         setTransactions((prev) => [queuedTx, ...prev.filter((t) => t.id !== res.txId)].slice(0, 150));
-        setActiveRewardCelebration({
-          id: `${res.txId}_pending`,
-          status: 'queued_offline',
-          points: cleanAmount,
-          reason,
-          txId: res.txId,
-        });
         return 'queued_offline';
       }
 
@@ -1669,7 +1716,6 @@ export default function App() {
 
     hapticService.success();
     crashlytics.log('Verified rewarded ad unlocked non-cash in-app perk (0 wallet points / $0.00)');
-    showToast('In-app perk unlocked! Ads never add wallet points or cash.', 'success');
   };
 
   // Shared helper for spending/deducting points with atomic ledger persistence
@@ -1982,18 +2028,47 @@ export default function App() {
     [points, totalJoyPointsEarned, vaultSnapshotForStats, streakDays, ledgerEntriesForStats, userWithdrawals]
   );
 
+  const dailyFeatureIds = useMemo(
+    () => getDailyFeatureActivities(currentUser?.uid),
+    [currentUser?.uid, dailyFeatureVersion]
+  );
+
   const activityTasks = useMemo(
     () =>
       buildJoyEarnActivityTasks({
         transactions: ledgerEntriesForStats,
         todayCompletedIds: completedDailyTaskIds,
         checkedInToday: completedDailyTaskIds.includes('daily_checkin'),
+        dailyFeatureIds,
+        engagementStats: {
+          quizzesCompletedToday: completedQuizIds.length,
+          videosWatchedToday: watchedVideoIds.length,
+          gamesPlayedToday: gamesCompletedCount,
+        },
       }),
-    [ledgerEntriesForStats, completedDailyTaskIds]
+    [
+      ledgerEntriesForStats,
+      completedDailyTaskIds,
+      dailyFeatureIds,
+      completedQuizIds.length,
+      watchedVideoIds.length,
+      gamesCompletedCount,
+    ]
   );
 
   const handleGameProgressEvent = useCallback((event: GameProgressEvent) => {
     recordGameTaskEvent(currentUserRef.current?.uid, event);
+    if (
+      event.type === 'win' ||
+      event.type === 'level_win' ||
+      event.type === 'round_complete' ||
+      event.type === 'puzzle_complete' ||
+      event.type === 'spin' ||
+      event.type === 'maze_completed' ||
+      (event.type === 'move' && event.linesCleared > 0)
+    ) {
+      setGamesCompletedCount((c) => c + 1);
+    }
     setGameProgressVersion((v) => v + 1);
   }, []);
 
@@ -2094,21 +2169,9 @@ export default function App() {
           status: 'Pending',
         };
         setTransactions((prev) => [queuedTx, ...prev.filter((t) => t.id !== res.txId)].slice(0, 150));
-        setActiveRewardCelebration({
-          id: `${res.txId}_game_pending`,
-          status: 'queued_offline',
-          points: pts,
-          reason: res.entry?.reason || 'Game Task Reward Pending Verification',
-          txId: res.txId,
-        });
+        showToast('Saved offline — pending verification once online.', 'info');
       } else {
-        setActiveRewardCelebration({
-          id: `${res.txId}_game_${Date.now()}`,
-          status: res.status,
-          points: 0,
-          reason: res.reason || 'Complete the required game goal before claiming.',
-          txId: res.txId,
-        });
+        showToast(res.reason || 'Complete the required game goal before claiming.', 'info');
       }
       setGameProgressVersion((v) => v + 1);
     } finally {
@@ -2180,14 +2243,10 @@ export default function App() {
           reason: `Weekly Consistency Bonus (${weeklyStats.weekKey})`,
           txId: res.txId,
         });
+      } else if (res.status === 'queued_offline') {
+        showToast('Weekly bonus saved offline — pending verification once online.', 'info');
       } else {
-        setActiveRewardCelebration({
-          id: `${res.txId}_weekly_status`,
-          status: res.status === 'queued_offline' ? 'queued_offline' : res.status,
-          points: res.status === 'queued_offline' ? weeklyStats.weeklyBonusPoints : 0,
-          reason: res.reason || 'Weekly consistency target status updated.',
-          txId: res.txId,
-        });
+        showToast(res.reason || 'Complete the weekly target to claim.', 'info');
       }
     } finally {
       setClaimingWeeklyBonus(false);
@@ -2871,6 +2930,7 @@ export default function App() {
               onOpenProfile={() => setActiveModal('settings')}
               unreadNotificationCount={totalBellBadgeCount}
               hasAdFree={hasAdFree}
+              onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
             />
           </div>
         )}
@@ -2898,6 +2958,11 @@ export default function App() {
             onOpenProfile={() => setActiveModal('settings')}
             unreadNotificationCount={totalBellBadgeCount}
             gameProgressVersion={gameProgressVersion}
+            gameTasks={unifiedGameTasks}
+            onClaimGameTask={(taskId) => {
+              void handleClaimGameTask(taskId);
+            }}
+            claimingGameTaskId={claimingGameTaskId}
             onLaunchStandaloneGame={(target) => {
               openModalWithHistory(target);
             }}
@@ -2964,9 +3029,25 @@ export default function App() {
               rewardHistoryTransactions={transactions}
               ledgerEntries={ledgerEntriesForStats}
               reducedMotion={reducedMotion}
+              hasAdFree={hasAdFree}
+              onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
               onLaunchActivityTask={(task: TaskDefinition) => {
                 if (task.actionTab === 'learn') {
                   handleOpenLearn('daily_quiz', 'daily_quiz');
+                } else if (task.actionTab === 'learn_alphabet') {
+                  handleOpenLearn('alphabet', 'browse');
+                } else if (task.actionTab === 'learn_numbers') {
+                  handleOpenLearn('numbers', 'browse');
+                } else if (task.actionTab === 'learn_bioscience') {
+                  handleOpenLearn('bioscience', 'browse');
+                } else if (task.actionTab === 'learn_offline') {
+                  handleOpenLearn('offline', 'browse');
+                } else if (task.actionTab === 'daily_mission') {
+                  setActiveDailyMission('quick_quiz');
+                } else if (task.actionTab === 'garden') {
+                  openModalWithHistory('garden');
+                } else if (task.actionTab === 'kids') {
+                  openModalWithHistory('kids');
                 } else if (task.actionTab === 'watch') {
                   handleSelectTab('vlogs', 'videos');
                 } else if (task.actionTab === 'vlogs') {
@@ -2987,13 +3068,6 @@ export default function App() {
                   void handleClaimWeeklyBonus();
                 }
               }}
-            />
-            <AdBannerSlot
-              placement="tasks"
-              variant="native_card"
-              userEmail={currentUser?.email}
-              hasAdFree={hasAdFree}
-              seniorMode={effectiveUrdu}
             />
           </div>
         )}
@@ -3193,11 +3267,11 @@ export default function App() {
         )}
 
         {activeModal === 'kids' && (
-          <KidsZone onClose={() => handleCloseFeatureModal('kids')} seniorMode={effectiveUrdu} />
+          <KidsZone onClose={() => handleCloseFeatureModal('kids')} seniorMode={effectiveUrdu} uid={currentUser?.uid} />
         )}
 
         {activeModal === 'garden' && (
-          <VirtualGarden onClose={() => handleCloseFeatureModal('garden')} seniorMode={effectiveUrdu} />
+          <VirtualGarden onClose={() => handleCloseFeatureModal('garden')} seniorMode={effectiveUrdu} uid={currentUser?.uid} />
         )}
 
         {activeModal === 'chest' && (
@@ -3296,6 +3370,8 @@ export default function App() {
             userPoints={points}
             onPurchaseItem={(cost) => handleSpendPoints(cost, 'JoyMarket Shop Purchase 🛍️', 'Completed')}
             seniorMode={effectiveUrdu}
+            userEmail={currentUser?.email}
+            hasAdFree={hasAdFree}
           />
         )}
 
@@ -3338,6 +3414,8 @@ export default function App() {
             }}
             onOpenProfile={() => setActiveModal('settings')}
             unreadNotificationCount={totalBellBadgeCount}
+            hasAdFree={hasAdFree}
+            onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
           />
         )}
 

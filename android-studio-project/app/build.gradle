@@ -116,27 +116,48 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+
+    androidResources {
+        noCompress 'wasm', 'tflite', 'onnx', 'bin', 'png', 'jpg', 'webp'
+    }
 }
 
-// Guard: prevent accidental release builds without real production AdMob IDs
+// Guard: prevent accidental release builds without real, distinct production AdMob IDs
 gradle.taskGraph.whenReady { taskGraph ->
     def isReleaseTask = taskGraph.allTasks.any { t ->
         t.name.toLowerCase().contains('release') &&
         (t.name.toLowerCase().contains('bundle') || t.name.toLowerCase().contains('assemble'))
     }
     if (isReleaseTask) {
-        def missing = []
-        if (!prodAdmobAppId || prodAdmobAppId.contains("3940256099942544")) missing << "ADMOB_APP_ID"
-        if (!prodBannerUnitId || prodBannerUnitId.contains("3940256099942544")) missing << "ADMOB_BANNER_UNIT_ID"
-        if (!prodInterstitialUnitId || prodInterstitialUnitId.contains("3940256099942544")) missing << "ADMOB_INTERSTITIAL_UNIT_ID"
-        if (!prodRewardedUnitId || prodRewardedUnitId.contains("3940256099942544")) missing << "ADMOB_REWARDED_UNIT_ID"
-        if (!prodNativeUnitId || prodNativeUnitId.contains("3940256099942544")) missing << "ADMOB_NATIVE_UNIT_ID"
-        if (!prodAppOpenUnitId || prodAppOpenUnitId.contains("3940256099942544")) missing << "ADMOB_APP_OPEN_UNIT_ID"
-        if (!prodRewardedInterstitialUnitId || prodRewardedInterstitialUnitId.contains("3940256099942544")) missing << "ADMOB_REWARDED_INTERSTITIAL_UNIT_ID"
-        if (!missing.isEmpty()) {
+        def appIdPattern = ~/^ca-app-pub-\d{16}~\d{10}$/
+        def unitIdPattern = ~/^ca-app-pub-\d{16}\/\d{10}$/
+        def invalidOrMissing = []
+        if (!prodAdmobAppId || prodAdmobAppId.contains("3940256099942544") || !(prodAdmobAppId ==~ appIdPattern)) invalidOrMissing << "ADMOB_APP_ID"
+        def unitEntries = [
+            ["ADMOB_BANNER_UNIT_ID", prodBannerUnitId],
+            ["ADMOB_NATIVE_UNIT_ID", prodNativeUnitId],
+            ["ADMOB_INTERSTITIAL_UNIT_ID", prodInterstitialUnitId],
+            ["ADMOB_REWARDED_UNIT_ID", prodRewardedUnitId],
+            ["ADMOB_REWARDED_INTERSTITIAL_UNIT_ID", prodRewardedInterstitialUnitId],
+            ["ADMOB_APP_OPEN_UNIT_ID", prodAppOpenUnitId]
+        ]
+        def seenUnits = [:]
+        def duplicates = []
+        unitEntries.each { pair ->
+            def key = pair[0]
+            def val = pair[1]
+            if (!val || val.contains("3940256099942544") || !(val ==~ unitIdPattern)) {
+                invalidOrMissing << key
+            } else if (seenUnits.containsKey(val)) {
+                duplicates << "${key} == ${seenUnits[val]}"
+            } else {
+                seenUnits[val] = key
+            }
+        }
+        if (!invalidOrMissing.isEmpty() || !duplicates.isEmpty()) {
             throw new GradleException(
-                "Missing real production AdMob IDs in local.properties or Gradle properties: ${missing.join(', ')}. " +
-                "Release builds will not fall back to Google test IDs."
+                "Release AdMob verification failed. Missing/invalid IDs: [${invalidOrMissing.join(', ')}]; Duplicate unit IDs across formats: [${duplicates.join(', ')}]. " +
+                "Release builds never fall back to Google test IDs."
             )
         }
     }
@@ -164,4 +185,5 @@ dependencies {
     // Google Mobile Ads SDK (AdMob) & User Messaging Platform (UMP Consent SDK)
     implementation 'com.google.android.gms:play-services-ads:23.3.0'
     implementation 'com.google.android.ump:user-messaging-platform:3.0.0'
+    compileOnly 'com.google.guava:guava:31.1-android'
 }

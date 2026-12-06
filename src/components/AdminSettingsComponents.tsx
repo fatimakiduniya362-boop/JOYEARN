@@ -1,8 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Settings,
-  Sparkles,
-  DollarSign,
   ToggleLeft,
   ToggleRight,
   Save,
@@ -10,26 +7,13 @@ import {
   Plus,
   Trash2,
   Edit2,
-  Users,
   Search,
-  BookOpen,
-  HelpCircle,
-  Package,
-  Layers,
-  Shield,
-  Ban,
-  Unlock,
-  AlertCircle,
-  ExternalLink,
-  MessageCircle,
-  Mail,
-  Smartphone,
-  CreditCard
+  ExternalLink
 } from 'lucide-react';
 import { appSettingsService, FullAppSettings, SponsorPackage } from '../services/appSettingsService';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';
-import { doc, getDoc, setDoc, collection, getDocs, limit, query, orderBy } from 'firebase/firestore';
+import { doc, setDoc, collection, getDocs, limit, query } from 'firebase/firestore';
 import { getFirestoreDB } from '../services/firestoreService';
 import { SponsorRequest } from '../types';
 import {
@@ -43,7 +27,7 @@ import {
    ============================================================================ */
 export const AdminAppSettingsPanel: React.FC = () => {
   const { success, warning } = useHaptics();
-  const [settings, setSettings] = useState<FullAppSettings>(() => appSettingsService.getSettings());
+  const [settings] = useState<FullAppSettings>(() => appSettingsService.getSettings());
   const [appName, setAppName] = useState(settings.general.appName);
   const [appLogo, setAppLogo] = useState(settings.general.appLogo);
   const [welcomeMessage, setWelcomeMessage] = useState(settings.general.welcomeMessage);
@@ -207,7 +191,7 @@ export const AdminAppSettingsPanel: React.FC = () => {
    ============================================================================ */
 export const AdminPointsSettingsPanel: React.FC = () => {
   const { success, warning } = useHaptics();
-  const [settings, setSettings] = useState<FullAppSettings>(() => appSettingsService.getSettings());
+  const [settings] = useState<FullAppSettings>(() => appSettingsService.getSettings());
   const [checkinPoints, setCheckinPoints] = useState(settings.points.dailyCheckinPoints);
   const [quizPoints, setQuizPoints] = useState(settings.points.dailyQuizPoints);
   const [videoPoints, setVideoPoints] = useState(settings.points.dailyVideoPoints);
@@ -216,7 +200,6 @@ export const AdminPointsSettingsPanel: React.FC = () => {
   const [ludoWinPoints, setLudoWinPoints] = useState(settings.points.ludoWinPoints);
   const [vlogPublishPoints, setVlogPublishPoints] = useState(settings.points.vlogPublishPoints);
   const [dailyMaxCeiling, setDailyMaxCeiling] = useState(settings.points.dailyMaxPointsCeiling);
-  const [pointsPerDollar, setPointsPerDollar] = useState(settings.points.pointsPerDollar);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -371,7 +354,6 @@ export const AdminPointsSettingsPanel: React.FC = () => {
             type="number"
             readOnly
             value={10000}
-            onChange={() => setPointsPerDollar(10000)}
             className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-emerald-400 font-mono font-bold cursor-not-allowed"
           />
           <span className="text-[10px] text-slate-400">Locked: 10,000 Saved Eligible Points = $1.00 USD (Ads earn 0 wallet points)</span>
@@ -401,7 +383,7 @@ export const AdminPointsSettingsPanel: React.FC = () => {
    ============================================================================ */
 export const AdminWalletSettingsPanel: React.FC = () => {
   const { success, warning } = useHaptics();
-  const [settings, setSettings] = useState<FullAppSettings>(() => appSettingsService.getSettings());
+  const [settings] = useState<FullAppSettings>(() => appSettingsService.getSettings());
   const [minWithdraw, setMinWithdraw] = useState(settings.wallet.minWithdrawUSD);
   const [transferFee, setTransferFee] = useState(settings.wallet.transferFeePercent);
   const [reviewDaysText, setReviewDaysText] = useState(settings.wallet.payoutReviewDaysText);
@@ -553,7 +535,7 @@ export const AdminWalletSettingsPanel: React.FC = () => {
    ============================================================================ */
 export const AdminFeatureSwitchesPanel: React.FC = () => {
   const { success, warning } = useHaptics();
-  const [settings, setSettings] = useState<FullAppSettings>(() => appSettingsService.getSettings());
+  const [settings] = useState<FullAppSettings>(() => appSettingsService.getSettings());
   const [features, setFeatures] = useState(settings.features);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -660,8 +642,8 @@ export const AdminFeatureSwitchesPanel: React.FC = () => {
    5. SPONSOR PACKAGES MANAGER PANEL
    ============================================================================ */
 export const AdminSponsorPackagesPanel: React.FC = () => {
-  const { success, warning } = useHaptics();
-  const [settings, setSettings] = useState<FullAppSettings>(() => appSettingsService.getSettings());
+  const { success } = useHaptics();
+  const [settings] = useState<FullAppSettings>(() => appSettingsService.getSettings());
   const [packages, setPackages] = useState<SponsorPackage[]>(settings.packages || []);
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -883,6 +865,12 @@ export const AdminSponsorPackagesPanel: React.FC = () => {
         </form>
       )}
 
+      {notice && (
+        <div className="p-2.5 bg-emerald-950 border border-emerald-700 text-emerald-300 rounded-xl font-bold text-center">
+          {notice}
+        </div>
+      )}
+
       {/* Packages List */}
       <div className="space-y-2.5">
         {packages.map((pkg) => (
@@ -945,7 +933,7 @@ export const AdminSponsorPackagesPanel: React.FC = () => {
    6. USERS MANAGER PANEL
    ============================================================================ */
 export const AdminUsersManagerPanel: React.FC = () => {
-  const { success, warning } = useHaptics();
+  const { success } = useHaptics();
   const [users, setUsers] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [loading, setLoading] = useState(false);

@@ -241,8 +241,8 @@ function applyCategoryBalances(
   category: PointCategory,
   cleanDelta: number,
   entry: PointsLedgerEntry,
-  nowIso: string,
-  conversionThresholdOverride?: number
+  _nowIso: string,
+  _conversionThresholdOverride?: number
 ): {
   eligiblePoints: number;
   totalEligiblePointsEarned: number;

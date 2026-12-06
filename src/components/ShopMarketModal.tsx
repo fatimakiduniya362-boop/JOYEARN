@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';
+import { AdBannerSlot } from './AdBannerSlot';
 
 interface ShopMarketModalProps {
   isOpen: boolean;
@@ -12,6 +13,8 @@ interface ShopMarketModalProps {
   userPoints: number;
   onPurchaseItem?: (cost: number, itemName: string) => void;
   seniorMode?: boolean;
+  userEmail?: string | null;
+  hasAdFree?: boolean;
 }
 
 export const ShopMarketModal: React.FC<ShopMarketModalProps> = ({
@@ -19,7 +22,9 @@ export const ShopMarketModal: React.FC<ShopMarketModalProps> = ({
   onClose,
   userPoints = 0,
   onPurchaseItem,
-  seniorMode = false
+  seniorMode = false,
+  userEmail = null,
+  hasAdFree = false,
 }) => {
   const [activeCategory, setActiveCategory] = useState<'boosts' | 'avatars' | 'badges'>('boosts');
   const [purchasedIds, setPurchasedIds] = useState<string[]>([]);
@@ -161,6 +166,16 @@ export const ShopMarketModal: React.FC<ShopMarketModalProps> = ({
                 </div>
               );
             })}
+
+          <div className="pt-1">
+            <AdBannerSlot
+              placement="rewards"
+              variant="native_card"
+              userEmail={userEmail}
+              hasAdFree={hasAdFree}
+              seniorMode={seniorMode}
+            />
+          </div>
         </div>
       </div>
     </div>

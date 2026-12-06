@@ -48,6 +48,9 @@ public class JoyEarnWebChromeClient extends WebChromeClient {
             "file".equalsIgnoreCase(originScheme) ||
             (originHost != null && (
                 originHost.endsWith(".run.app") ||
+                originHost.endsWith(".pages.dev") ||
+                originHost.endsWith(".web.app") ||
+                originHost.endsWith(".firebaseapp.com") ||
                 originHost.equals("appassets.androidplatform.net") ||
                 originHost.equals(appHost) ||
                 originHost.equals("localhost") ||

@@ -28,6 +28,7 @@ import { DailyMilestoneSection } from './DailyMilestoneSection';
 import { StreakLeaderboardModal } from './StreakLeaderboardModal';
 import { Share2 } from 'lucide-react';
 import { getUserAchievements } from '../services/dailyMissionsService';
+import { AdBannerSlot } from './AdBannerSlot';
 import type { TransactionRecord } from '../types';
 
 interface HistoryItem {
@@ -998,6 +999,14 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
               ))}
             </div>
           </div>
+
+          <AdBannerSlot
+            placement="profile"
+            variant="adaptive_banner"
+            userEmail={userEmail}
+            hasAdFree={hasAdFree}
+            seniorMode={seniorMode}
+          />
         </div>
 
         {/* Footer */}

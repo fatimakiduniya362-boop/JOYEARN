@@ -1,25 +1,21 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
-  Play,
   Pause,
   Bookmark,
   CheckCircle,
   Flag,
-  Sparkles,
   Maximize2,
   Minimize2,
   RefreshCw,
   SkipForward,
   AlertTriangle,
   Loader2,
-  ShieldCheck,
-  Award,
   ListPlus
 } from 'lucide-react';
 import { VideoContent, CustomPlaylist } from '../types';
 import { useHaptics } from '../hooks/useHaptics';
 import { soundService } from '../services/soundService';
-import { VideoThumbnail, extractYouTubeId } from './VideoThumbnail';
+import { VideoThumbnail } from './VideoThumbnail';
 import { submitContentReport } from '../services/firestoreService';
 import { CategoryFilter, DEFAULT_VIDEO_CATEGORIES } from './CategoryFilter';
 import { VideoHistory } from './VideoHistory';
@@ -215,8 +211,6 @@ export const WatchModal: React.FC<WatchModalProps> = ({
       setActivePlaylistId(null);
     }
   }, [activePlaylistId]);
-
-  const currentVideoId = extractYouTubeId(selectedVideo.videoUrl);
 
   // Background pause/resume handler
   useEffect(() => {
@@ -720,7 +714,7 @@ export const WatchModal: React.FC<WatchModalProps> = ({
             </div>
           )}
 
-          {filteredVideos.map((video, idx) => {
+          {filteredVideos.map((video) => {
             const isCurrent = video.id === selectedVideo.id;
             const isClaimed = isVideoRewardClaimedToday(video.id);
 

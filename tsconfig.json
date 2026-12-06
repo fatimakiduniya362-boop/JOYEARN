@@ -28,6 +28,7 @@
     "node_modules",
     "dist",
     "android-studio-project",
-    "public"
+    "public",
+    "src/racing"
   ]
 }

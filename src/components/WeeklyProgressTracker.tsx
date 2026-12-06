@@ -10,16 +10,12 @@ import {
   Tooltip,
   ResponsiveContainer,
   ReferenceLine,
-  Cell,
-  Legend
+  Cell
 } from 'recharts';
 import {
   Calendar,
   CheckCircle2,
   Flame,
-  Target,
-  Trophy,
-  Sparkles,
   AlertCircle,
   TrendingUp,
   Layers,

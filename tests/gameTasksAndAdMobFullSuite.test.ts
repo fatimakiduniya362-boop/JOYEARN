@@ -224,16 +224,22 @@ async function runGameTasksAndAdMobFullSuite() {
     console.log('✓ 3: Per-user game task storage isolation & reload persistence passed');
   }
 
-  // 4. Unified TasksPage & Game Modal wiring integrity checks
+  // 4. Unified TasksPage & Game Modal wiring integrity checks (Strict Screen Ownership)
   {
     const tasksPageSrc = fs.readFileSync(path.join(root, 'src/components/TasksPage.tsx'), 'utf8');
-    for (const tabLabel of ['All', 'Daily', 'Weekly', 'Games', 'New', 'Completed', 'History']) {
+    for (const tabLabel of ['All', 'Daily', 'Weekly', 'New', 'Completed', 'History']) {
       assert.ok(tasksPageSrc.includes(`'${tabLabel}'`), `TasksPage must render ${tabLabel} section tab`);
     }
-    assert.ok(tasksPageSrc.includes('All 9 Games'), 'TasksPage must provide per-game filter across all 9 games');
+    assert.ok(!tasksPageSrc.includes('All 9 Games'), 'TasksPage must NOT render All 9 Games filter');
+    assert.ok(!tasksPageSrc.includes('All-Games Tasks'), 'TasksPage must NOT render game cards');
+    assert.ok(!tasksPageSrc.includes('Explore Game Tasks'), 'TasksPage must NOT route empty state to games');
     assert.ok(!tasksPageSrc.includes('Watch Ad (+1 Pt)'), 'TasksPage must not advertise ads for wallet points');
     assert.ok(tasksPageSrc.includes('Reward History'), 'TasksPage must include Reward History section');
     assert.ok(tasksPageSrc.includes('JOY EARN ACTIVITY TASKS'), 'TasksPage must preserve JOY EARN ACTIVITY TASKS');
+
+    const gamesPageSrc = fs.readFileSync(path.join(root, 'src/components/GamesPage.tsx'), 'utf8');
+    assert.ok(gamesPageSrc.includes('Treasure Maze Escape'), 'GamesPage must host Treasure Maze Escape');
+    assert.ok(gamesPageSrc.includes('Lucky Joy Wheel'), 'GamesPage must host Lucky Joy Wheel');
 
     const blockBlastSrc = fs.readFileSync(path.join(root, 'src/components/BlockBlastGameModal.tsx'), 'utf8');
     const uidMatches = blockBlastSrc.match(/\buid:\s*userUid\b/g) || [];

@@ -34,13 +34,10 @@ import {
   Trash2,
   BarChart3,
   ShieldCheck,
-  Captions,
   CornerDownRight,
   ListVideo,
   Plus,
-  History,
   Copyright,
-  SlidersHorizontal,
 } from 'lucide-react';
 import { AppUser, VideoContent } from '../types';
 import {
@@ -53,7 +50,7 @@ import {
   getPlayableVlogUrl,
   reportVlog,
   toggleVlogLike,
-  getUserLikedVlogIds,
+  fetchVlogLikeCounts,
   getVlogComments,
   addVlogComment,
   deleteVlogComment,
@@ -77,6 +74,7 @@ import { CreatorDashboardModal } from './CreatorDashboardModal';
 import { SafetyModerationModal, getSafeModeEnabled } from './SafetyModerationModal';
 import { playlistService } from '../services/playlistService';
 import { StudioDraft } from '../services/vlogStudioService';
+import { recordDailyFeatureActivity } from '../services/smartTasksAndStatsService';
 import {
   getResumePosition,
   getWatchHistory,
@@ -97,6 +95,10 @@ import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';
 import { AdBannerSlot } from './AdBannerSlot';
 import { adMobManager } from '../services/adMobService';
+import {
+  AdMobRewardedModal,
+  type VerifiedRewardedAdCallbackPayload,
+} from './AdMobRewardedModal';
 
 export const VLOG_FEED_CATEGORIES = [
   'All',
@@ -137,7 +139,6 @@ export interface WatchFeedVideo {
 }
 
 const SAVED_PLAYLIST_KEY = 'joyearn_saved_vlogs_playlist';
-const LIKED_VIDEOS_KEY_PREFIX = 'joyearn_liked_watch_videos_';
 const REPORTED_VIDEOS_KEY = 'joyearn_reported_watch_videos';
 const DEFAULT_THUMBNAIL_FALLBACK =
   'https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=800&auto=format&fit=crop&q=80';
@@ -328,6 +329,7 @@ interface WatchPageProps {
   onOpenAuth?: () => void;
   refreshTrigger?: number;
   hasAdFree?: boolean;
+  onVerifiedRewardedAd?: (verified: VerifiedRewardedAdCallbackPayload) => void;
 }
 
 export const WatchPage: React.FC<WatchPageProps> = ({
@@ -344,6 +346,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   onOpenAuth,
   refreshTrigger = 0,
   hasAdFree = false,
+  onVerifiedRewardedAd,
 }) => {
   const { light, success } = useHaptics();
 
@@ -435,6 +438,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   const [feedCursor, setFeedCursor] = useState<string | null>(null);
   const [hasMoreRemoteVlogs, setHasMoreRemoteVlogs] = useState(false);
   const [visibleFeedLimit, setVisibleFeedLimit] = useState(12);
+  const [watchPerkModalOpen, setWatchPerkModalOpen] = useState(false);
+  const [watchPerkUnlocked, setWatchPerkUnlocked] = useState(false);
 
   // Active in-app player state
   const [activeVideo, setActiveVideo] = useState<WatchFeedVideo | null>(null);
@@ -510,38 +515,42 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     }
   }, [currentUser?.uid]);
 
-  // Synchronize per-user Firestore liked vlogs whenever account or community vlogs change
+  // Synchronize per-user Firestore + server liked IDs and live like counts whenever account or feed changes
   useEffect(() => {
     let active = true;
     const uid = currentUser?.uid;
-    let localCatalogLikes: string[] = [];
-    try {
-      const raw = localStorage.getItem(`${LIKED_VIDEOS_KEY_PREFIX}${uid || 'guest'}`);
-      localCatalogLikes = raw ? JSON.parse(raw) : [];
-    } catch {}
+    const communityIds = communityVlogs.map((v) => v.id);
+    const catalogAndFeaturedIds = [
+      ...FEATURED_VLOG_FEED_VIDEOS.map((f) => f.id),
+      ...catalogVideos.map((v) => v.id),
+    ];
+    const allRawIds = Array.from(new Set([...communityIds, ...catalogAndFeaturedIds]));
 
-    if (uid && uid !== 'guest' && communityVlogs.length > 0) {
-      getUserLikedVlogIds(
-        uid,
-        communityVlogs.map((v) => v.id)
-      ).then((likedSet) => {
-        if (!active) return;
-        const merged = Array.from(
-          new Set([
-            ...localCatalogLikes.filter((id) => !id.startsWith('vlog_')),
-            ...Array.from(likedSet).map((id) => `vlog_${id}`),
-          ])
-        );
-        setLikedIds(merged);
-      });
-    } else {
-      setLikedIds(localCatalogLikes);
+    if (allRawIds.length === 0) {
+      setLikedIds([]);
+      return;
     }
+
+    fetchVlogLikeCounts(allRawIds, uid).then(({ likedIds: serverLikedSet, counts }) => {
+      if (!active) return;
+      if (Object.keys(counts).length > 0) {
+        setCatalogLikeCounts((prev) => ({ ...prev, ...counts }));
+      }
+      if (uid && uid !== 'guest') {
+        const communitySet = new Set(communityIds);
+        const mappedLiked = Array.from(serverLikedSet).map((rawId) =>
+          communitySet.has(rawId) ? `vlog_${rawId}` : rawId
+        );
+        setLikedIds(Array.from(new Set(mappedLiked)));
+      } else {
+        setLikedIds([]);
+      }
+    });
 
     return () => {
       active = false;
     };
-  }, [currentUser?.uid, communityVlogs]);
+  }, [currentUser?.uid, communityVlogs, catalogVideos]);
 
   const loadCommentsForTarget = useCallback(
     async (video: WatchFeedVideo) => {
@@ -765,7 +774,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         mediaUrl: vid.mediaUrl || vid.videoUrl || DEFAULT_FALLBACK_VIDEO_STREAM,
         fallbackMediaUrl: vid.fallbackMediaUrl || DEFAULT_FALLBACK_VIDEO_STREAM,
         youtubeId: ytId,
-        likeCount: catalogLikeCounts[vid.id] || 0,
+        likeCount: Math.max(catalogLikeCounts[vid.id] || 0, 0),
         commentCount: catalogCommentCounts[vid.id] ?? getReelComments(vid.id).length,
         commentPrivacy: 'public',
       });
@@ -1103,57 +1112,64 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     light();
     if (likingIdsRef.current.has(video.id)) return;
 
-    if (video.vlogRef) {
-      if (!currentUser?.uid || currentUser.uid === 'guest') {
-        showToast('Please sign in with Google to like vlogs.');
-        onOpenAuth?.();
+    if (!currentUser?.uid || currentUser.uid === 'guest') {
+      showToast('Please sign in with Google to like videos.');
+      onOpenAuth?.();
+      return;
+    }
+
+    const rawTargetId = video.vlogRef?.id || video.id;
+    const baseCount =
+      video.vlogRef?.likeCount ??
+      catalogLikeCounts[rawTargetId] ??
+      video.likeCount ??
+      0;
+
+    likingIdsRef.current.add(video.id);
+    try {
+      const res = await toggleVlogLike(rawTargetId, currentUser.uid, {
+        allowCatalogFallback: true,
+        baseCount,
+      });
+      if (res.error) {
+        showToast(res.error);
         return;
       }
-      likingIdsRef.current.add(video.id);
-      try {
-        const res = await toggleVlogLike(video.vlogRef.id, currentUser.uid);
-        if (res.error) {
-          showToast(res.error);
-          return;
-        }
-        setLikedIds((prev) =>
-          res.liked ? Array.from(new Set([...prev, video.id])) : prev.filter((id) => id !== video.id)
-        );
+
+      setLikedIds((prev) => {
+        const next = res.liked
+          ? Array.from(new Set([...prev, video.id]))
+          : prev.filter((id) => id !== video.id);
+        return next;
+      });
+      setCatalogLikeCounts((prev) => ({
+        ...prev,
+        [rawTargetId]: res.likeCount,
+      }));
+      if (video.vlogRef) {
         setCommunityVlogs((prev) =>
           prev.map((v) =>
             v.id === video.vlogRef!.id ? { ...v, likeCount: res.likeCount } : v
           )
         );
-        setActiveVideo((curr) =>
-          curr && curr.id === video.id
-            ? {
-                ...curr,
-                likeCount: res.likeCount,
-                vlogRef: curr.vlogRef ? { ...curr.vlogRef, likeCount: res.likeCount } : curr.vlogRef,
-              }
-            : curr
-        );
-      } finally {
-        likingIdsRef.current.delete(video.id);
       }
-      return;
+      setActiveVideo((curr) =>
+        curr && curr.id === video.id
+          ? {
+              ...curr,
+              likeCount: res.likeCount,
+              vlogRef: curr.vlogRef
+                ? { ...curr.vlogRef, likeCount: res.likeCount }
+                : curr.vlogRef,
+            }
+          : curr
+      );
+      if (res.liked) {
+        recordDailyFeatureActivity(currentUser.uid, 'feature_vlog_engage');
+      }
+    } finally {
+      likingIdsRef.current.delete(video.id);
     }
-
-    // Curated non-Firestore catalog video fallback (per-user storage key)
-    const uid = currentUser?.uid || 'guest';
-    const wasLiked = likedIds.includes(video.id);
-    const nextLiked = !wasLiked;
-    const nextIds = nextLiked
-      ? Array.from(new Set([...likedIds, video.id]))
-      : likedIds.filter((id) => id !== video.id);
-    setLikedIds(nextIds);
-    try {
-      localStorage.setItem(`${LIKED_VIDEOS_KEY_PREFIX}${uid}`, JSON.stringify(nextIds));
-    } catch {}
-    setCatalogLikeCounts((prev) => ({
-      ...prev,
-      [video.id]: Math.max(0, (prev[video.id] || 0) + (nextLiked ? 1 : -1)),
-    }));
   };
 
   const handleToggleFollow = (video: WatchFeedVideo) => {
@@ -1210,6 +1226,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
       } else {
         setCatalogCommentCounts((prev) => ({ ...prev, [targetVideo.id]: nextCount }));
       }
+      recordDailyFeatureActivity(currentUser.uid, 'feature_vlog_engage');
     } finally {
       setSubmittingComment(false);
     }
@@ -1391,7 +1408,6 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   // DEDICATED IN-APP VIDEO PLAYER VIEW
   // ============================================================================
   if (activeVideo) {
-    const isSaved = savedIds.includes(activeVideo.id);
     const isLiked = likedIds.includes(activeVideo.id);
     const isRewarded =
       watchedVideoIds.includes(activeVideo.id) || Boolean(rewardClaimedIds[activeVideo.id]);
@@ -2814,6 +2830,34 @@ export const WatchPage: React.FC<WatchPageProps> = ({
           </>
         )}
 
+        {!hasAdFree && (
+          <div className="rounded-3xl border border-pink-200 bg-gradient-to-r from-pink-50 via-rose-50 to-amber-50 p-3.5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-black text-[#831843] flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-[#ec0078]" />
+                <span>
+                  {seniorMode ? 'کری ایٹر سپورٹ پرک (اختیاری)' : 'Optional Creator Support & Fan Boost'}
+                </span>
+              </p>
+              <p className="text-[11px] text-slate-600 mt-0.5">
+                {watchPerkUnlocked
+                  ? 'Fan Boost Badge unlocked for this session (Non-Cash Perk • 0 wallet pts).'
+                  : 'Watch an optional short ad to unlock the Fan Boost badge (Non-cash perk, 0 wallet points).'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                soundService.playClick();
+                setWatchPerkModalOpen(true);
+              }}
+              className="shrink-0 px-3 py-2 rounded-2xl bg-[#ec0078] hover:bg-[#d1006a] text-white text-[11px] font-black shadow-xs tap-bounce"
+            >
+              {watchPerkUnlocked ? 'Boost Active ✓' : 'Watch Ad'}
+            </button>
+          </div>
+        )}
+
         <AdBannerSlot
           placement="vlogs"
           variant="adaptive_banner"
@@ -3347,6 +3391,29 @@ export const WatchPage: React.FC<WatchPageProps> = ({
           </div>
         </div>
       )}
+
+      <AdMobRewardedModal
+        isOpen={watchPerkModalOpen}
+        onClose={() => setWatchPerkModalOpen(false)}
+        onRewardEarned={(_pts, verified) => {
+          if (verified?.sdkVerified && verified.adStatus === 'reward_earned') {
+            onVerifiedRewardedAd?.(verified);
+          }
+          setWatchPerkUnlocked(true);
+          setWatchPerkModalOpen(false);
+          showToast(
+            seniorMode
+              ? 'فین بوسٹ پرک فعال ہو گیا! (غیر نقدی)'
+              : 'Fan Boost Creator Perk unlocked for this session!'
+          );
+        }}
+        baseRewardPoints={0}
+        perkLabel={seniorMode ? 'فین بوسٹ بیج (غیر نقدی پرک)' : 'Fan Boost Creator Badge (Non-Cash Perk)'}
+        format="rewarded"
+        placement="watch_feed_perk"
+        userUid={currentUser?.uid || 'local'}
+        seniorMode={seniorMode}
+      />
     </div>
   );
 };

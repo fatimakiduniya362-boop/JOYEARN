@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Play, Sparkles, CheckCircle2, ShieldCheck, AlertCircle, Loader2 } from 'lucide-react';
-import { ADMOB_CONFIG, adMobManager } from '../services/adMobService';
+import { adMobManager } from '../services/adMobService';
 import { soundService } from '../services/soundService';
 
 export interface VerifiedRewardedAdCallbackPayload {
@@ -113,11 +113,6 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
   };
 
   if (!isOpen || !adMobManager.getConfig().adsEnabled) return null;
-
-  const unitId =
-    format === 'rewarded_interstitial'
-      ? ADMOB_CONFIG.REWARDED_INTERSTITIAL_UNIT_ID
-      : ADMOB_CONFIG.REWARDED_BENEFIT_UNIT_ID;
 
   return (
     <div className="fixed inset-0 z-100 flex items-center justify-center bg-black/90 backdrop-blur-md p-4 animate-in fade-in duration-200">
@@ -255,16 +250,9 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
           </div>
         )}
 
-        <div className="text-[10px] text-slate-400 flex flex-col items-center gap-0.5">
-          <div className="flex items-center justify-center gap-1">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Non-Cash In-App Perk Only ($0.00) • Unit: {unitId.slice(-10)}</span>
-          </div>
-          <span className="text-[9px] text-slate-500">
-            {adMobManager.getAnalyticsReport().ssvEndpointConfigured
-              ? 'SSV Verification Endpoint Active'
-              : 'SDK Nonce Dedupe Active (SSV Endpoint Unconfigured)'}
-          </span>
+        <div className="text-[10px] text-slate-400 flex items-center justify-center gap-1">
+          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span>Non-Cash In-App Perk Only ($0.00) • Verified before unlock</span>
         </div>
       </div>
     </div>

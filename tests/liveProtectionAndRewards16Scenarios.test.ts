@@ -536,9 +536,15 @@ async function run16Scenarios() {
   // S14: App.tsx safety & bug fixes (no v4.0.0_real_zero_earnings, no hardcoded v2.4.0, joyearn_server_busy normalized, MotionConfig)
   {
     const appSrc = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(root, 'src/components/SettingsModal.tsx'), 'utf8');
     assert.ok(!appSrc.includes('v4.0.0_real_zero_earnings'));
     assert.ok(!appSrc.includes('Running v2.4.0'));
-    assert.ok(appSrc.includes('v{APP_VERSION}') || appSrc.includes('v${APP_VERSION}'));
+    assert.ok(
+      appSrc.includes('v{APP_VERSION}') ||
+      appSrc.includes('v${APP_VERSION}') ||
+      settingsSrc.includes('v{APP_VERSION}') ||
+      settingsSrc.includes('v${APP_VERSION}')
+    );
     assert.ok(appSrc.includes("typeof rawDetail === 'string'") || appSrc.includes("typeof detail === 'string'"));
     assert.ok(appSrc.includes('<MotionConfig'));
     assert.ok(appSrc.includes('EarningDashboardsSection'));

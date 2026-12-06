@@ -52,7 +52,6 @@ import {
   saveCannonData,
 } from '../services/cannonStorage';
 import {
-  isCannonNativeAdMobAvailable,
   maybeShowCannonInterstitial,
   showCannonRewardedAd,
 } from '../services/cannonAdService';
@@ -809,7 +808,6 @@ export const CannonBlastGameModal: React.FC<CannonBlastGameModalProps> = ({
 
   if (!isOpen) return null;
 
-  const nativeAdsReady = isCannonNativeAdMobAvailable();
   const totalStars = Object.values(saveData.levelStars).reduce((a, b) => a + b, 0);
 
   return (
@@ -919,9 +917,8 @@ export const CannonBlastGameModal: React.FC<CannonBlastGameModalProps> = ({
             </div>
           </div>
 
-          <div className="rounded-xl bg-black/30 border border-white/10 px-3 py-2 text-[11px] text-slate-300 flex items-center justify-between">
+          <div className="rounded-xl bg-black/30 border border-white/10 px-3 py-2 text-[11px] text-slate-300 flex items-center justify-center">
             <span>Physics Engine: Matter.js Rigid-Body</span>
-            <span className="text-sky-300 font-bold">{nativeAdsReady ? 'AdMob Ready' : 'Android WebView Safe'}</span>
           </div>
         </div>
       )}

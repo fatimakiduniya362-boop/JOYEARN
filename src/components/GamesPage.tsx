@@ -1,9 +1,10 @@
-import React, { useMemo } from 'react';
-import { Play, Plus, Star } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { CheckCircle2, Loader2, Play, Plus, Sparkles, Star, Trophy, X } from 'lucide-react';
 import { AppUser } from '../types';
 import { AdBannerSlot } from './AdBannerSlot';
 import { soundService } from '../services/soundService';
 import { ArcadeArtworkId, GameArcadeArtwork } from './GameArcadeArtwork';
+import { GameId, GameTaskItem } from '../services/gameTasksService';
 
 export type StandaloneGameTarget =
   | 'treasure_maze'
@@ -31,6 +32,9 @@ interface GamesPageProps {
   onOpenProfile?: () => void;
   unreadNotificationCount?: number;
   gameProgressVersion?: number;
+  gameTasks?: GameTaskItem[];
+  onClaimGameTask?: (taskId: string) => void;
+  claimingGameTaskId?: string | null;
   onLaunchStandaloneGame: (target: StandaloneGameTarget) => void;
   onLaunchMiniGame: (target: MiniGameTarget) => void;
 }
@@ -53,9 +57,34 @@ export const GamesPage: React.FC<GamesPageProps> = ({
   reducedMotion = false,
   onBackToHome,
   onOpenWallet,
+  gameTasks = [],
+  onClaimGameTask,
+  claimingGameTaskId = null,
   onLaunchStandaloneGame,
   onLaunchMiniGame,
 }) => {
+  const [showQuestsModal, setShowQuestsModal] = useState(false);
+
+  const readyQuestsCount = useMemo(
+    () => gameTasks.filter((t) => t.status === 'ready_to_claim').length,
+    [gameTasks]
+  );
+
+  const launchGameById = (gameId: GameId) => {
+    setShowQuestsModal(false);
+    soundService.playClick();
+    if (gameId === 'garden_match') {
+      onLaunchMiniGame('match');
+    } else if (gameId === 'animal_puzzle') {
+      onLaunchMiniGame('puzzle');
+    } else if (gameId === 'rainbow_memory') {
+      onLaunchMiniGame('memory');
+    } else if (gameId === 'lucky_wheel') {
+      onLaunchStandaloneGame('wheel');
+    } else {
+      onLaunchStandaloneGame(gameId);
+    }
+  };
   const games: ArcadeGameCard[] = useMemo(
     () => [
       {
@@ -182,6 +211,29 @@ export const GamesPage: React.FC<GamesPageProps> = ({
             className="absolute top-[5%] left-[3.5%] w-[12%] h-[28%] rounded-full active:scale-90 transition-transform duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
           />
 
+          {/* Interactive Top-Left Quests Trophy Pill */}
+          {gameTasks.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                soundService.playClick();
+                setShowQuestsModal(true);
+              }}
+              aria-label={seniorMode ? 'گیم کویسٹس دیکھیں' : 'Open Game Quests'}
+              className="absolute top-[6.8%] left-[17%] h-[21%] px-2.5 rounded-full bg-gradient-to-b from-[#3f168f] via-[#2b0d6a] to-[#1a0548] border-[1.5px] border-[#ffd85c] shadow-[0_3px_12px_rgba(0,0,0,0.7),inset_0_1px_1px_rgba(255,255,255,0.3)] flex items-center gap-1.5 active:scale-95 transition-transform duration-150"
+            >
+              <Trophy className="w-3.5 h-3.5 text-[#ffd85c] shrink-0" />
+              <span className="text-[11px] font-black text-white tracking-tight">
+                {seniorMode ? 'کویسٹس' : 'Quests'}
+              </span>
+              {readyQuestsCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-emerald-500 text-white text-[10px] font-black leading-none">
+                  {readyQuestsCount}
+                </span>
+              )}
+            </button>
+          )}
+
           {/* Interactive Top-Right Live Points Balance Pill */}
           <button
             type="button"
@@ -288,8 +340,15 @@ export const GamesPage: React.FC<GamesPageProps> = ({
             ))}
           </div>
 
-          {/* AdMob Banner Slot cleanly separated below the arcade cards */}
-          <div className="pt-1">
+          {/* AdMob Native & Banner Slots cleanly separated below the arcade cards */}
+          <div className="space-y-3 pt-1">
+            <AdBannerSlot
+              placement="games"
+              variant="native_card"
+              userEmail={userEmail}
+              hasAdFree={hasAdFree}
+              seniorMode={seniorMode}
+            />
             <AdBannerSlot
               placement="games"
               variant="adaptive_banner"
@@ -300,6 +359,129 @@ export const GamesPage: React.FC<GamesPageProps> = ({
           </div>
         </main>
       </div>
+
+      {/* Daily & Weekly Game Quests Modal Overlay */}
+      {showQuestsModal && gameTasks.length > 0 && (
+        <div
+          className="fixed inset-0 z-100 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={seniorMode ? 'روزانہ اور ہفتہ وار گیم کویسٹس' : 'Daily & Weekly Game Quests'}
+        >
+          <div className="w-full max-w-md max-h-[85vh] bg-gradient-to-b from-[#17124e] via-[#110c3c] to-[#0b0729] border-2 border-[#ffd85c]/70 rounded-3xl shadow-2xl flex flex-col overflow-hidden text-white">
+            <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between bg-[#221968]/80">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-2xl bg-amber-400/20 border border-amber-300/50 flex items-center justify-center">
+                  <Trophy className="w-5 h-5 text-amber-300" />
+                </div>
+                <div>
+                  <h3 className="font-black text-base tracking-tight">
+                    {seniorMode ? 'روزانہ اور ہفتہ وار گیم کویسٹس' : 'Daily & Weekly Game Quests'}
+                  </h3>
+                  <p className="text-[11px] text-indigo-200 font-medium">
+                    {seniorMode
+                      ? 'گیمز کھیلیں اور تصدیق شدہ پوائنٹس حاصل کریں'
+                      : 'Complete goals inside any JoyEarn game to claim points'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowQuestsModal(false)}
+                aria-label="Close Quests"
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 overflow-y-auto">
+              {gameTasks.map((task) => {
+                const pct = Math.min(100, Math.round((task.currentProgress / Math.max(1, task.targetProgress)) * 100));
+                const isClaiming = claimingGameTaskId === task.id;
+                return (
+                  <div
+                    key={task.id}
+                    className="rounded-2xl p-3.5 bg-white/5 border border-white/15 space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <span className="text-2xl leading-none shrink-0 mt-0.5">{task.gameEmoji}</span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-500/30 text-indigo-200 border border-indigo-400/30">
+                              {task.gameName} • {task.cadence}
+                            </span>
+                            {task.isNew && (
+                              <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950">
+                                NEW
+                              </span>
+                            )}
+                          </div>
+                          <h4 className="font-bold text-sm text-white mt-1 leading-snug">{task.title}</h4>
+                          <p className="text-[11px] text-slate-300 mt-0.5 leading-snug">{task.instructions}</p>
+                        </div>
+                      </div>
+                      <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-400/20 border border-amber-300/50 text-amber-200 font-black text-xs">
+                        <Sparkles className="w-3 h-3" />+{task.rewardPoints}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[11px] font-bold text-indigo-200">
+                        <span>Progress</span>
+                        <span className="tabular-nums">
+                          {Math.min(task.currentProgress, task.targetProgress)} / {task.targetProgress}
+                        </span>
+                      </div>
+                      <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            task.status === 'claimed'
+                              ? 'bg-emerald-400'
+                              : task.status === 'ready_to_claim'
+                              ? 'bg-amber-400'
+                              : 'bg-indigo-400'
+                          }`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end">
+                      {task.status === 'claimed' ? (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-black">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          {seniorMode ? 'حاصل شدہ' : 'Claimed'}
+                        </span>
+                      ) : task.status === 'ready_to_claim' ? (
+                        <button
+                          type="button"
+                          disabled={isClaiming}
+                          onClick={() => onClaimGameTask?.(task.id)}
+                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-white text-xs font-black shadow-md active:scale-95 transition-transform disabled:opacity-60"
+                        >
+                          {isClaiming ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                          {seniorMode ? 'پوائنٹس حاصل کریں' : `Claim +${task.rewardPoints} Pts`}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => launchGameById(task.gameId)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 text-xs font-black shadow-md active:scale-95 transition-transform"
+                        >
+                          <Play className="w-3 h-3 fill-current" />
+                          {seniorMode ? 'ابھی کھیلیں' : 'Play to Complete'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

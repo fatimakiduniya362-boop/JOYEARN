@@ -573,13 +573,14 @@ export function isCreatorBlocked(creatorUid: string): boolean {
 }
 
 /**
- * Check and record daily submissions limit (max 2 per day)
+ * Check and record daily submissions limit per signed-in user (max 5 per day)
  */
-export function getSubmissionsCountToday(): number {
+export function getSubmissionsCountToday(uid?: string | null): number {
   if (typeof window === 'undefined') return 0;
   const today = getLocalDateKey();
+  const scopedKey = `${USER_SUBMISSIONS_TODAY_KEY}_${uid || 'local'}`;
   try {
-    const raw = localStorage.getItem(USER_SUBMISSIONS_TODAY_KEY);
+    const raw = localStorage.getItem(scopedKey);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed.date === today) return parsed.count || 0;
@@ -588,12 +589,13 @@ export function getSubmissionsCountToday(): number {
   return 0;
 }
 
-export function incrementSubmissionsCountToday(): void {
+export function incrementSubmissionsCountToday(uid?: string | null): void {
   if (typeof window === 'undefined') return;
   const today = getLocalDateKey();
-  const count = getSubmissionsCountToday() + 1;
+  const scopedKey = `${USER_SUBMISSIONS_TODAY_KEY}_${uid || 'local'}`;
+  const count = getSubmissionsCountToday(uid) + 1;
   try {
-    localStorage.setItem(USER_SUBMISSIONS_TODAY_KEY, JSON.stringify({ date: today, count }));
+    localStorage.setItem(scopedKey, JSON.stringify({ date: today, count }));
   } catch {}
 }
 
@@ -731,7 +733,7 @@ export async function submitVlog(data: {
     };
   }
 
-  if (getSubmissionsCountToday() >= 5) {
+  if (getSubmissionsCountToday(data.uid) >= 5) {
     return {
       success: false,
       error: 'Daily limit reached: You can publish up to 5 videos per day. Please return tomorrow!',
@@ -814,7 +816,11 @@ export async function submitVlog(data: {
           onStatusChange: (st) => data.onUploadStatusChange?.(st),
         }
       );
-      cloudVideoUrl = serverUpload.videoUrl;
+      const origin = typeof window !== 'undefined' ? window.location?.origin || '' : '';
+      cloudVideoUrl =
+        serverUpload.videoUrl.startsWith('/') && origin.startsWith('https://')
+          ? `${origin}${serverUpload.videoUrl}`
+          : serverUpload.videoUrl;
       serverMediaId = serverUpload.mediaId;
       safeLog('Upload', 'info', 'video_server_chunk_uploaded', { vlogId });
     } catch (err: any) {
@@ -993,7 +999,7 @@ export async function submitVlog(data: {
   mirror.unshift(newVlog);
   saveLocalMirrorVlogs(mirror);
 
-  incrementSubmissionsCountToday();
+  incrementSubmissionsCountToday(data.uid);
 
   if (typeof window !== 'undefined') {
     localStorage.removeItem(FEED_CACHE_KEY);
@@ -1003,89 +1009,196 @@ export async function submitVlog(data: {
   return { success: true, vlog: newVlog };
 }
 
+function updateLocalMirrorLikeCount(vlogId: string, likeCount: number): void {
+  try {
+    const mirror = getLocalMirrorVlogs();
+    const idx = mirror.findIndex((v) => v.id === vlogId);
+    if (idx >= 0) {
+      mirror[idx] = { ...mirror[idx], likeCount };
+      saveLocalMirrorVlogs(mirror);
+    }
+  } catch {}
+}
+
 /**
  * REAL SYNCHRONIZED LIKE / UNLIKE:
- * Uses a Firestore transaction on `/vlogs/{vlogId}/likes/{uid}` and `/vlogs/{vlogId}`.
- * Prevents duplicate likes per account and synchronizes real counts across devices.
+ * Uses Firestore transaction on `/vlogs/{vlogId}/likes/{uid}` + `/vlogs/{vlogId}` when present,
+ * and seamlessly uses atomic Express server persistence for Express/curated/catalog videos so likes
+ * persist across refresh and sync across accounts without silent failures.
  */
 export async function toggleVlogLike(
   vlogId: string,
-  uid: string
+  uid: string,
+  options?: { allowCatalogFallback?: boolean; baseCount?: number }
 ): Promise<{ liked: boolean; likeCount: number; error?: string }> {
   if (!uid || uid === 'guest') {
     return { liked: false, likeCount: 0, error: 'Please sign in to like videos.' };
   }
+
   const db = getFirestoreDB();
-  if (!db) {
-    return { liked: false, likeCount: 0, error: 'Database unavailable.' };
+  let firestoreMissingOrUnavailable = !db;
+  let firestoreErrMessage: string | undefined;
+
+  if (db) {
+    const vlogRef = doc(db, 'vlogs', vlogId);
+    const likeRef = doc(db, 'vlogs', vlogId, 'likes', uid);
+
+    try {
+      const result = await withVlogFirestoreTimeout(
+        runTransaction(db, async (tx) => {
+          const [vlogSnap, likeSnap] = await Promise.all([tx.get(vlogRef), tx.get(likeRef)]);
+          if (!vlogSnap.exists()) {
+            const missingErr = new Error('NOT_FOUND_IN_FIRESTORE');
+            (missingErr as any).code = 'vlog-not-found';
+            throw missingErr;
+          }
+          const currentLikes = typeof vlogSnap.data()?.likeCount === 'number' ? vlogSnap.data().likeCount : 0;
+
+          if (likeSnap.exists()) {
+            const nextCount = Math.max(0, currentLikes - 1);
+            tx.delete(likeRef);
+            tx.update(vlogRef, { likeCount: nextCount });
+            return { liked: false, likeCount: nextCount };
+          } else {
+            const nextCount = currentLikes + 1;
+            tx.set(likeRef, {
+              uid,
+              createdAt: new Date().toISOString(),
+            });
+            tx.update(vlogRef, { likeCount: nextCount });
+            return { liked: true, likeCount: nextCount };
+          }
+        }),
+        'toggle_vlog_like',
+        3500
+      );
+
+      // Keep local mirror and cache fresh
+      updateLocalMirrorLikeCount(vlogId, result.likeCount);
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem(FEED_CACHE_KEY);
+        localStorage.removeItem(FEED_CACHE_TIME_KEY);
+      }
+
+      // Best-effort sync to Express server if it also stores this vlog
+      void apiFetch(`/api/v1/vlogs/${encodeURIComponent(vlogId)}/like`, {
+        method: 'POST',
+        requireAuth: true,
+        body: JSON.stringify({ allowCatalog: true, baseCount: result.likeCount }),
+      }).catch(() => {});
+
+      return result;
+    } catch (err: any) {
+      if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
+      firestoreMissingOrUnavailable = true;
+      firestoreErrMessage =
+        err?.message && err.message !== 'NOT_FOUND_IN_FIRESTORE' ? err.message : undefined;
+    }
   }
 
-  const vlogRef = doc(db, 'vlogs', vlogId);
-  const likeRef = doc(db, 'vlogs', vlogId, 'likes', uid);
-
-  try {
-    const result = await runTransaction(db, async (tx) => {
-      const [vlogSnap, likeSnap] = await Promise.all([tx.get(vlogRef), tx.get(likeRef)]);
-      if (!vlogSnap.exists()) {
-        throw new Error('This video is no longer available in the community feed.');
+  // Fallback for Express-hosted vlogs, curated seed vlogs, and Watch catalog videos
+  if (firestoreMissingOrUnavailable) {
+    const mirrorMatch = getLocalMirrorVlogs().find((v) => v.id === vlogId);
+    const serverRes = await apiFetch<{ liked: boolean; likeCount: number }>(
+      `/api/v1/vlogs/${encodeURIComponent(vlogId)}/like`,
+      {
+        method: 'POST',
+        requireAuth: true,
+        body: JSON.stringify({
+          allowCatalog: options?.allowCatalogFallback ?? true,
+          baseCount: options?.baseCount ?? mirrorMatch?.likeCount ?? 0,
+        }),
       }
-      const currentLikes = typeof vlogSnap.data()?.likeCount === 'number' ? vlogSnap.data().likeCount : 0;
+    );
 
-      if (likeSnap.exists()) {
-        const nextCount = Math.max(0, currentLikes - 1);
-        tx.delete(likeRef);
-        tx.update(vlogRef, { likeCount: nextCount });
-        return { liked: false, likeCount: nextCount };
-      } else {
-        const nextCount = currentLikes + 1;
-        tx.set(likeRef, {
-          uid,
-          createdAt: new Date().toISOString(),
-        });
-        tx.update(vlogRef, { likeCount: nextCount });
-        return { liked: true, likeCount: nextCount };
+    if (serverRes.ok && serverRes.data) {
+      updateLocalMirrorLikeCount(vlogId, serverRes.data.likeCount);
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem(FEED_CACHE_KEY);
+        localStorage.removeItem(FEED_CACHE_TIME_KEY);
       }
-    });
-
-    // Clear feed cache so next refresh shows updated count
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem(FEED_CACHE_KEY);
-      localStorage.removeItem(FEED_CACHE_TIME_KEY);
+      return {
+        liked: Boolean(serverRes.data.liked),
+        likeCount: Number(serverRes.data.likeCount || 0),
+      };
     }
 
-    return result;
-  } catch (err: any) {
-    if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
     return {
       liked: false,
       likeCount: 0,
-      error: err?.message || 'Could not update like right now.',
+      error: serverRes.error || firestoreErrMessage || 'Could not update like right now. Please try again.',
     };
   }
+
+  return {
+    liked: false,
+    likeCount: 0,
+    error: firestoreErrMessage || 'Could not update like right now.',
+  };
 }
 
 /**
- * Fetches which of the given vlogIds the signed-in user has liked in Firestore.
+ * Fetches authoritative server + Firestore like counts and the signed-in user's liked IDs.
+ */
+export async function fetchVlogLikeCounts(
+  vlogIds: string[],
+  uid?: string | null
+): Promise<{ likedIds: Set<string>; counts: Record<string, number> }> {
+  const likedIds = new Set<string>();
+  const counts: Record<string, number> = {};
+  const cleanIds = Array.from(new Set(vlogIds.filter(Boolean))).slice(0, 80);
+  if (cleanIds.length === 0) return { likedIds, counts };
+
+  const db = getFirestoreDB();
+  const isSignedIn = Boolean(uid && uid !== 'guest');
+
+  const [serverRes] = await Promise.all([
+    apiFetch<{ likedIds: string[]; counts: Record<string, number> }>(
+      `/api/v1/vlogs/likes?ids=${encodeURIComponent(cleanIds.join(','))}`
+    ),
+    db && isSignedIn
+      ? Promise.all(
+          cleanIds.slice(0, 50).map(async (vlogId) => {
+            try {
+              const snap = await withVlogFirestoreTimeout(
+                getDoc(doc(db, 'vlogs', vlogId, 'likes', uid!)),
+                'user_like_probe',
+                2000
+              );
+              if (snap.exists()) {
+                likedIds.add(vlogId);
+              }
+            } catch {
+              // Ignore individual offline/seed misses
+            }
+          })
+        )
+      : Promise.resolve(),
+  ]);
+
+  if (serverRes.ok && serverRes.data) {
+    if (isSignedIn && Array.isArray(serverRes.data.likedIds)) {
+      serverRes.data.likedIds.forEach((id) => likedIds.add(id));
+    }
+    if (serverRes.data.counts && typeof serverRes.data.counts === 'object') {
+      Object.entries(serverRes.data.counts).forEach(([id, count]) => {
+        if (typeof count === 'number' && Number.isFinite(count)) {
+          counts[id] = Math.max(0, count);
+        }
+      });
+    }
+  }
+
+  return { likedIds, counts };
+}
+
+/**
+ * Fetches which of the given vlogIds the signed-in user has liked in Firestore + Express.
  */
 export async function getUserLikedVlogIds(uid: string, vlogIds: string[]): Promise<Set<string>> {
-  const likedSet = new Set<string>();
-  if (!uid || uid === 'guest' || vlogIds.length === 0) return likedSet;
-  const db = getFirestoreDB();
-  if (!db) return likedSet;
-
-  await Promise.all(
-    vlogIds.slice(0, 50).map(async (vlogId) => {
-      try {
-        const snap = await getDoc(doc(db, 'vlogs', vlogId, 'likes', uid));
-        if (snap.exists()) {
-          likedSet.add(vlogId);
-        }
-      } catch {
-        // Ignore individual offline/seed read misses
-      }
-    })
-  );
-  return likedSet;
+  if (!uid || uid === 'guest' || vlogIds.length === 0) return new Set<string>();
+  const { likedIds } = await fetchVlogLikeCounts(vlogIds, uid);
+  return likedIds;
 }
 
 function isPublicFeedEligible(item: VlogItem | null | undefined, blocked: string[]): item is VlogItem {

@@ -40,9 +40,6 @@ export interface PointsResetMigrationStatus {
   usersReset: number;
 }
 
-function getLocalAppliedKey(uid: string): string {
-  return `joyearn_points_reset_applied_${POINTS_RESET_MIGRATION_ID}_${uid || 'local'}`;
-}
 
 function getLocalBackupKey(uid: string): string {
   return `joyearn_points_backup_${POINTS_RESET_MIGRATION_ID}_${uid || 'local'}`;
