@@ -1986,8 +1986,20 @@ export async function recordAdRewardVerificationInFirestore(params: {
   perkType: string;
   perkAmount: number;
   sdkVerified?: boolean;
+  ssvVerified?: boolean;
+  ssvTransactionId?: string;
 }): Promise<{ recorded: boolean; duplicate?: boolean; error?: string }> {
-  const { userId, txId, format, placement, perkType, perkAmount, sdkVerified = true } = params;
+  const {
+    userId,
+    txId,
+    format,
+    placement,
+    perkType,
+    perkAmount,
+    sdkVerified = true,
+    ssvVerified = false,
+    ssvTransactionId,
+  } = params;
   if (!userId || !txId) {
     return { recorded: false, error: 'Missing userId or txId' };
   }
@@ -2012,6 +2024,8 @@ export async function recordAdRewardVerificationInFirestore(params: {
         walletPointsDelta: 0,
         cashValueUsd: 0,
         sdkVerified: Boolean(sdkVerified),
+        ssvVerified: Boolean(ssvVerified),
+        ...(ssvTransactionId ? { transactionId: ssvTransactionId.slice(0, 160) } : {}),
         adStatus: 'reward_earned',
         verifiedAt: new Date().toISOString(),
       });

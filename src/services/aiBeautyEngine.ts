@@ -104,8 +104,8 @@ export interface BeautyStudioState {
 
 export const BEAUTY_PRESETS: BeautyPresetConfig[] = [
   { id: 'off', label: 'Original', smoothing: 0, brightening: 0, glow: 0, contrast: 1, warmth: 0, eyeClarify: 0 },
-  { id: 'natural_skin', label: 'Natural Skin', smoothing: 0.42, brightening: 0.25, glow: 0.2, contrast: 1.03, warmth: 0.04, eyeClarify: 0.25 },
-  { id: 'soft_beauty', label: 'Soft Beauty', smoothing: 0.62, brightening: 0.35, glow: 0.42, contrast: 0.98, warmth: 0.05, eyeClarify: 0.35 },
+  { id: 'natural_skin', label: 'Natural Beauty', smoothing: 0.42, brightening: 0.25, glow: 0.2, contrast: 1.03, warmth: 0.04, eyeClarify: 0.25 },
+  { id: 'soft_beauty', label: 'Soft Glow', smoothing: 0.62, brightening: 0.35, glow: 0.48, contrast: 0.98, warmth: 0.05, eyeClarify: 0.35 },
   { id: 'smooth_skin', label: 'Smooth Skin', smoothing: 0.85, brightening: 0.32, glow: 0.3, contrast: 1.01, warmth: 0.02, eyeClarify: 0.3 },
   { id: 'hd_glow', label: 'HD Glow', smoothing: 0.55, brightening: 0.48, glow: 0.65, contrast: 1.08, warmth: 0.06, eyeClarify: 0.55 },
   { id: 'bright_face', label: 'Bright Face', smoothing: 0.48, brightening: 0.72, glow: 0.45, contrast: 1.04, warmth: 0.03, eyeClarify: 0.45 },

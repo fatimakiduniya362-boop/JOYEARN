@@ -3,7 +3,18 @@ import express, { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import type { Server } from 'http';
+import http, { Server } from 'http';
+import { WebSocketServer, WebSocket } from 'ws';
+import {
+  verifyAdMobSsvCallbackUrl,
+  AdMobPublicKeyLookup,
+  VerifiedAdMobSsvPayload,
+} from './shared/admobSsvVerifier';
+import {
+  commitVerifiedAdMobSsvToFirestore,
+  lookupAdMobSsvTransactionInFirestore,
+  FirestoreSsvConfig,
+} from './shared/firestoreRestSsv';
 
 export interface VerifiedCaller {
   uid: string;
@@ -297,6 +308,7 @@ export interface ServerVlogRecord {
   title: string;
   description: string;
   category: string;
+  entertainmentCategory?: string;
   hashtags: string[];
   captionsText?: string;
   videoType: 'youtube' | 'upload' | 'recorded';
@@ -314,8 +326,11 @@ export interface ServerVlogRecord {
   reportCount: number;
   likeCount: number;
   commentCount: number;
+  shareCount?: number;
   viewCount: number;
   totalWatchSeconds: number;
+  isFeatured?: boolean;
+  isTrending?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -329,6 +344,8 @@ export interface ServerCommentRecord {
   text: string;
   parentId?: string;
   mentions?: string[];
+  likedBy?: string[];
+  likeCount?: number;
   reportCount: number;
   createdAt: string;
 }
@@ -344,6 +361,31 @@ export interface ServerChannelRecord {
   following: string[];
   joinedAt: string;
   verifiedAdPartner: boolean;
+  verifiedCreator?: boolean;
+}
+
+export interface ServerLiveRoomRecord {
+  id: string;
+  hostUid: string;
+  hostName: string;
+  hostPhotoURL?: string;
+  title: string;
+  category: string;
+  status: 'live' | 'ended';
+  viewerCount: number;
+  totalGifts: number;
+  startedAt: string;
+  endedAt?: string;
+}
+
+export interface ServerAnnouncementRecord {
+  id: string;
+  title: string;
+  message: string;
+  badge?: string;
+  createdBy: string;
+  active: boolean;
+  createdAt: string;
 }
 
 export interface ServerNotificationRecord {
@@ -418,9 +460,17 @@ export interface UploadSessionRecord {
   createdAt: string;
 }
 
+export interface ServerAdMobSsvRecord extends VerifiedAdMobSsvPayload {
+  firestoreSynced: boolean;
+  firestoreReason?: string | null;
+}
+
 export async function createJoyEarnServer(options?: {
   dataDir?: string;
   attachVite?: boolean;
+  admobKeyLookup?: AdMobPublicKeyLookup;
+  firestoreSsvConfig?: Partial<FirestoreSsvConfig>;
+  disableGcpMetadata?: boolean;
 }): Promise<{ app: express.Express; store: JoyEarnDiskStore }> {
   const app = express();
   const dataDir =
@@ -541,6 +591,164 @@ export async function createJoyEarnServer(options?: {
     ensureChannel(caller.uid, caller.name, caller.photoURL);
     const sessionToken = issueVerifiedSessionToken(caller);
     res.json({ token: sessionToken, uid: caller.uid, isAdmin: caller.isAdmin });
+  });
+
+  // ============================================================================
+  // GOOGLE ADMOB SERVER-SIDE VERIFICATION (SSV — ECDSA P-256 SHA-256)
+  // ============================================================================
+
+  const getFirestoreSsvConfig = (): FirestoreSsvConfig => ({
+    projectId: options?.firestoreSsvConfig?.projectId || FIREBASE_PROJECT_ID,
+    databaseId: options?.firestoreSsvConfig?.databaseId || process.env.FIREBASE_DATABASE_ID,
+    serviceAccountJson:
+      options?.firestoreSsvConfig?.serviceAccountJson ?? process.env.FIREBASE_SERVICE_ACCOUNT_JSON,
+    allowGcpMetadata:
+      options?.firestoreSsvConfig?.allowGcpMetadata ??
+      (!options?.disableGcpMetadata && process.env.DISABLE_GCP_METADATA !== 'true'),
+  });
+
+  const PRODUCTION_SSV_CALLBACK_URL = 'https://joyearn.fatimakiduniya362.workers.dev/api/v1/admob/ssv';
+  const SSV_ID_REGEX = /^[A-Za-z0-9_.:-]{4,160}$/;
+
+  app.get('/api/v1/admob/ssv/info', apiRateLimiter(60, 60_000), (_req, res) => {
+    res.json({
+      configured: true,
+      callbackPath: '/api/v1/admob/ssv',
+      verifyPath: '/api/v1/admob/ssv/verify',
+      productionCallbackUrl: PRODUCTION_SSV_CALLBACK_URL,
+      algorithm: 'ECDSA_P256_SHA256',
+      keySource: 'https://www.gstatic.com/admob/reward/verifier-keys.json',
+    });
+  });
+
+  app.get('/api/v1/admob/ssv', apiRateLimiter(240, 60_000), async (req, res) => {
+    const verification = await verifyAdMobSsvCallbackUrl(req.originalUrl, {
+      keyLookup: options?.admobKeyLookup,
+    });
+    if (!verification.ok || !verification.payload) {
+      return res.status(verification.statusCode).json({
+        verified: false,
+        error: verification.error || 'AdMob SSV signature verification failed.',
+      });
+    }
+
+    const payload = verification.payload;
+    const ssvStore = store.readCollection<Record<string, ServerAdMobSsvRecord>>(
+      'admob_ssv_transactions',
+      {}
+    );
+    const existing = ssvStore[payload.transactionId];
+
+    let duplicate = Boolean(existing);
+    let firestoreSynced = Boolean(existing?.firestoreSynced);
+    let firestoreReason: string | null = existing?.firestoreReason || null;
+
+    if (!existing) {
+      const fsCfg = getFirestoreSsvConfig();
+      const fsRes = await commitVerifiedAdMobSsvToFirestore(payload, fsCfg);
+      firestoreSynced = fsRes.synced;
+      firestoreReason = fsRes.reason || null;
+      if (fsRes.duplicate) {
+        duplicate = true;
+      }
+
+      ssvStore[payload.transactionId] = {
+        ...payload,
+        firestoreSynced,
+        firestoreReason,
+      };
+      store.writeCollection('admob_ssv_transactions', ssvStore);
+    }
+
+    return res.status(200).json({
+      verified: true,
+      duplicate,
+      transactionId: payload.transactionId,
+      nonce: payload.nonce,
+      userId: payload.userId,
+      placement: payload.placement,
+      format: payload.format,
+      keyId: payload.keyId,
+      firestoreSynced,
+      firestoreReason,
+    });
+  });
+
+  const handleLookupVerifiedSsv = async (req: Request, res: Response, rawId: string) => {
+    const caller = getCaller(req)!;
+    const candidateId = String(rawId || '').trim();
+    if (!candidateId || !SSV_ID_REGEX.test(candidateId)) {
+      return res.status(400).json({ verified: false, reason: 'Valid txId or transactionId required.' });
+    }
+
+    const ssvStore = store.readCollection<Record<string, ServerAdMobSsvRecord>>(
+      'admob_ssv_transactions',
+      {}
+    );
+    let record: ServerAdMobSsvRecord | undefined = ssvStore[candidateId];
+    if (!record) {
+      record = Object.values(ssvStore).find((entry) => entry.nonce === candidateId);
+    }
+
+    if (record) {
+      if (record.userId && record.userId !== caller.uid && !caller.isAdmin) {
+        return res.status(403).json({
+          verified: false,
+          reason: 'Transaction belongs to another account.',
+        });
+      }
+      return res.json({
+        verified: true,
+        status: 'verified',
+        transactionId: record.transactionId,
+        nonce: record.nonce,
+        placement: record.placement,
+        format: record.format,
+        rewardAmount: record.rewardAmount,
+        rewardItem: record.rewardItem,
+        verifiedAt: record.verifiedAt,
+        firestoreSynced: record.firestoreSynced,
+      });
+    }
+
+    const fsFields = await lookupAdMobSsvTransactionInFirestore(candidateId, getFirestoreSsvConfig(), caller.uid);
+    if (fsFields) {
+      const recordUid = typeof (fsFields as any)?.uid?.stringValue === 'string'
+        ? String((fsFields as any).uid.stringValue).trim()
+        : null;
+      if (recordUid && recordUid !== caller.uid && !caller.isAdmin) {
+        return res.status(403).json({
+          verified: false,
+          reason: 'Transaction belongs to another account.',
+        });
+      }
+      return res.json({
+        verified: true,
+        status: 'verified',
+        transactionId:
+          String((fsFields as any)?.transactionId?.stringValue || candidateId),
+        placement: String((fsFields as any)?.placement?.stringValue || 'rewarded_ssv'),
+        format: String((fsFields as any)?.format?.stringValue || 'rewarded'),
+        verifiedAt: String((fsFields as any)?.verifiedAt?.stringValue || ''),
+        firestoreSynced: true,
+      });
+    }
+
+    return res.json({
+      verified: false,
+      status: 'not_found',
+      reason: 'No verified Google AdMob SSV callback recorded for this transaction yet.',
+    });
+  };
+
+  app.post('/api/v1/admob/ssv/verify', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
+    const candidateId = String(req.body?.transactionId || req.body?.txId || '').trim();
+    return void handleLookupVerifiedSsv(req, res, candidateId);
+  });
+
+  app.get('/api/v1/admob/ssv/status', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
+    const candidateId = String(req.query.transactionId || req.query.txId || '').trim();
+    return void handleLookupVerifiedSsv(req, res, candidateId);
   });
 
   // ============================================================================
@@ -821,7 +1029,11 @@ export async function createJoyEarnServer(options?: {
       filtered = filtered.filter((v) => v.uid === creatorUid);
     }
     if (category && category !== 'all') {
-      filtered = filtered.filter((v) => v.category.toLowerCase() === category);
+      filtered = filtered.filter(
+        (v) =>
+          v.category.toLowerCase() === category ||
+          (v.entertainmentCategory || '').toLowerCase() === category
+      );
     }
     if (hashtag) {
       filtered = filtered.filter((v) =>
@@ -835,6 +1047,7 @@ export async function createJoyEarnServer(options?: {
           v.title.toLowerCase().includes(cleanQ) ||
           v.description.toLowerCase().includes(cleanQ) ||
           v.creatorName.toLowerCase().includes(cleanQ) ||
+          (v.entertainmentCategory || '').toLowerCase().includes(cleanQ) ||
           (v.hashtags || []).some((h) => h.toLowerCase().includes(cleanQ))
       );
     }
@@ -965,6 +1178,10 @@ export async function createJoyEarnServer(options?: {
       title,
       description,
       category,
+      entertainmentCategory:
+        typeof body.entertainmentCategory === 'string' && body.entertainmentCategory.trim()
+          ? body.entertainmentCategory.trim().slice(0, 64)
+          : undefined,
       hashtags: sanitizeHashtags(body.hashtags),
       captionsText: typeof body.captionsText === 'string' ? body.captionsText.slice(0, 2000) : undefined,
       videoType: body.videoType === 'youtube' ? 'youtube' : body.videoType === 'recorded' ? 'recorded' : 'upload',
@@ -982,8 +1199,11 @@ export async function createJoyEarnServer(options?: {
       reportCount: 0,
       likeCount: 0,
       commentCount: 0,
+      shareCount: 0,
       viewCount: 0,
       totalWatchSeconds: 0,
+      isFeatured: Boolean(caller.isAdmin && body.isFeatured),
+      isTrending: Boolean(caller.isAdmin && body.isTrending),
       createdAt: now,
       updatedAt: now,
     };
@@ -1150,6 +1370,7 @@ export async function createJoyEarnServer(options?: {
         totalViews,
         joinedAt: channel.joinedAt,
         verifiedAdPartner: channel.verifiedAdPartner,
+        verifiedCreator: Boolean(channel.verifiedCreator),
         isFollowing: Boolean(caller && channel.followers.includes(caller.uid)),
       },
       videos: creatorVlogs,
@@ -1438,6 +1659,219 @@ export async function createJoyEarnServer(options?: {
     store.writeCollection('vlogs', allVlogs);
 
     res.json({ deleted: true, commentCount: allVlogs[vIdx].commentCount });
+  });
+
+  app.post('/api/v1/vlogs/:vlogId/comments/:commentId/like', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { vlogId, commentId } = req.params;
+    const commentsMap = store.readCollection<Record<string, ServerCommentRecord[]>>('comments', {});
+    const list = commentsMap[vlogId] || [];
+    const idx = list.findIndex((c) => c.id === commentId);
+    if (idx < 0) return res.status(404).json({ error: 'Comment not found.' });
+
+    const existingLikes = Array.isArray(list[idx].likedBy) ? list[idx].likedBy! : [];
+    const alreadyLiked = existingLikes.includes(caller.uid);
+    const nextLikedBy = alreadyLiked
+      ? existingLikes.filter((u) => u !== caller.uid)
+      : Array.from(new Set([...existingLikes, caller.uid]));
+    list[idx] = {
+      ...list[idx],
+      likedBy: nextLikedBy,
+      likeCount: nextLikedBy.length,
+    };
+    commentsMap[vlogId] = list;
+    store.writeCollection('comments', commentsMap);
+    res.json({ liked: !alreadyLiked, likeCount: nextLikedBy.length });
+  });
+
+  app.post('/api/v1/vlogs/:vlogId/share', apiRateLimiter(60, 60_000), (req, res) => {
+    const { vlogId } = req.params;
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const idx = allVlogs.findIndex((v) => v.id === vlogId);
+    if (idx < 0) {
+      return res.json({ vlogId, shareCount: 1 });
+    }
+    allVlogs[idx].shareCount = (allVlogs[idx].shareCount || 0) + 1;
+    store.writeCollection('vlogs', allVlogs);
+    res.json({ vlogId, shareCount: allVlogs[idx].shareCount });
+  });
+
+  // ============================================================================
+  // LIVE STREAMING ROOMS, VERIFIED CREATORS & ADMIN ENTERTAINMENT CMS
+  // ============================================================================
+
+  app.get('/api/v1/live/rooms', apiRateLimiter(120, 60_000), (_req, res) => {
+    const rooms = store.readCollection<ServerLiveRoomRecord[]>('live_rooms', []);
+    const active = rooms.filter((r) => r.status === 'live');
+    res.json({ rooms: active });
+  });
+
+  app.post('/api/v1/live/rooms', apiRateLimiter(20, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const title = String(req.body?.title || '').trim().slice(0, 100);
+    const category = String(req.body?.category || 'Comedy & Live Hangout').trim().slice(0, 60);
+    if (!title) return res.status(400).json({ error: 'Live stream title is required.' });
+    const safety = isContentSafe(`${title} ${category}`);
+    if (!safety.isSafe) return res.status(400).json({ error: safety.reason });
+
+    const rooms = store.readCollection<ServerLiveRoomRecord[]>('live_rooms', []);
+    const existingActive = rooms.find((r) => r.hostUid === caller.uid && r.status === 'live');
+    if (existingActive) {
+      existingActive.title = title;
+      existingActive.category = category;
+      store.writeCollection('live_rooms', rooms);
+      return res.json({ room: existingActive });
+    }
+
+    const room: ServerLiveRoomRecord = {
+      id: `live_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      hostUid: caller.uid,
+      hostName: caller.name,
+      hostPhotoURL: caller.photoURL,
+      title,
+      category,
+      status: 'live',
+      viewerCount: 1,
+      totalGifts: 0,
+      startedAt: new Date().toISOString(),
+    };
+    rooms.unshift(room);
+    store.writeCollection('live_rooms', rooms.slice(0, 100));
+    res.status(201).json({ room });
+  });
+
+  app.delete('/api/v1/live/rooms/:roomId', apiRateLimiter(30, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { roomId } = req.params;
+    const rooms = store.readCollection<ServerLiveRoomRecord[]>('live_rooms', []);
+    const idx = rooms.findIndex((r) => r.id === roomId);
+    if (idx < 0) return res.status(404).json({ error: 'Live room not found.' });
+    if (rooms[idx].hostUid !== caller.uid && !caller.isAdmin) {
+      return res.status(403).json({ error: 'Only the host or platform admin can end this live room.' });
+    }
+    rooms[idx] = {
+      ...rooms[idx],
+      status: 'ended',
+      viewerCount: 0,
+      endedAt: new Date().toISOString(),
+    };
+    store.writeCollection('live_rooms', rooms);
+    res.json({ ended: true, room: rooms[idx] });
+  });
+
+  app.post('/api/v1/channels/:uid/verify', apiRateLimiter(30, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    if (!caller.isAdmin) {
+      return res.status(403).json({ error: 'Admin verification required.' });
+    }
+    const { uid } = req.params;
+    const channel = ensureChannel(uid);
+    const channels = store.readCollection<Record<string, ServerChannelRecord>>('channels', {});
+    const nextVerified = typeof req.body?.verified === 'boolean' ? req.body.verified : !channel.verifiedCreator;
+    channels[uid] = {
+      ...channel,
+      verifiedCreator: nextVerified,
+    };
+    store.writeCollection('channels', channels);
+    res.json({ uid, verifiedCreator: nextVerified });
+  });
+
+  app.get('/api/v1/announcements', apiRateLimiter(120, 60_000), (_req, res) => {
+    const list = store.readCollection<ServerAnnouncementRecord[]>('announcements', []);
+    res.json({ announcements: list.filter((a) => a.active) });
+  });
+
+  app.post('/api/v1/admin/announcements', apiRateLimiter(20, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    if (!caller.isAdmin) {
+      return res.status(403).json({ error: 'Admin access required.' });
+    }
+    const title = String(req.body?.title || '').trim().slice(0, 120);
+    const message = String(req.body?.message || '').trim().slice(0, 400);
+    if (!title || !message) {
+      return res.status(400).json({ error: 'Title and announcement message are required.' });
+    }
+    const list = store.readCollection<ServerAnnouncementRecord[]>('announcements', []);
+    const item: ServerAnnouncementRecord = {
+      id: `ann_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      title,
+      message,
+      badge: String(req.body?.badge || 'Announcement').slice(0, 32),
+      createdBy: caller.uid,
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    list.unshift(item);
+    store.writeCollection('announcements', list.slice(0, 30));
+    res.status(201).json({ announcement: item });
+  });
+
+  app.delete('/api/v1/admin/announcements/:id', apiRateLimiter(30, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    if (!caller.isAdmin) {
+      return res.status(403).json({ error: 'Admin access required.' });
+    }
+    const list = store.readCollection<ServerAnnouncementRecord[]>('announcements', []);
+    store.writeCollection(
+      'announcements',
+      list.filter((a) => a.id !== req.params.id)
+    );
+    res.json({ deleted: true });
+  });
+
+  app.get('/api/v1/admin/moderation', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    if (!caller.isAdmin) {
+      return res.status(403).json({ error: 'Admin access required.' });
+    }
+    const vlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const safety = store.readCollection<ServerSafetyStore>('safety', {
+      reports: [],
+      copyrightClaims: [],
+      blockedByUser: {},
+      appeals: [],
+    });
+    const channels = store.readCollection<Record<string, ServerChannelRecord>>('channels', {});
+    res.json({
+      vlogs,
+      reports: safety.reports.slice(0, 100),
+      appeals: safety.appeals.slice(0, 100),
+      channels: Object.values(channels),
+    });
+  });
+
+  app.patch('/api/v1/admin/vlogs/:vlogId', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    if (!caller.isAdmin) {
+      return res.status(403).json({ error: 'Admin access required.' });
+    }
+    const { vlogId } = req.params;
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const idx = allVlogs.findIndex((v) => v.id === vlogId);
+    if (idx < 0) return res.status(404).json({ error: 'Video not found.' });
+
+    const body = req.body || {};
+    const current = allVlogs[idx];
+    allVlogs[idx] = {
+      ...current,
+      isFeatured: typeof body.isFeatured === 'boolean' ? body.isFeatured : current.isFeatured,
+      isTrending: typeof body.isTrending === 'boolean' ? body.isTrending : current.isTrending,
+      entertainmentCategory:
+        typeof body.entertainmentCategory === 'string'
+          ? body.entertainmentCategory.slice(0, 64)
+          : current.entertainmentCategory,
+      visibility:
+        body.visibility === 'public' || body.visibility === 'private' || body.visibility === 'unlisted'
+          ? body.visibility
+          : current.visibility,
+      status:
+        body.status === 'approved' || body.status === 'pending' || body.status === 'rejected' || body.status === 'removed'
+          ? body.status
+          : current.status,
+      updatedAt: new Date().toISOString(),
+    };
+    store.writeCollection('vlogs', allVlogs);
+    res.json({ vlog: allVlogs[idx] });
   });
 
   app.get('/api/v1/notifications', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
@@ -1869,13 +2303,169 @@ export async function createJoyEarnServer(options?: {
   return { app, store };
 }
 
+export function attachLiveWebSocket(httpServer: Server, store: JoyEarnDiskStore): WebSocketServer {
+  const wss = new WebSocketServer({ noServer: true });
+
+  interface RoomSocketMeta {
+    ws: WebSocket;
+    uid: string;
+    name: string;
+    roomId: string;
+  }
+
+  const roomsSockets = new Map<string, Set<RoomSocketMeta>>();
+  const roomMessages = new Map<string, Array<{ id: string; uid: string; user: string; text: string; gift?: string; createdAt: string }>>();
+
+  const syncRoomViewerCount = (roomId: string) => {
+    const members = roomsSockets.get(roomId);
+    const count = members ? members.size : 0;
+    const rooms = store.readCollection<ServerLiveRoomRecord[]>('live_rooms', []);
+    const idx = rooms.findIndex((r) => r.id === roomId);
+    if (idx >= 0 && rooms[idx].status === 'live') {
+      rooms[idx].viewerCount = count;
+      store.writeCollection('live_rooms', rooms);
+    }
+    if (!members) return;
+    const payload = JSON.stringify({ type: 'viewer_count', roomId, viewerCount: count });
+    for (const m of members) {
+      if (m.ws.readyState === WebSocket.OPEN) {
+        m.ws.send(payload);
+      }
+    }
+  };
+
+  const broadcastToRoom = (roomId: string, event: Record<string, unknown>) => {
+    const members = roomsSockets.get(roomId);
+    if (!members) return;
+    const raw = JSON.stringify(event);
+    for (const m of members) {
+      if (m.ws.readyState === WebSocket.OPEN) {
+        m.ws.send(raw);
+      }
+    }
+  };
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    const reqUrl = new URL(request.url || '/', 'http://127.0.0.1');
+    if (reqUrl.pathname !== '/ws/live') {
+      return;
+    }
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      wss.emit('connection', ws, request, reqUrl);
+    });
+  });
+
+  wss.on('connection', (ws: WebSocket, _request: http.IncomingMessage, reqUrl?: URL) => {
+    const urlObj = reqUrl || new URL('/', 'http://127.0.0.1');
+    const roomId = (urlObj.searchParams.get('roomId') || 'lobby').slice(0, 80);
+    const token = urlObj.searchParams.get('token') || '';
+    const guestName = (urlObj.searchParams.get('name') || 'Viewer').slice(0, 48);
+
+    const handleJoin = async () => {
+      let uid = `guest_${crypto.randomBytes(3).toString('hex')}`;
+      let name = guestName;
+      if (token) {
+        const caller = token.startsWith('jes_')
+          ? verifySignedSessionToken(token)
+          : await verifyFirebaseIdToken(token);
+        if (caller) {
+          uid = caller.uid;
+          name = caller.name;
+        }
+      }
+
+      const meta: RoomSocketMeta = { ws, uid, name, roomId };
+      if (!roomsSockets.has(roomId)) roomsSockets.set(roomId, new Set());
+      roomsSockets.get(roomId)!.add(meta);
+
+      const history = roomMessages.get(roomId) || [];
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'room_joined',
+            roomId,
+            viewerCount: roomsSockets.get(roomId)!.size,
+            history: history.slice(-30),
+          })
+        );
+      }
+      syncRoomViewerCount(roomId);
+
+      ws.on('message', (rawBuf) => {
+        try {
+          const msg = JSON.parse(rawBuf.toString('utf8'));
+          if (msg?.type === 'chat') {
+            const text = String(msg.text || '').trim().slice(0, 220);
+            if (!text) return;
+            const safety = isContentSafe(text);
+            if (!safety.isSafe) {
+              ws.send(JSON.stringify({ type: 'error', message: 'Message blocked by JoyEarn safety rules.' }));
+              return;
+            }
+            const entry = {
+              id: `lm_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+              uid: meta.uid,
+              user: meta.name,
+              text,
+              createdAt: new Date().toISOString(),
+            };
+            const list = roomMessages.get(roomId) || [];
+            list.push(entry);
+            roomMessages.set(roomId, list.slice(-100));
+            broadcastToRoom(roomId, { type: 'chat', message: entry });
+          } else if (msg?.type === 'gift') {
+            const giftLabel = String(msg.gift || '🌹 Rose').slice(0, 32);
+            const rooms = store.readCollection<ServerLiveRoomRecord[]>('live_rooms', []);
+            const rIdx = rooms.findIndex((r) => r.id === roomId);
+            if (rIdx >= 0) {
+              rooms[rIdx].totalGifts = (rooms[rIdx].totalGifts || 0) + 1;
+              store.writeCollection('live_rooms', rooms);
+            }
+            const entry = {
+              id: `lg_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+              uid: meta.uid,
+              user: meta.name,
+              text: `Sent a ${giftLabel} gift!`,
+              gift: giftLabel,
+              createdAt: new Date().toISOString(),
+            };
+            const list = roomMessages.get(roomId) || [];
+            list.push(entry);
+            roomMessages.set(roomId, list.slice(-100));
+            broadcastToRoom(roomId, { type: 'gift', message: entry, gift: giftLabel, sender: meta.name });
+          } else if (msg?.type === 'like') {
+            broadcastToRoom(roomId, { type: 'like_burst', sender: meta.name });
+          }
+        } catch {
+          // Ignore malformed JSON frames
+        }
+      });
+
+      ws.on('close', () => {
+        const set = roomsSockets.get(roomId);
+        if (set) {
+          set.delete(meta);
+          if (set.size === 0) roomsSockets.delete(roomId);
+        }
+        syncRoomViewerCount(roomId);
+      });
+    };
+
+    void handleJoin();
+  });
+
+  return wss;
+}
+
 let activeHttpServer: Server | null = null;
 
 async function main() {
   const port = Number(process.env.PORT || 3000);
-  const { app } = await createJoyEarnServer({ attachVite: true });
-  activeHttpServer = app.listen(port, '0.0.0.0', () => {
-    console.log(`[JoyEarn Server] Running on http://0.0.0.0:${port}`);
+  const { app, store } = await createJoyEarnServer({ attachVite: true });
+  const server = http.createServer(app);
+  attachLiveWebSocket(server, store);
+  activeHttpServer = server.listen(port, '0.0.0.0', () => {
+    console.log(`[JoyEarn Server] HTTP & Live WebSocket running on http://0.0.0.0:${port}`);
   });
 }
 
@@ -1895,3 +2485,4 @@ if (isDirectEntry) {
 }
 
 export { activeHttpServer };
+

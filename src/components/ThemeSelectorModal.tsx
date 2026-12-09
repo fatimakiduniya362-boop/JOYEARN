@@ -50,23 +50,23 @@ export const ThemeSelectorModal: React.FC<ThemeSelectorModalProps> = ({
                     : 'border-gray-200 bg-white hover:border-pink-300'
                 }`}
               >
-                <div className="flex justify-between items-start">
+                <span className="flex justify-between items-start">
                   <span className="text-2xl">{th.emoji}</span>
                   {isSelected && (
                     <span className="w-5 h-5 rounded-full bg-pink-500 text-white flex items-center justify-center text-xs">
                       <Check className="w-3 h-3 stroke-[3]" />
                     </span>
                   )}
-                </div>
+                </span>
 
-                <div className="mt-2">
-                  <h4 className="font-bold text-xs text-gray-900">{th.name}</h4>
-                  <div className="flex gap-1 text-[10px] mt-1 opacity-70">
+                <span className="block mt-2">
+                  <span className="block font-bold text-xs text-gray-900">{th.name}</span>
+                  <span className="flex gap-1 text-[10px] mt-1 opacity-70">
                     {th.ambientEmoji.slice(0, 3).map((e, idx) => (
                       <span key={idx}>{e}</span>
                     ))}
-                  </div>
-                </div>
+                  </span>
+                </span>
               </button>
             );
           })}

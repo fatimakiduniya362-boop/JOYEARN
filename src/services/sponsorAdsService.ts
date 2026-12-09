@@ -578,7 +578,7 @@ export async function approveSponsorRequest(
     amountPaid: req.packagePriceUSD,
     package: req.packageName,
     targetReach: targetReach || req.packageReach,
-    imageUrl: 'https://images.unsplash.com/photo-1557804506-669a67965ba0?w=150&auto=format&fit=crop&q=80',
+    imageUrl: '/icon.svg',
   });
 
   return true;

@@ -1,28 +1,16 @@
 import { darkModeService } from './services/darkModeService';
 import { crashlytics } from './services/crashlytics';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { MotionConfig } from 'motion/react';
-import {
-  Sparkles,
-  Wallet,
-  Play,
-  Gift,
-  ShieldCheck,
-  ChevronRight,
-  Bell,
-  BellOff,
-  BookOpen,
-  Brain,
-  Trophy,
-  User,
-  UserPlus
-} from 'lucide-react';
+import { MotionConfig, AnimatePresence, motion } from 'motion/react';
+import { X } from 'lucide-react';
 
 import { ThemeKey, VideoContent, QuizItem, SponsoredTask, TransactionRecord, ReferralUser, WithdrawalRequest } from './types';
 import { THEMES, INITIAL_VIDEOS, INITIAL_QUIZZES, INITIAL_TASKS, INITIAL_TRANSACTIONS, INITIAL_REFERRALS } from './data/mockData';
 import { getTodayUnlockedVideos } from './utils/dailyRotation';
 import { ALL_QUIZZES } from './data/quizDatabase';
-import { WATCH_PAGE_VIDEOS } from './data/watchVideosData';
+import { EntertainmentHomeFeed } from './components/EntertainmentHomeFeed';
+import { GalleryUploadModal } from './components/GalleryUploadModal';
+import { CreatorChannelModal } from './components/CreatorChannelModal';
 import { DailyTasksCard } from './components/DailyTasksCard';
 import { MandatoryTaskId } from './utils/dailyTasksConfig';
 import { isDailyQuizCompletedToday } from './services/dailyQuizService';
@@ -84,7 +72,6 @@ import {
   VerifiedReferralRecord,
 } from './services/referralService';
 import { getLocalDateKey } from './services/learningStreakService';
-import { getConfiguredPointsPerDollar, MIN_WITHDRAW_USD } from './config/paymentConfig';
 import {
   registerCurrentSession,
   watchCurrentSessionRevocation,
@@ -102,7 +89,7 @@ import { LudoGame } from './components/LudoGame';
 import { useImmersiveMode } from './hooks/useImmersiveMode';
 import { soundService } from './services/soundService';
 import { hapticService } from './services/haptics';
-import { initAuth, logout, deleteCurrentAuthUser, getLastSavedProfile, checkRedirectResult } from './services/googleAuth';
+import { auth, initAuth, logout, deleteCurrentAuthUser, getLastSavedProfile, checkRedirectResult } from './services/googleAuth';
 import { EngagementHubCard, EngagementModalTab } from './components/EngagementHubCard';
 import { EngagementModals } from './components/EngagementModals';
 import { UpdateNotificationModal } from './components/UpdateNotificationModal';
@@ -127,7 +114,6 @@ import { TreasureMazeGameModal } from './components/TreasureMazeGameModal';
 import { useMotionPreferences } from './utils/motionPreferences';
 import { RewardCelebrationOverlay, RewardCelebrationPayload } from './components/RewardCelebrationOverlay';
 import { EarningDashboardsSection } from './components/EarningDashboardsSection';
-import { AnimatedNumber } from './components/AnimatedNumber';
 import { fetchWeeklyLeaderboard, WeeklyLeaderboardEntry } from './services/engagementService';
 import {
   buildJoyEarnActivityTasks,
@@ -212,6 +198,10 @@ export default function App() {
     adMobManager.initializeAdMob();
     adMobManager.syncNativeDiagnostics();
     adMobManager.preloadAllFormats();
+    const initialCached = getLastSavedProfile();
+    if (initialCached?.uid) {
+      adMobManager.setActiveUserUid(initialCached.uid);
+    }
 
     const CURRENT_DATA_VERSION_KEY = 'joyearn_data_version';
     const TARGET_DATA_VERSION = 'v4.1.0_preserve_balances';
@@ -234,7 +224,7 @@ export default function App() {
       ) {
         void adMobManager.showNativeAppOpen(userEmail);
       }
-    }, 1800);
+    }, 2800);
 
     return () => clearTimeout(launchAppOpenTimer);
   }, []);
@@ -437,21 +427,6 @@ export default function App() {
 
   // Restore saved JoyPoints immediately on startup so points never reset on page refresh
   const [points, setPoints] = useState<number>(initialSnapshot.points);
-  const [pointsScaling, setPointsScaling] = useState(false);
-  const prevPointsRef = useRef(points);
-
-  // Animate JoyPoints balance indicator with subtle scaling effect whenever new points are earned
-  useEffect(() => {
-    if (points > prevPointsRef.current) {
-      setPointsScaling(true);
-      const timer = setTimeout(() => {
-        setPointsScaling(false);
-      }, 750);
-      prevPointsRef.current = points;
-      return () => clearTimeout(timer);
-    }
-    prevPointsRef.current = points;
-  }, [points]);
 
   useEffect(() => {
     if ('scrollRestoration' in history) {
@@ -466,7 +441,6 @@ export default function App() {
   const [activityXp, setActivityXp] = useState<number>(initialSnapshot.activityXp);
   const [convertedDollarBalance, setConvertedDollarBalance] = useState<number>(initialSnapshot.convertedDollarBalance);
   const [approvedBalanceUSD, setApprovedBalanceUSD] = useState<number>(initialSnapshot.approvedBalanceUSD);
-  const [, setQuizStreakFireAnim] = useState<boolean>(false);
   const [appUpdateEval, setAppUpdateEval] = useState<AppUpdateEvaluation | null>(null);
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState<boolean>(false);
 
@@ -732,6 +706,7 @@ export default function App() {
         };
         currentUserRef.current = nextUser;
         setCurrentUser(nextUser);
+        adMobManager.setActiveUserUid(user.uid);
         if (user.displayName) {
           setUserName(user.displayName.split(' ')[0]);
         }
@@ -913,6 +888,7 @@ export default function App() {
               const stableUid = localStorage.getItem('joyearn_stable_device_uid');
               if (!stableUid) {
                 setCurrentUser(null);
+                adMobManager.setActiveUserUid(null);
               }
             }
           } catch {
@@ -1224,6 +1200,13 @@ export default function App() {
   const [activeModal, setActiveModal] = useState<ActiveModalType>(null);
   const [engagementModal, setEngagementModal] = useState<EngagementModalTab>(null);
   const [isCameraStudioOpen, setIsCameraStudioOpen] = useState(false);
+  const [isGalleryUploadOpen, setIsGalleryUploadOpen] = useState(false);
+  const [activeCreatorProfile, setActiveCreatorProfile] = useState<{
+    uid: string;
+    name?: string;
+    photo?: string;
+  } | null>(null);
+  const [showHomeStatsSheet, setShowHomeStatsSheet] = useState(false);
   const [vlogsRefreshTrigger, setVlogsRefreshTrigger] = useState(0);
   const [activeDailyMission, setActiveDailyMission] = useState<DailyMissionId | null>(null);
   const [missionsRefreshKey, setMissionsRefreshKey] = useState(0);
@@ -1302,6 +1285,7 @@ export default function App() {
       title: string;
       description?: string;
       category: string;
+      entertainmentCategory?: string;
       videoUrl: string;
       duration: string;
       thumbnailUrl?: string;
@@ -1326,6 +1310,7 @@ export default function App() {
         title: vlog.title,
         description: vlog.description || vlog.title,
         category: (vlog.category as VlogCategory) || 'other',
+        entertainmentCategory: vlog.entertainmentCategory,
         hashtags: vlog.hashtags,
         captionsText: vlog.captionsText,
         videoType: 'recorded',
@@ -1712,6 +1697,22 @@ export default function App() {
         perkAmount: 1,
         sdkVerified: true,
       });
+
+      const firebaseUser = auth.currentUser;
+      if (firebaseUser) {
+        void firebaseUser
+          .getIdToken()
+          .then((idToken) =>
+            adMobManager.verifyRewardedAdSSV({
+              txId: verified.txId,
+              userUid: userObj.uid,
+              placement: verified.placement,
+              format: verified.format,
+              authToken: idToken,
+            })
+          )
+          .catch(() => {});
+      }
     }
 
     hapticService.success();
@@ -2299,13 +2300,27 @@ export default function App() {
   return (
     <MotionConfig reducedMotion={reducedMotion ? 'always' : 'user'}>
     <div
-      className={`min-h-screen ${isDarkMode ? 'bg-slate-950 text-slate-100' : `bg-gradient-to-br ${theme.gradient} text-slate-800`} transition-colors duration-500 flex flex-col items-center justify-start`}
+      className={`min-h-screen ${
+        activeTab === 'home'
+          ? 'bg-black text-white'
+          : isDarkMode
+          ? 'bg-slate-950 text-slate-100'
+          : `bg-gradient-to-br ${theme.gradient} text-slate-800`
+      } transition-colors duration-500 flex flex-col items-center justify-start`}
     >
       {/* Centered Mobile Shell with optional Android Phone Chassis Frame */}
       <div
-        className={`w-full max-w-md min-h-screen flex flex-col shadow-2xl relative ${isDarkMode ? 'bg-slate-900 text-slate-100' : 'bg-white/80 text-slate-800'} ${
+        className={`w-full max-w-md min-h-screen flex flex-col shadow-2xl relative ${
+          activeTab === 'home'
+            ? 'bg-black text-white'
+            : isDarkMode
+            ? 'bg-slate-900 text-slate-100'
+            : 'bg-white/80 text-slate-800'
+        } ${
           androidFrameMode
             ? 'border-[12px] border-slate-950 rounded-[48px] overflow-hidden my-4 ring-8 ring-slate-800/30 shadow-2xl'
+            : activeTab === 'home'
+            ? 'border-x border-white/10'
             : 'border-x border-slate-200/50'
         }`}
       >
@@ -2324,578 +2339,67 @@ export default function App() {
             </button>
           </div>
         )}
-        {/* HOME DASHBOARD TAB VIEW */}
+        {/* HOME ENTERTAINMENT VERTICAL FEED (TikTok / YouTube Shorts Experience) */}
         {activeTab === 'home' && (
-          <div className="flex flex-col w-full pb-28 bg-white min-h-screen">
-            {/* TOP PINK-AND-WHITE HEADER */}
-            <header className="px-4 pt-3.5 pb-2.5 flex items-center justify-between max-w-lg mx-auto w-full bg-white">
-              {/* Brand Logo */}
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-[11px] bg-gradient-to-br from-[#ff1b8d] to-[#d9006c] text-white flex items-center justify-center shadow-sm">
-                  <Play className="w-[18px] h-[18px] text-white fill-white ml-0.5" />
-                </div>
-                <h1 className="font-extrabold text-[22px] tracking-tight text-[#ec0078] leading-none">
-                  JoyEarn
-                </h1>
-              </div>
-
-              {/* Clean Utility Actions: Notification Bell, Profile/Settings Avatar, Owner Panel (if verified) */}
-              <div className="flex items-center gap-2.5">
-                {/* Exclusive Owner Panel Button (Visible ONLY to verified owner) */}
-                {isOwnerLoggedIn && (
-                  <button
-                    onClick={() => {
-                      soundService.playClick();
-                      setShowAdminModal(true);
-                    }}
-                    className="px-2.5 py-1.5 rounded-full bg-gradient-to-r from-purple-800 to-indigo-800 hover:brightness-110 text-white text-xs tap-bounce shadow-sm flex items-center gap-1 border border-purple-400/40"
-                    title="Owner Panel (Full Control)"
-                  >
-                    <span className="text-xs">👑</span>
-                    <span className="font-black text-[10px] tracking-wide">Owner</span>
-                  </button>
-                )}
-
-                {/* Compact Invite Friend Icon Button */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundService.playClick();
-                    setActiveModal('invite');
-                  }}
-                  aria-label="Invite Friend and earn 50 points"
-                  title="Invite Friend (+50 Pts)"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#fdf2f8] hover:bg-[#fce7f3] border border-pink-200 text-[#ec0078] tap-bounce transition-colors shadow-2xs shrink-0"
-                >
-                  <UserPlus className="w-3.5 h-3.5 text-[#ec0078] shrink-0" strokeWidth={2.4} />
-                  <span className="text-[11px] font-extrabold leading-none whitespace-nowrap">
-                    {effectiveUrdu ? 'دوست بلائیں' : 'Invite Friend'}
-                  </span>
-                </button>
-
-                {/* Notification Bell with Unread Badge */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundService.playClick();
-                    const today = getLocalDateKey();
-                    setNotifAcknowledgedDate(today);
-                    try {
-                      localStorage.setItem('joyearn_notif_last_viewed_date', today);
-                    } catch {}
-                    setActiveModal('notifications');
-                  }}
-                  aria-label={notificationsEnabled ? 'Open notifications' : 'Notifications muted — open settings'}
-                  className="relative p-2 rounded-full hover:bg-pink-50 text-slate-900 tap-bounce transition-colors flex items-center justify-center"
-                  title={notificationsEnabled ? 'Notifications' : 'Notifications muted'}
-                >
-                  {notificationsEnabled ? (
-                    <Bell className="w-[22px] h-[22px] text-slate-900" strokeWidth={2.2} />
-                  ) : (
-                    <BellOff className="w-[22px] h-[22px] text-slate-400" strokeWidth={2.2} />
-                  )}
-                  {totalBellBadgeCount > 0 && (
-                    <span className="absolute top-0.5 right-0.5 min-w-[18px] h-[18px] px-1 bg-red-500 text-white text-[10px] font-black leading-none rounded-full border-2 border-white flex items-center justify-center tabular-nums shadow-xs">
-                      {totalBellBadgeCount > 9 ? '9+' : totalBellBadgeCount}
-                    </span>
-                  )}
-                </button>
-
-                {/* User Profile Avatar / Settings Access */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundService.playClick();
-                    setActiveModal('settings');
-                  }}
-                  aria-label="Open profile and settings"
-                  className="w-10 h-10 rounded-full overflow-hidden ring-2 ring-pink-200 bg-gradient-to-br from-pink-100 to-rose-200 flex items-center justify-center shrink-0 tap-bounce shadow-xs"
-                  title="Profile & Settings (Audio, Themes, Language, Security)"
-                >
-                  {currentUser?.photoURL ? (
-                    <img
-                      src={currentUser.photoURL}
-                      alt={currentUser.displayName || 'Profile'}
-                      className="w-full h-full object-cover"
-                    />
-                  ) : currentUser?.displayName ? (
-                    <span className="text-sm font-extrabold text-[#ec0078]">
-                      {currentUser.displayName.charAt(0).toUpperCase()}
-                    </span>
-                  ) : (
-                    <User className="w-5 h-5 text-[#ec0078]" />
-                  )}
-                </button>
-              </div>
-            </header>
-
-            {/* 1. HERO PROMO BANNER ("Earn Points / Enjoy Rewards!") */}
-            <section className="px-4 pt-1 pb-2 max-w-lg mx-auto w-full">
-              <div
-                onClick={() => {
-                  soundService.playClick();
-                  setActiveModal('chest');
-                }}
-                className="relative overflow-hidden rounded-[24px] bg-gradient-to-r from-[#d9006c] via-[#ec0078] to-[#f472b6] px-5 py-4 text-white shadow-md shadow-pink-200/70 cursor-pointer tap-bounce flex items-center justify-between gap-3"
-              >
-                <div className="relative z-10 space-y-1">
-                  <h2 className="text-[24px] sm:text-[26px] font-black leading-[1.05] tracking-tight italic drop-shadow-xs">
-                    <span className="block text-white">
-                      {effectiveUrdu ? 'پوائنٹس کمائیں' : 'Earn Points'}
-                    </span>
-                    <span className="block text-[#fde047]">
-                      {effectiveUrdu ? 'انعامات حاصل کریں!' : 'Enjoy Rewards!'}
-                    </span>
-                  </h2>
-                  <p className="text-[12.5px] font-bold text-white/95 tracking-wide pt-1">
-                    {effectiveUrdu ? 'دیکھیں • سیکھیں • کھیلیں • کمائیں' : 'Watch • Learn • Play • Earn'}
-                  </p>
-                </div>
-
-                {/* Decorative Gift Box & Star Coins Visual */}
-                <div className="relative z-10 shrink-0 w-24 h-20 flex items-center justify-center">
-                  <div className="absolute -top-1 left-0 w-6 h-6 rounded-full bg-gradient-to-br from-yellow-300 to-amber-500 border-2 border-yellow-100 flex items-center justify-center text-[11px] shadow-sm">
-                    ⭐
-                  </div>
-                  <div className="absolute bottom-0 -left-1 w-7 h-7 rounded-full bg-gradient-to-br from-yellow-300 to-amber-500 border-2 border-yellow-100 flex items-center justify-center text-xs shadow-sm">
-                    ⭐
-                  </div>
-                  <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-pink-100 to-white border-2 border-pink-200 shadow-lg flex items-center justify-center relative">
-                    <div className="absolute inset-y-0 left-1/2 -translate-x-1/2 w-3 bg-[#ec0078]/90" />
-                    <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-3 bg-[#ec0078]/90" />
-                    <Gift className="w-8 h-8 text-[#ec0078] relative z-10 drop-shadow-xs" />
-                  </div>
-                  <div className="absolute -bottom-1 right-0 w-6 h-6 rounded-full bg-gradient-to-br from-yellow-300 to-amber-500 border-2 border-yellow-100 flex items-center justify-center text-[10px] shadow-sm">
-                    ⭐
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            {/* 2. HERO AVAILABLE BALANCE CARD */}
-            <section className="px-4 py-2 max-w-lg mx-auto w-full">
-              <div
-                className={`bg-gradient-to-br from-[#ff2a8d] via-[#ec0078] to-[#e11d74] rounded-[24px] p-5 text-white shadow-lg shadow-pink-200/80 space-y-3.5 relative overflow-hidden transition-all duration-300 ${
-                  pointsScaling ? 'scale-[1.02] ring-4 ring-pink-300/80 shadow-2xl' : 'scale-100'
-                }`}
-              >
-                <div className="flex justify-between items-start gap-2">
-                  <div>
-                    <span className="text-[11px] uppercase tracking-wider text-pink-100 font-extrabold flex items-center gap-1.5">
-                      <ShieldCheck className="w-4 h-4 text-white fill-white/20" />
-                      <span>{effectiveUrdu ? 'موجودہ بیلنس' : 'Available Balance'}</span>
-                    </span>
-                    <div className="text-[38px] font-black leading-none mt-1.5 flex items-baseline gap-2 tabular-nums">
-                      <span>
-                        $
-                        {Math.max(
-                          approvedBalanceUSD,
-                          convertedDollarBalance,
-                          points / getConfiguredPointsPerDollar()
-                        ).toFixed(2)}
-                      </span>
-                      <span className="text-base font-extrabold text-pink-100">USD</span>
-                    </div>
-                    <div className="text-[12.5px] text-white/95 font-bold mt-2 flex items-center gap-1">
-                      <span>⭐</span>
-                      <span>
-                        <AnimatedNumber value={points} reducedMotion={reducedMotion} /> JoyPoints ({getConfiguredPointsPerDollar().toLocaleString()} Pts = $1.00 USD)
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="text-right shrink-0">
-                    <span className="text-[10.5px] uppercase tracking-wider font-extrabold text-pink-100 block">
-                      {effectiveUrdu ? 'آج حاصل کردہ' : "Today's Progress"}
-                    </span>
-                    <span className="text-lg font-black text-white tabular-nums mt-0.5 block">
-                      +{todayPoints} Pts
-                    </span>
-                  </div>
-                </div>
-
-                {/* Status indicator with $100 Minimum & Progress Bar */}
-                {(() => {
-                  const activeRate = getConfiguredPointsPerDollar();
-                  const effectiveUsd = +Math.max(
-                    approvedBalanceUSD,
-                    convertedDollarBalance,
-                    points / activeRate
-                  ).toFixed(2);
-                  const shortfallUsd = Math.max(0, +(MIN_WITHDRAW_USD - effectiveUsd).toFixed(2));
-                  const pct = Math.min(
-                    100,
-                    Math.max(effectiveUsd > 0 || points > 0 ? 3 : 0, Math.round((effectiveUsd / MIN_WITHDRAW_USD) * 100))
-                  );
-                  return (
-                    <div className="pt-3 border-t border-white/25 space-y-2 text-xs text-white">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <span className="font-bold text-[12px]">
-                          {effectiveUsd >= MIN_WITHDRAW_USD ? (
-                            <span className="text-emerald-200 font-extrabold">
-                              ✓ {effectiveUrdu ? 'کیش آؤٹ کے لیے تیار ($100)' : 'Eligible for $100 Cash Out'}
-                            </span>
-                          ) : (
-                            <span>
-                              {effectiveUrdu
-                                ? `مزید $${shortfallUsd.toFixed(2)} درکار ہے`
-                                : `Need $${shortfallUsd.toFixed(2)} more to reach $${MIN_WITHDRAW_USD}`}
-                            </span>
-                          )}
-                        </span>
-
-                        <span className="text-[11px] bg-white/20 backdrop-blur-xs border border-white/20 px-2.5 py-1 rounded-full font-bold inline-flex items-center gap-1">
-                          <Trophy className="w-3 h-3 text-yellow-300" />
-                          <span>${MIN_WITHDRAW_USD} Min Withdrawal</span>
-                        </span>
-                      </div>
-
-                      {/* Progress bar toward $100 */}
-                      <div className="w-full bg-black/20 h-1.5 rounded-full overflow-hidden">
-                        <div
-                          className="bg-gradient-to-r from-yellow-300 to-emerald-300 h-full rounded-full transition-all duration-500"
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })()}
-
-                {/* Preserved Quick Actions */}
-                <div className="grid grid-cols-2 gap-2.5 pt-0.5">
-                  <button
-                    onClick={() => {
-                      soundService.playClick();
-                      handleSelectTab('wallet');
-                    }}
-                    className="py-2.5 bg-white text-[#d9006c] hover:bg-pink-50 font-black rounded-2xl text-xs flex items-center justify-center gap-1.5 tap-bounce shadow-sm"
-                  >
-                    <Wallet className="w-3.5 h-3.5 text-[#ec0078]" />
-                    <span>{effectiveUrdu ? 'رقم نکلوائیں' : 'Withdraw Funds'}</span>
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      soundService.playClick();
-                      setActiveModal('chest');
-                    }}
-                    className="py-2.5 bg-white/20 hover:bg-white/30 text-white font-black rounded-2xl text-xs flex items-center justify-center gap-1.5 tap-bounce border border-white/25"
-                  >
-                    <Gift className="w-3.5 h-3.5 text-yellow-200" />
-                    <span>{effectiveUrdu ? 'روزانہ سینہ' : 'Daily Streak Chest'}</span>
-                  </button>
-                </div>
-              </div>
-            </section>
-
-            {/* 3. CORE ACTIVITIES — 3-COLUMN SOFT-PINK CARD GRID */}
-            <section className="px-4 py-2.5 max-w-lg mx-auto w-full">
-              <div className="flex items-center justify-between mb-3 px-0.5">
-                <div className="flex items-center gap-2">
-                  <span className="w-1.5 h-4 rounded-full bg-[#ec0078]" />
-                  <h2 className="font-black text-slate-900 text-sm uppercase tracking-wide">
-                    {effectiveUrdu ? 'اہم سرگرمیاں' : 'Core Activities'}
-                  </h2>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundService.playClick();
-                    handleSelectTab('tasks');
-                  }}
-                  className="text-xs font-extrabold text-[#ec0078] hover:text-[#be0060] flex items-center gap-0.5 tap-bounce"
-                >
-                  <span>{effectiveUrdu ? 'سب دیکھیں' : 'See All'}</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2.5">
-                {/* Card 1: Watch Videos */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundService.playClick();
-                    handleSelectTab('vlogs', 'videos');
-                  }}
-                  className="bg-[#fdf2f8] hover:bg-[#fce7f3] rounded-2xl px-1.5 py-3 border border-pink-100 shadow-2xs transition-all cursor-pointer tap-bounce flex flex-col items-center justify-between text-center gap-2"
-                >
-                  <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#ff1b8d] to-[#d9006c] flex items-center justify-center shadow-sm">
-                    <Play className="w-5 h-5 text-white fill-white ml-0.5" />
-                  </div>
-                  <span className="font-extrabold text-slate-900 text-[11.5px] leading-tight min-h-[28px] flex items-center">
-                    {effectiveUrdu ? 'ویڈیوز دیکھیں' : 'Watch Videos'}
-                  </span>
-                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-[#fbcfe8] text-[#9d174d] whitespace-nowrap">
-                    +25 Pts
-                  </span>
-                </button>
-
-                {/* Card 2: Learn A-Z & 1-100 */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundService.playClick();
-                    handleOpenLearn('alphabet', 'browse');
-                  }}
-                  className="bg-[#fdf2f8] hover:bg-[#fce7f3] rounded-2xl px-1.5 py-3 border border-pink-100 shadow-2xs transition-all cursor-pointer tap-bounce flex flex-col items-center justify-between text-center gap-2"
-                >
-                  <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-sky-400 to-blue-600 flex items-center justify-center shadow-sm">
-                    <BookOpen className="w-5 h-5 text-white" />
-                  </div>
-                  <span className="font-extrabold text-slate-900 text-[11.5px] leading-tight min-h-[28px] flex items-center">
-                    {effectiveUrdu ? 'حروف اور گنتی' : 'Learn A-Z & 1-100'}
-                  </span>
-                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-[#fbcfe8] text-[#9d174d] whitespace-nowrap">
-                    +25 Pts
-                  </span>
-                </button>
-
-                {/* Card 3: Brain Activity (Daily Quiz) */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundService.playClick();
-                    handleOpenLearn('daily_quiz', 'daily_quiz');
-                  }}
-                  className="bg-[#fdf2f8] hover:bg-[#fce7f3] rounded-2xl px-1.5 py-3 border border-pink-100 shadow-2xs transition-all cursor-pointer tap-bounce flex flex-col items-center justify-between text-center gap-2"
-                >
-                  <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-pink-400 to-fuchsia-600 flex items-center justify-center shadow-sm">
-                    <Brain className="w-5 h-5 text-white" />
-                  </div>
-                  <span className="font-extrabold text-slate-900 text-[11.5px] leading-tight min-h-[28px] flex items-center">
-                    {effectiveUrdu ? 'دماغی سرگرمی' : 'Brain Activity'}
-                  </span>
-                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-[#fbcfe8] text-[#9d174d] whitespace-nowrap">
-                    +25 Pts
-                  </span>
-                </button>
-              </div>
-            </section>
-
-            {/* 5. PRESERVED DAILY 5 MANDATORY TASKS CHECKLIST */}
-            <DailyTasksCard
-              completedTaskIds={completedDailyTaskIds}
-              onTaskAction={(actionKey) => {
-                const todayKey = getLocalDateKey();
-                const checkinReward = Math.max(10, appSettings.points?.dailyCheckinPoints || 50);
-                if (actionKey === 'checkin') {
-                  markMandatoryTaskDone('daily_checkin');
-                  void handleAwardTaskPoints(
-                    checkinReward,
-                    'Daily Check-in 📅',
-                    'daily_checkin',
-                    `task_checkin_${todayKey}`
-                  );
-                } else if (actionKey === 'learn') {
-                  handleOpenLearn('daily_quiz', 'daily_quiz');
-                } else if (actionKey === 'watch') {
-                  handleSelectTab('vlogs', 'videos');
-                } else if (actionKey === 'wheel') {
-                  setActiveModal('wheel');
-                } else if (actionKey === 'chest') {
-                  setActiveModal('chest');
-                }
-              }}
-              streakDays={streakDays}
-              todayPoints={todayPoints}
-              seniorMode={effectiveUrdu}
-              userId={currentUser?.uid}
-              onCheckInCompleted={() => {
-                const todayKey = getLocalDateKey();
-                const checkinReward = Math.max(10, appSettings.points?.dailyCheckinPoints || 50);
-                markMandatoryTaskDone('daily_checkin');
-                void handleAwardTaskPoints(
-                  checkinReward,
-                  'Daily Check-in 📅',
-                  'daily_checkin',
-                  `task_checkin_${todayKey}`
-                );
-              }}
-            />
-
-            {/* 5B. DAILY / WEEKLY / LIFETIME VERIFIED EARNINGS DASHBOARDS */}
-            <section className="px-4 py-2 max-w-lg mx-auto w-full">
-              <EarningDashboardsSection
-                dailyStats={dailyStats}
-                weeklyStats={weeklyStats}
-                lifetimeStats={lifetimeStats}
-                leaderboardRows={privacySafeLeaderboardRows}
-                reducedMotion={reducedMotion}
-                isUrdu={effectiveUrdu}
-                onClaimWeeklyBonus={handleClaimWeeklyBonus}
-                claimingWeeklyBonus={claimingWeeklyBonus}
-              />
-            </section>
-
-            {/* 6. PRESERVED COMPACT DAILY FUN MISSIONS (Quick Quiz, Picture Puzzle, Brain Challenge) */}
-            <section className="px-4 py-2 max-w-lg mx-auto w-full">
-              <DailyMissionsCard
-                uid={currentUser?.uid || 'local'}
-                streakDays={streakDays}
-                refreshKey={missionsRefreshKey}
-                onOpenMission={(id) => setActiveDailyMission(id)}
-                onOpenLeaderboard={() => setEngagementModal('weekly')}
-              />
-            </section>
-
-        {/* TODAY'S THEME + LEVELS/BADGES/SHIELD/ALBUM/COURSES/WEEKLY/EVENTS HUB */}
-        <EngagementHubCard
-          uid={currentUser?.uid || 'local'}
-          totalPoints={totalJoyPointsEarned}
-          streakDays={streakDays}
-          quizzesCompletedCount={completedQuizIds.length}
-          seniorMode={effectiveUrdu}
-          onOpenModal={(tab) => setEngagementModal(tab)}
-          onOpenLearn={() => handleOpenLearn('daily_quiz', 'browse')}
-        />
-
-        {/* 4. TODAY'S FEATURED VIDEO SPOTLIGHT */}
-        <section className="px-4 py-2 max-w-lg mx-auto w-full">
-          <div className="bg-white rounded-3xl p-4 border border-slate-200/90 shadow-2xs space-y-3">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-[10px] font-black uppercase tracking-wider text-pink-600 bg-pink-50 px-2.5 py-0.5 rounded-full border border-pink-100">
-                {effectiveUrdu ? 'آج کی نمایاں ویڈیو' : "Today's Featured Video"}
-              </span>
-              <span className="text-amber-600 font-extrabold text-[11px] flex items-center gap-1">
-                <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                <span>+25 JoyPoints</span>
-              </span>
-            </div>
-
-            <div
-              onClick={() => {
-                soundService.playClick();
-                handleSelectTab('vlogs', 'videos');
-              }}
-              className="flex items-center gap-3.5 cursor-pointer group"
-            >
-              <div className="w-24 aspect-video rounded-2xl overflow-hidden shrink-0 shadow-2xs relative bg-slate-900">
-                <img
-                  src={WATCH_PAGE_VIDEOS[0]?.thumbnail || 'https://images.unsplash.com/photo-1513364776144-60967b0f800f?w=600&auto=format&fit=crop&q=80'}
-                  alt="Featured Video"
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                />
-                <div className="absolute inset-0 bg-black/25 flex items-center justify-center">
-                  <Play className="w-4 h-4 fill-white text-white ml-0.5" />
-                </div>
-              </div>
-
-              <div className="flex-1 min-w-0">
-                <h3 className="text-xs sm:text-sm font-black text-slate-900 line-clamp-1 group-hover:text-pink-600 transition-colors">
-                  {WATCH_PAGE_VIDEOS[0]?.title || 'Easy Clay Modeling & Sculpting for Beginners'}
-                </h3>
-                <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
-                  {WATCH_PAGE_VIDEOS[0]?.author || 'JoyEarn Creative Studio'} • {WATCH_PAGE_VIDEOS[0]?.duration || '3:45'}
-                </p>
-                <span className="inline-flex items-center gap-1 text-[11px] font-black text-pink-600 mt-1">
-                  <span>{effectiveUrdu ? 'ابھی دیکھیں' : 'Watch Now'}</span>
-                  <ChevronRight className="w-3 h-3" />
-                </span>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Games live exclusively inside the dedicated Games tab (GamesPage) */}
-
-        {/* 7. COMMUNITY VLOGS FEATURE BANNER */}
-        <section className="px-4 py-2 max-w-lg mx-auto w-full">
-          <div
-            onClick={() => {
-              soundService.playClick();
-              handleSelectTab('vlogs', 'vlogs');
+          <EntertainmentHomeFeed
+            currentUser={currentUser}
+            points={points}
+            streakDays={streakDays}
+            canClaimDailyChest={!claimedChestToday}
+            onClaimDailyChest={() => setActiveModal('chest')}
+            uncompletedTasksCount={uncompletedTasksCount}
+            unreadNotificationsCount={totalBellBadgeCount}
+            isOwnerLoggedIn={isOwnerLoggedIn}
+            onOpenOwnerConsole={() => setShowAdminModal(true)}
+            onOpenWallet={() => handleSelectTab('wallet')}
+            onOpenNotifications={() => {
+              const today = getLocalDateKey();
+              setNotifAcknowledgedDate(today);
+              try {
+                localStorage.setItem('joyearn_notif_last_viewed_date', today);
+              } catch {}
+              setActiveModal('notifications');
             }}
-            className="bg-gradient-to-r from-red-600 via-rose-600 to-pink-600 text-white rounded-3xl p-4 shadow-md hover:shadow-xl transition-all cursor-pointer tap-bounce border-2 border-red-300 relative overflow-hidden group"
-          >
-            <div className="absolute top-0 right-0 bg-red-400 text-red-950 font-black text-[9.5px] px-3 py-0.5 rounded-bl-2xl uppercase tracking-wider shadow-xs">
-              📹 {effectiveUrdu ? 'کمیونٹی وی لاگز' : 'Community Vlogs'}
-            </div>
-
-            <div className="flex items-center gap-3.5">
-              <div className="w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center text-3xl shadow-inner group-hover:scale-110 transition-transform">
-                🎥
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2">
-                  <h3 className="font-black text-base text-white">
-                    {effectiveUrdu ? 'کمیونٹی وی لاگز' : 'Community Vlogs'}
-                  </h3>
-                  <span className="text-[10px] font-black bg-white text-rose-600 px-2 py-0.2 rounded-full shadow-xs">
-                    {effectiveUrdu ? 'دیکھیں اور شیئر کریں' : 'Watch & Share'}
-                  </span>
-                </div>
-                <p className="text-xs text-rose-100 mt-0.5 line-clamp-1">
-                  {effectiveUrdu
-                    ? 'دیگر صارفین کے فیملی وی لاگز دیکھیں یا اپنا یوٹیوب لنک شیئر کریں!'
-                    : 'Watch vlogs shared by other learners or share your own YouTube link!'}
-                </p>
-                <div className="flex items-center gap-2 mt-2">
-                  <span className="text-[11px] font-black text-amber-200 group-hover:text-white transition-colors flex items-center gap-1">
-                    <span>{effectiveUrdu ? 'وی لاگز دیکھیں' : 'Explore Community Vlogs'}</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </span>
-                  <span className="text-[10px] text-white/80 font-bold">
-                    • 100% Family-Safe
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* 8. SINGLE DEDICATED SPONSORS SHOWCASE */}
-        {appSettings.features.enableSponsorsSection && (
-          <section className="px-4 py-2 max-w-lg mx-auto w-full">
-            <SponsorSection
-              seniorMode={effectiveUrdu}
-              onOpenAdvertiseModal={() => setShowAdvertiseModal(true)}
-            />
-          </section>
+            onOpenAuth={() => setActiveModal('auth')}
+            onOpenCameraStudio={() => setIsCameraStudioOpen(true)}
+            onOpenGalleryUpload={() => setIsGalleryUploadOpen(true)}
+            onOpenLiveRooms={() => openModalWithHistory('livestream')}
+            onOpenCreatorProfile={(uid, name, photo) => setActiveCreatorProfile({ uid, name, photo })}
+            onOpenLearningHub={() => handleOpenLearn('daily_quiz', 'browse')}
+            onOpenGames={() => handleSelectTab('games')}
+            onOpenTasks={() => handleSelectTab('tasks')}
+            onOpenVlogsCatalog={() => handleSelectTab('vlogs', 'videos')}
+            onOpenInvite={() => setActiveModal('invite')}
+            onOpenSponsorPortal={() => setShowAdvertiseModal(true)}
+            onOpenActivityStats={() => setShowHomeStatsSheet(true)}
+            onEarnActivityPoints={(pts, reason) => {
+              void handleEarnPoints(pts, reason);
+            }}
+            anyExternalModalOpen={
+              activeModal !== null ||
+              isCameraStudioOpen ||
+              isGalleryUploadOpen ||
+              activeCreatorProfile !== null ||
+              showAdminModal ||
+              showAdvertiseModal ||
+              showHomeStatsSheet ||
+              engagementModal !== null ||
+              activeDailyMission !== null ||
+              activeTab !== 'home'
+            }
+            refreshTrigger={vlogsRefreshTrigger}
+            reducedMotion={reducedMotion}
+          />
         )}
-
-        {/* Policy-Safe Home Adaptive Banner + Native Card Placement (Suppressed in Owner Ad-Free Mode & Offline) */}
-        <AdBannerSlot
-          placement="home"
-          variant="adaptive_banner"
-          userEmail={currentUser?.email}
-          hasAdFree={hasAdFree}
-          seniorMode={effectiveUrdu}
-        />
-
-        <AdBannerSlot
-          placement="home"
-          variant="native_card"
-          userEmail={currentUser?.email}
-          hasAdFree={hasAdFree}
-          seniorMode={effectiveUrdu}
-        />
-
-        {/* Quick Legal & Settings Links */}
-        <footer className="px-4 py-3 max-w-lg mx-auto w-full">
-          <div className="flex items-center justify-center gap-3 text-xs font-bold text-slate-500 pt-1">
-            <button
-              onClick={() => {
-                soundService.playClick();
-                setActiveModal('settings');
-              }}
-              className="hover:text-rose-600 underline tap-bounce"
-            >
-              {effectiveUrdu ? 'سیٹنگز' : 'Settings'}
-            </button>
-            <span>•</span>
-            <button
-              onClick={() => {
-                soundService.playClick();
-                setActiveModal('privacy');
-              }}
-              className="hover:text-rose-600 underline tap-bounce"
-            >
-              {effectiveUrdu ? 'پرائیویسی پالیسی' : 'Privacy Policy'}
-            </button>
-          </div>
-        </footer>
-          </div>
+        {activeTab === 'home' && !isCameraStudioOpen && !isGalleryUploadOpen && activeModal !== 'wallet' && activeModal !== 'livestream' && (
+          <AdBannerSlot
+            placement="home"
+            variant="adaptive_banner"
+            reserveNativeSpace={false}
+            userEmail={currentUser?.email}
+            hasAdFree={hasAdFree}
+            seniorMode={effectiveUrdu}
+          />
         )}
 
         {/* DEDICATED VIDEOS & COMMUNITY VLOGS PAGE (Two Tabs: "Videos" & "Vlogs") */}
@@ -3123,12 +2627,10 @@ export default function App() {
                 }
               }}
               onDailyQuizCompleted={() => {
-                setQuizStreakFireAnim(true);
                 soundService.playStreakFlame();
                 soundService.playFanfare();
                 hapticService.heavy();
                 markMandatoryTaskDone('daily_quiz');
-                setTimeout(() => setQuizStreakFireAnim(false), 8500);
               }}
               streakDays={streakDays}
               onBackToHome={() => setActiveModal(null)}
@@ -3348,6 +2850,8 @@ export default function App() {
             isOpen={true}
             onClose={() => setActiveModal(null)}
             userPoints={points}
+            currentUser={currentUser}
+            onOpenAuth={() => setActiveModal('auth')}
             onSpendPoints={(amt) => handleSpendPoints(amt, 'Sent Live Stream Gift 🎁', 'Completed')}
             seniorMode={effectiveUrdu}
           />
@@ -3510,7 +3014,13 @@ export default function App() {
           <div className="max-w-md mx-auto">
             <VoicePlaybackBar />
           </div>
-          <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-pink-100 dark:border-slate-800 shadow-2xl">
+          <div
+            className={`backdrop-blur-md border-t shadow-2xl transition-colors ${
+              activeTab === 'home'
+                ? 'bg-black/95 border-white/10'
+                : 'bg-white/95 dark:bg-slate-900/95 border-pink-100 dark:border-slate-800'
+            }`}
+          >
             <div className="max-w-md mx-auto">
               <AndroidBottomNav
                 activeTab={activeTab}
@@ -3524,13 +3034,14 @@ export default function App() {
                 seniorMode={effectiveUrdu}
                 uncompletedTasksCount={uncompletedTasksCount}
                 reducedMotion={reducedMotion}
+                darkMode={activeTab === 'home'}
               />
             </div>
           </div>
         </div>
       )}
 
-      {/* Vlogs In-App Video Camera Modal */}
+      {/* Vlogs In-App Video Camera Modal (Strict Camera Only) */}
       <CameraStudioModal
         isOpen={isCameraStudioOpen}
         onClose={() => setIsCameraStudioOpen(false)}
@@ -3540,6 +3051,176 @@ export default function App() {
         initialMode="video"
         onPublishVlog={handlePublishCameraVlog}
       />
+
+      {/* Gallery Video Upload Modal (Strict Gallery Upload Only) */}
+      <GalleryUploadModal
+        isOpen={isGalleryUploadOpen}
+        onClose={() => setIsGalleryUploadOpen(false)}
+        currentUser={currentUser}
+        onRequireAuth={() => setActiveModal('auth')}
+        onPublished={(uploaded) => {
+          setVlogsRefreshTrigger((n) => n + 1);
+          const rewardPts = Math.max(20, appSettings.points?.vlogPublishPoints || 50);
+          void handleAwardTaskPoints(
+            rewardPts,
+            `Uploaded Gallery Video: ${uploaded.title}`,
+            'vlog_publish',
+            `task_vlog_${uploaded.id}`
+          );
+        }}
+      />
+
+      {/* Creator Channel & Follow Profile Modal */}
+      <CreatorChannelModal
+        isOpen={activeCreatorProfile !== null}
+        creatorUid={activeCreatorProfile?.uid || ''}
+        creatorNameFallback={activeCreatorProfile?.name}
+        creatorAvatarFallback={activeCreatorProfile?.photo}
+        currentUser={currentUser}
+        onClose={() => setActiveCreatorProfile(null)}
+        onSelectVlog={() => {
+          setActiveCreatorProfile(null);
+          handleSelectTab('vlogs', 'videos');
+        }}
+        onFollowChanged={() => setVlogsRefreshTrigger((n) => n + 1)}
+        onBlockedCreator={() => setVlogsRefreshTrigger((n) => n + 1)}
+        seniorMode={effectiveUrdu}
+        reducedMotion={reducedMotion}
+      />
+
+      {/* Slide-Up Earnings & Daily Goals Dashboard Sheet (Opened from Entertainment Home Hub) */}
+      <AnimatePresence>
+        {showHomeStatsSheet && (
+          <motion.div
+            initial={reducedMotion ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={reducedMotion ? undefined : { opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            onClick={() => setShowHomeStatsSheet(false)}
+            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-end justify-center"
+          >
+            <motion.div
+              initial={reducedMotion ? false : { y: '100%' }}
+              animate={{ y: 0 }}
+              exit={reducedMotion ? undefined : { y: '100%' }}
+              transition={{ type: 'spring', stiffness: 360, damping: 32 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md max-h-[88vh] bg-white rounded-t-3xl overflow-hidden flex flex-col shadow-2xl border-t border-pink-200"
+            >
+            <div className="px-4 py-3.5 bg-gradient-to-r from-[#ec0078] to-purple-600 text-white flex items-center justify-between shrink-0">
+              <div>
+                <h3 className="text-sm font-black">My JoyEarn Earnings, Tasks &amp; Progress</h3>
+                <p className="text-[11px] text-pink-100">Daily streak, verified ledger stats &amp; goals</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHomeStatsSheet(false)}
+                aria-label="Close earnings dashboard"
+                className="w-8 h-8 rounded-full bg-white/20 hover:bg-white/30 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-slate-900">
+              <DailyTasksCard
+                completedTaskIds={completedDailyTaskIds}
+                onTaskAction={(actionKey) => {
+                  const todayKey = getLocalDateKey();
+                  const checkinReward = Math.max(10, appSettings.points?.dailyCheckinPoints || 50);
+                  setShowHomeStatsSheet(false);
+                  if (actionKey === 'checkin') {
+                    markMandatoryTaskDone('daily_checkin');
+                    void handleAwardTaskPoints(
+                      checkinReward,
+                      'Daily Check-in 📅',
+                      'daily_checkin',
+                      `task_checkin_${todayKey}`
+                    );
+                  } else if (actionKey === 'learn') {
+                    handleOpenLearn('daily_quiz', 'daily_quiz');
+                  } else if (actionKey === 'watch') {
+                    handleSelectTab('vlogs', 'videos');
+                  } else if (actionKey === 'wheel') {
+                    setActiveModal('wheel');
+                  } else if (actionKey === 'chest') {
+                    setActiveModal('chest');
+                  }
+                }}
+                streakDays={streakDays}
+                todayPoints={todayPoints}
+                seniorMode={effectiveUrdu}
+                userId={currentUser?.uid}
+                onCheckInCompleted={() => {
+                  const todayKey = getLocalDateKey();
+                  const checkinReward = Math.max(10, appSettings.points?.dailyCheckinPoints || 50);
+                  markMandatoryTaskDone('daily_checkin');
+                  void handleAwardTaskPoints(
+                    checkinReward,
+                    'Daily Check-in 📅',
+                    'daily_checkin',
+                    `task_checkin_${todayKey}`
+                  );
+                }}
+              />
+              <EarningDashboardsSection
+                dailyStats={dailyStats}
+                weeklyStats={weeklyStats}
+                lifetimeStats={lifetimeStats}
+                leaderboardRows={privacySafeLeaderboardRows}
+                reducedMotion={reducedMotion}
+                isUrdu={effectiveUrdu}
+                onClaimWeeklyBonus={handleClaimWeeklyBonus}
+                claimingWeeklyBonus={claimingWeeklyBonus}
+              />
+              <DailyMissionsCard
+                uid={currentUser?.uid || 'local'}
+                streakDays={streakDays}
+                refreshKey={missionsRefreshKey}
+                onOpenMission={(id) => {
+                  setShowHomeStatsSheet(false);
+                  setActiveDailyMission(id);
+                }}
+                onOpenLeaderboard={() => {
+                  setShowHomeStatsSheet(false);
+                  setEngagementModal('weekly');
+                }}
+              />
+              <EngagementHubCard
+                uid={currentUser?.uid || 'local'}
+                totalPoints={totalJoyPointsEarned}
+                streakDays={streakDays}
+                quizzesCompletedCount={completedQuizIds.length}
+                seniorMode={effectiveUrdu}
+                onOpenModal={(tab) => {
+                  setShowHomeStatsSheet(false);
+                  setEngagementModal(tab);
+                }}
+                onOpenLearn={() => {
+                  setShowHomeStatsSheet(false);
+                  handleOpenLearn('daily_quiz', 'browse');
+                }}
+              />
+              {appSettings.features.enableSponsorsSection && (
+                <SponsorSection
+                  seniorMode={effectiveUrdu}
+                  onOpenAdvertiseModal={() => {
+                    setShowHomeStatsSheet(false);
+                    setShowAdvertiseModal(true);
+                  }}
+                />
+              )}
+              <AdBannerSlot
+                placement="home"
+                variant="adaptive_banner"
+                userEmail={currentUser?.email}
+                hasAdFree={hasAdFree}
+                seniorMode={effectiveUrdu}
+              />
+            </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Daily Fun Missions (Quiz Battle, Picture Puzzle, Brain Challenge) Modal */}
       <DailyMissionsModal

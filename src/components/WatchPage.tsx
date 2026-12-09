@@ -40,6 +40,7 @@ import {
   Copyright,
 } from 'lucide-react';
 import { AppUser, VideoContent } from '../types';
+import { createCategoryPosterDataUrl } from '../utils/posterSvg';
 import {
   WATCH_PAGE_VIDEOS,
   DEFAULT_FALLBACK_VIDEO_STREAM,
@@ -140,8 +141,10 @@ export interface WatchFeedVideo {
 
 const SAVED_PLAYLIST_KEY = 'joyearn_saved_vlogs_playlist';
 const REPORTED_VIDEOS_KEY = 'joyearn_reported_watch_videos';
-const DEFAULT_THUMBNAIL_FALLBACK =
-  'https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=800&auto=format&fit=crop&q=80';
+const DEFAULT_THUMBNAIL_FALLBACK = createCategoryPosterDataUrl({
+  label: 'JoyEarn Entertainment',
+  sublabel: 'Creator Video Showcase',
+});
 
 // Featured real playable videos matching the exact JoyEarn Vlogs feed experience
 export const FEATURED_VLOG_FEED_VIDEOS: WatchFeedVideo[] = [
@@ -153,8 +156,7 @@ export const FEATURED_VLOG_FEED_VIDEOS: WatchFeedVideo[] = [
     viewsLabel: '245K views',
     uploadedAtLabel: '1 day ago',
     duration: '12:45',
-    thumbnail:
-      'https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=900&auto=format&fit=crop&q=85',
+    thumbnail: createCategoryPosterDataUrl({ label: 'Mini Vlogs', sublabel: 'Northern Areas Travel Vlog' }),
     summary:
       'A scenic mountain lake adventure through lush valleys, crisp alpine trails, and peaceful northern vistas.',
     points: 25,
@@ -171,8 +173,7 @@ export const FEATURED_VLOG_FEED_VIDEOS: WatchFeedVideo[] = [
     viewsLabel: '189K views',
     uploadedAtLabel: '3 days ago',
     duration: '15:20',
-    thumbnail:
-      'https://images.unsplash.com/photo-1519389950473-47ba0277781c?w=900&auto=format&fit=crop&q=85',
+    thumbnail: createCategoryPosterDataUrl({ label: 'Creative Activities', sublabel: 'Daily Study & Fun Routine' }),
     summary:
       'Cozy desk setup, productive study sessions, creative breaks, and evening wind-down inspiration.',
     points: 25,
@@ -189,8 +190,7 @@ export const FEATURED_VLOG_FEED_VIDEOS: WatchFeedVideo[] = [
     viewsLabel: '320K views',
     uploadedAtLabel: '5 days ago',
     duration: '14:12',
-    thumbnail:
-      'https://images.unsplash.com/photo-1511895426328-dc8714191300?w=900&auto=format&fit=crop&q=85',
+    thumbnail: createCategoryPosterDataUrl({ label: 'Family Fun', sublabel: 'Happiness Family Vlog' }),
     summary:
       'Warm family picnic in the sunny park, laughter, nature walks, and joyful everyday memories.',
     points: 25,
@@ -207,8 +207,7 @@ export const FEATURED_VLOG_FEED_VIDEOS: WatchFeedVideo[] = [
     viewsLabel: '412K views',
     uploadedAtLabel: '1 week ago',
     duration: '09:56',
-    thumbnail:
-      'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=900&auto=format&fit=crop&q=85',
+    thumbnail: createCategoryPosterDataUrl({ label: 'Viral Short Clips', sublabel: 'Forest Friends Comedy Short' }),
     summary:
       'Heartwarming open-source animated short packed with lighthearted comedy and wholesome adventure.',
     points: 30,
@@ -2608,13 +2607,13 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                       onClick={() => handleSelectVideo(video)}
                       className="block w-full text-left"
                     >
-                      <h2 className="text-[15px] font-bold text-slate-900 leading-[1.3] line-clamp-2">
+                      <span className="block text-[15px] font-bold text-slate-900 leading-[1.3] line-clamp-2">
                         {video.title}
-                      </h2>
+                      </span>
                       {video.summary && (
-                        <p className="text-xs text-slate-600 mt-0.5 line-clamp-2 leading-snug">
+                        <span className="block text-xs text-slate-600 mt-0.5 line-clamp-2 leading-snug">
                           {video.summary}
-                        </p>
+                        </span>
                       )}
                     </button>
                     <p className="text-[12px] text-slate-500 mt-1 truncate">

@@ -28,17 +28,32 @@ import {
   Sliders,
   ShieldAlert,
   Ban,
-  Users
+  Users,
+  Sparkles,
+  BadgeCheck,
+  TrendingUp,
 } from 'lucide-react';
 import {
   VlogItem,
+  PlatformAnnouncement,
   getAdminPendingVlogs,
   getAdminReportedVlogs,
+  getApprovedVlogs,
   approveVlog,
   rejectVlog,
   deleteVlog,
   blockCreatorGlobally,
+  submitVlog,
+  fetchPlatformAnnouncements,
+  adminPublishAnnouncement,
+  adminToggleCreatorVerification,
+  adminUpdateEntertainmentVlog,
 } from '../services/vlogService';
+import {
+  FUNNY_ENTERTAINMENT_CATEGORIES,
+  mapEntertainmentCategoryToVlogCategory,
+} from '../data/entertainmentCategories';
+import { apiFetch } from '../services/platformApiService';
 import {
   adMobManager,
   TodayAdImpressions,
@@ -139,9 +154,30 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
     | 'learn'
     | 'rotation'
     | 'vlogs'
+    | 'entertainment_cms'
     | 'enquiries'
     | 'revenue_target'
   >('withdrawals');
+
+  // Entertainment CMS State (placed strictly before early return)
+  const [cmsVideos, setCmsVideos] = useState<VlogItem[]>([]);
+  const [cmsLoading, setCmsLoading] = useState(false);
+  const [cmsNotice, setCmsNotice] = useState<string | null>(null);
+  const [cmsTitle, setCmsTitle] = useState('');
+  const [cmsMediaUrl, setCmsMediaUrl] = useState('');
+  const [cmsEntCategory, setCmsEntCategory] = useState<string>(FUNNY_ENTERTAINMENT_CATEGORIES[0]);
+  const [cmsFeatured, setCmsFeatured] = useState(true);
+  const [cmsTrending, setCmsTrending] = useState(true);
+  const [cmsPublishing, setCmsPublishing] = useState(false);
+  const [verifyUidInput, setVerifyUidInput] = useState('');
+  const [verifyCreatorFlag, setVerifyCreatorFlag] = useState(true);
+  const [announcementTitle, setAnnouncementTitle] = useState('');
+  const [announcementBody, setAnnouncementBody] = useState('');
+  const [announcements, setAnnouncements] = useState<PlatformAnnouncement[]>([]);
+  const [moderationQueue, setModerationQueue] = useState<{
+    reports?: Array<{ id: string; reason?: string; vlogId?: string; status?: string; createdAt?: string }>;
+    appeals?: Array<{ id: string; vlogId?: string; reason?: string; status?: string; createdAt?: string }>;
+  }>({});
 
   // Admin Vlogs Moderation State
   const [pendingVlogs, setPendingVlogs] = useState<VlogItem[]>([]);
@@ -152,6 +188,24 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
   const [vlogSubTab, setVlogSubTab] = useState<'pending' | 'reported'>('pending');
   const [confirmDeleteVlogId, setConfirmDeleteVlogId] = useState<string | null>(null);
   const [confirmBlockCreatorUid, setConfirmBlockCreatorUid] = useState<string | null>(null);
+
+  const loadEntertainmentCmsData = async () => {
+    setCmsLoading(true);
+    try {
+      const [approved, anns, modRes] = await Promise.all([
+        getApprovedVlogs(),
+        fetchPlatformAnnouncements(),
+        apiFetch<{ reports?: any[]; appeals?: any[] }>('/api/v1/admin/moderation', { requireAuth: true }),
+      ]);
+      setCmsVideos(approved || []);
+      setAnnouncements(anns || []);
+      if (modRes.ok && modRes.data) {
+        setModerationQueue(modRes.data);
+      }
+    } finally {
+      setCmsLoading(false);
+    }
+  };
 
   // Revenue Target & Real Business P&L State
   const [dailyRevTarget, setDailyRevTarget] = useState<number>(100);
@@ -1109,6 +1163,22 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
             <Video className="w-3.5 h-3.5" />
             <span>Vlogs ({pendingVlogs.length})</span>
           </button>
+
+          <button
+            onClick={() => {
+              soundService.playClick();
+              void loadEntertainmentCmsData();
+              setActiveAdminTab('entertainment_cms');
+            }}
+            className={`px-3.5 py-3 text-center transition-all flex items-center justify-center gap-1.5 border-b-2 shrink-0 ${
+              activeAdminTab === 'entertainment_cms'
+                ? 'border-pink-500 text-pink-400 bg-slate-800/90 font-black'
+                : 'border-transparent text-slate-400 hover:text-white'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5 text-pink-400" />
+            <span>🎭 Entertainment CMS</span>
+          </button>
         </div>
 
         {/* MONTHLY POOL & NET REVENUE CONTROLS (Always visible in Admin portal) */}
@@ -1684,7 +1754,7 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
                     </label>
                     <input
                       type="url"
-                      placeholder="https://images.unsplash.com/..."
+                      placeholder="https://example.com/sponsor-banner.jpg"
                       value={adForm.imageUrl}
                       onChange={(e) => setAdForm({ ...adForm, imageUrl: e.target.value })}
                       className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-hidden focus:border-amber-500 text-xs font-mono"
@@ -3040,6 +3110,345 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
                     </div>
                   ))
                 )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ENTERTAINMENT & FUNNY WORLD CMS TAB */}
+        {activeAdminTab === 'entertainment_cms' && (
+          <div className="flex-1 overflow-y-auto p-4 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h4 className="font-black text-sm text-white flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-pink-400" />
+                  <span>JoyEarn Entertainment &amp; Funny World CMS</span>
+                </h4>
+                <p className="text-[11px] text-slate-400">
+                  Publish comedy videos across all 15 categories, toggle Featured/Trending, verify creators &amp; post announcements.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadEntertainmentCmsData()}
+                disabled={cmsLoading}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold flex items-center gap-1.5 shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${cmsLoading ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            {cmsNotice && (
+              <div className="p-2.5 rounded-xl bg-pink-950/80 border border-pink-500/40 text-pink-200 text-xs font-bold flex items-center justify-between">
+                <span>{cmsNotice}</span>
+                <button type="button" onClick={() => setCmsNotice(null)} className="text-xs ml-2">
+                  ✕
+                </button>
+              </div>
+            )}
+
+            {/* Publish Direct Funny/Entertainment Video */}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!cmsTitle.trim() || !cmsMediaUrl.trim()) {
+                  setCmsNotice('Enter a video title and playable MP4/WebM or YouTube URL.');
+                  return;
+                }
+                setCmsPublishing(true);
+                try {
+                  const isYt = cmsMediaUrl.includes('youtube.com') || cmsMediaUrl.includes('youtu.be');
+                  const ytId = isYt ? extractYouTubeId(cmsMediaUrl.trim()) || undefined : undefined;
+                  const res = await submitVlog({
+                    uid: 'joyearn_official',
+                    creatorName: 'JoyEarn Entertainment Official',
+                    creatorPhotoURL: '/icon.svg',
+                    title: cmsTitle.trim(),
+                    description: `${cmsEntCategory} • Featured Entertainment Clip`,
+                    category: mapEntertainmentCategoryToVlogCategory(cmsEntCategory),
+                    entertainmentCategory: cmsEntCategory,
+                    videoType: ytId ? 'youtube' : 'upload',
+                    videoUrl: ytId ? undefined : cmsMediaUrl.trim(),
+                    videoId: ytId,
+                    visibility: 'public',
+                    isShort: true,
+                  });
+                  if (res.success && res.vlog) {
+                    await adminUpdateEntertainmentVlog(res.vlog.id, {
+                      isFeatured: cmsFeatured,
+                      isTrending: cmsTrending,
+                      entertainmentCategory: cmsEntCategory,
+                    });
+                    setCmsTitle('');
+                    setCmsMediaUrl('');
+                    setCmsNotice(`Published "${res.vlog.title}" to ${cmsEntCategory}!`);
+                    await loadEntertainmentCmsData();
+                  } else {
+                    setCmsNotice(res.error || 'Failed to publish video.');
+                  }
+                } finally {
+                  setCmsPublishing(false);
+                }
+              }}
+              className="bg-slate-800/80 border border-slate-700 rounded-2xl p-3.5 space-y-2.5"
+            >
+              <h5 className="text-xs font-black text-pink-300 uppercase">
+                Publish Funny / Entertainment Clip (15 Categories)
+              </h5>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={cmsTitle}
+                  onChange={(e) => setCmsTitle(e.target.value)}
+                  placeholder="Clip title (e.g. Desi Tea Time Comedy)"
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                />
+                <select
+                  value={cmsEntCategory}
+                  onChange={(e) => setCmsEntCategory(e.target.value)}
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white"
+                >
+                  {FUNNY_ENTERTAINMENT_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      🎭 {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <input
+                type="url"
+                value={cmsMediaUrl}
+                onChange={(e) => setCmsMediaUrl(e.target.value)}
+                placeholder="Direct HTTPS MP4/WebM or YouTube URL..."
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono"
+              />
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div className="flex items-center gap-3 text-xs">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={cmsFeatured}
+                      onChange={(e) => setCmsFeatured(e.target.checked)}
+                    />
+                    <span className="font-bold text-amber-300">Featured</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={cmsTrending}
+                      onChange={(e) => setCmsTrending(e.target.checked)}
+                    />
+                    <span className="font-bold text-pink-300">Trending</span>
+                  </label>
+                </div>
+                <button
+                  type="submit"
+                  disabled={cmsPublishing}
+                  className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 text-white text-xs font-black disabled:opacity-50"
+                >
+                  {cmsPublishing ? 'Publishing...' : 'Publish to Feed'}
+                </button>
+              </div>
+            </form>
+
+            {/* Creator Verification + Announcements Row */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="bg-slate-800/80 border border-slate-700 rounded-2xl p-3 space-y-2">
+                <h5 className="text-xs font-black text-sky-300 flex items-center gap-1">
+                  <BadgeCheck className="w-4 h-4" />
+                  <span>Verify Creator Account</span>
+                </h5>
+                <input
+                  type="text"
+                  value={verifyUidInput}
+                  onChange={(e) => setVerifyUidInput(e.target.value)}
+                  placeholder="Creator UID..."
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white font-mono"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs flex items-center gap-1.5 text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={verifyCreatorFlag}
+                      onChange={(e) => setVerifyCreatorFlag(e.target.checked)}
+                    />
+                    <span>Verified Badge</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!verifyUidInput.trim()) return;
+                      const ok = await adminToggleCreatorVerification(verifyUidInput.trim(), verifyCreatorFlag);
+                      setCmsNotice(
+                        ok
+                          ? `Creator ${verifyUidInput.trim()} ${verifyCreatorFlag ? 'verified' : 'unverified'}.`
+                          : 'Creator verification requires live backend auth.'
+                      );
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-black"
+                  >
+                    Apply
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-slate-800/80 border border-slate-700 rounded-2xl p-3 space-y-2">
+                <h5 className="text-xs font-black text-purple-300 flex items-center gap-1">
+                  <Megaphone className="w-4 h-4" />
+                  <span>Platform Announcement</span>
+                </h5>
+                <input
+                  type="text"
+                  value={announcementTitle}
+                  onChange={(e) => setAnnouncementTitle(e.target.value)}
+                  placeholder="Headline..."
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white"
+                />
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={announcementBody}
+                    onChange={(e) => setAnnouncementBody(e.target.value)}
+                    placeholder="Announcement text..."
+                    className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!announcementTitle.trim() || !announcementBody.trim()) return;
+                      const saved = await adminPublishAnnouncement({
+                        title: announcementTitle.trim(),
+                        message: announcementBody.trim(),
+                      });
+                      if (saved.ok) {
+                        setAnnouncementTitle('');
+                        setAnnouncementBody('');
+                        setCmsNotice('Live announcement published to Home feed!');
+                        await loadEntertainmentCmsData();
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-black shrink-0"
+                  >
+                    Post
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Active Announcements */}
+            {announcements.length > 0 && (
+              <div className="bg-slate-800/60 border border-slate-700 rounded-2xl p-3 space-y-2">
+                <h5 className="text-xs font-black text-white">Live Announcements ({announcements.length})</h5>
+                {announcements.map((a) => (
+                  <div key={a.id} className="flex items-center justify-between gap-2 text-xs bg-slate-900 p-2 rounded-xl border border-slate-800">
+                    <div className="min-w-0">
+                      <strong className="text-pink-300">{a.title}:</strong>{' '}
+                      <span className="text-slate-300">{a.message}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiFetch(`/api/v1/admin/announcements/${encodeURIComponent(a.id)}`, {
+                          method: 'DELETE',
+                          requireAuth: true,
+                        });
+                        await loadEntertainmentCmsData();
+                      }}
+                      className="text-rose-400 hover:text-rose-300 p-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Published Entertainment Videos Management */}
+            <div className="space-y-2">
+              <h5 className="text-xs font-black text-white flex items-center gap-1.5">
+                <TrendingUp className="w-4 h-4 text-pink-400" />
+                <span>Manage Live Entertainment Videos ({cmsVideos.length})</span>
+              </h5>
+              {cmsVideos.slice(0, 25).map((v) => (
+                <div
+                  key={v.id}
+                  className="bg-slate-900 border border-slate-800 rounded-2xl p-2.5 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="font-black text-white truncate">{v.title}</p>
+                    <p className="text-[10px] text-slate-400 truncate">
+                      {v.entertainmentCategory || v.category} • {v.creatorName} • {v.viewCount || 0} views
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await adminUpdateEntertainmentVlog(v.id, { isFeatured: !v.isFeatured });
+                        setCmsVideos((prev) =>
+                          prev.map((item) => (item.id === v.id ? { ...item, isFeatured: !item.isFeatured } : item))
+                        );
+                      }}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-black border ${
+                        v.isFeatured
+                          ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                          : 'bg-slate-800 border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      ★ Featured
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await adminUpdateEntertainmentVlog(v.id, { isTrending: !v.isTrending });
+                        setCmsVideos((prev) =>
+                          prev.map((item) => (item.id === v.id ? { ...item, isTrending: !item.isTrending } : item))
+                        );
+                      }}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-black border ${
+                        v.isTrending
+                          ? 'bg-pink-500/20 border-pink-400 text-pink-300'
+                          : 'bg-slate-800 border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      🔥 Trending
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await adminUpdateEntertainmentVlog(v.id, {
+                          visibility: v.visibility === 'private' ? 'public' : 'private',
+                        });
+                        setCmsVideos((prev) =>
+                          prev.map((item) =>
+                            item.id === v.id
+                              ? { ...item, visibility: item.visibility === 'private' ? 'public' : 'private' }
+                              : item
+                          )
+                        );
+                      }}
+                      className="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-800 border border-slate-700 text-slate-200"
+                    >
+                      {v.visibility === 'private' ? 'Hidden' : 'Public'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Moderation Appeals / Reports Summary */}
+            {((moderationQueue.reports && moderationQueue.reports.length > 0) ||
+              (moderationQueue.appeals && moderationQueue.appeals.length > 0)) && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-1.5 text-xs">
+                <h5 className="font-black text-amber-300">
+                  Safety Queue: {moderationQueue.reports?.length || 0} reports • {moderationQueue.appeals?.length || 0} appeals
+                </h5>
+                {moderationQueue.appeals?.slice(0, 5).map((ap) => (
+                  <p key={ap.id} className="text-[11px] text-slate-300">
+                    Appeal on {ap.vlogId}: {ap.reason} ({ap.status})
+                  </p>
+                ))}
               </div>
             )}
           </div>

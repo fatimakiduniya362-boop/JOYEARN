@@ -1345,6 +1345,15 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                   />
                 </div>
               )}
+              {displayedVlogs.length === 0 && (
+                <AdBannerSlot
+                  placement="vlogs"
+                  variant="adaptive_banner"
+                  userEmail={currentUser?.email}
+                  hasAdFree={hasAdFree}
+                  seniorMode={seniorMode}
+                />
+              )}
             </div>
           )}
 
@@ -1420,13 +1429,13 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                         onClick={handleLaunchCamera}
                         className="p-3.5 bg-gradient-to-r from-[#ff1b8d] to-[#ec0078] hover:brightness-105 rounded-2xl flex items-center gap-3 text-left tap-bounce transition-all disabled:opacity-50 shadow-md"
                       >
-                        <div className="w-10 h-10 rounded-xl bg-white/20 text-white flex items-center justify-center shrink-0">
+                        <span className="w-10 h-10 rounded-xl bg-white/20 text-white flex items-center justify-center shrink-0">
                           <Video className="w-5 h-5" />
-                        </div>
-                        <div className="min-w-0">
-                          <h6 className="font-black text-xs text-white">Record Video</h6>
-                          <p className="text-[10px] text-pink-100">Open live camera</p>
-                        </div>
+                        </span>
+                        <span className="min-w-0 block">
+                          <span className="block font-black text-xs text-white">Record Video</span>
+                          <span className="block text-[10px] text-pink-100">Open live camera</span>
+                        </span>
                       </button>
                     )}
 
@@ -1439,13 +1448,13 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                       }}
                       className="p-3.5 bg-slate-900 hover:bg-slate-850 border border-slate-750 hover:border-pink-500/50 rounded-2xl flex items-center gap-3 text-left tap-bounce transition-all disabled:opacity-50"
                     >
-                      <div className="w-10 h-10 rounded-xl bg-pink-500/10 border border-pink-500/20 text-pink-400 flex items-center justify-center shrink-0">
+                      <span className="w-10 h-10 rounded-xl bg-pink-500/10 border border-pink-500/20 text-pink-400 flex items-center justify-center shrink-0">
                         <Upload className="w-5 h-5" />
-                      </div>
-                      <div className="min-w-0">
-                        <h6 className="font-black text-xs text-white">Choose from Gallery</h6>
-                        <p className="text-[10px] text-slate-400">Pick video from device</p>
-                      </div>
+                      </span>
+                      <span className="min-w-0 block">
+                        <span className="block font-black text-xs text-white">Choose from Gallery</span>
+                        <span className="block text-[10px] text-slate-400">Pick video from device</span>
+                      </span>
                     </button>
                   </div>
                 )}

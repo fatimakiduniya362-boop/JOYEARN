@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Calendar,
   Award,
@@ -15,6 +16,7 @@ import {
   Edit3,
   Check
 } from 'lucide-react';
+import { AnimatedNumber } from './AnimatedNumber';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';
 import { MilestoneComponent, STREAK_MILESTONES } from './MilestoneComponent';
@@ -83,6 +85,7 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
   transactions = [],
 }) => {
   const { light, success } = useHaptics();
+  const shouldReduceMotion = Boolean(useReducedMotion());
   const [activeTab, setActiveTab] = useState<'overview' | 'milestones' | 'breakdown' | 'history'>('overview');
 
   // Inline username editing
@@ -145,8 +148,18 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
   const unlockedMilestonesCount = STREAK_MILESTONES.filter((m) => streakDays >= m.streakDaysRequired).length;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3">
-      <div className="bg-white rounded-3xl w-full max-w-md max-h-[92vh] flex flex-col shadow-2xl overflow-hidden border-4 border-emerald-300">
+    <motion.div
+      initial={shouldReduceMotion ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.18 }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3"
+    >
+      <motion.div
+        initial={shouldReduceMotion ? false : { opacity: 0, y: 20, scale: 0.96 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+        className="bg-white rounded-3xl w-full max-w-md max-h-[92vh] flex flex-col shadow-2xl overflow-hidden border-4 border-emerald-300"
+      >
         {/* Header */}
         <div className="bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-700 p-4 text-white flex items-center justify-between shrink-0 shadow-md">
           <div className="flex items-center gap-2.5">
@@ -162,16 +175,17 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
               </p>
             </div>
           </div>
-          <button
+          <motion.button
+            whileTap={shouldReduceMotion ? undefined : { scale: 0.9 }}
             onClick={() => {
               soundService.playClick();
               onClose();
             }}
-            className="w-8 h-8 rounded-full bg-white/20 hover:bg-white/30 flex items-center justify-center text-white font-bold tap-bounce shadow-xs"
+            className="w-8 h-8 rounded-full bg-white/20 hover:bg-white/30 flex items-center justify-center text-white font-bold shadow-xs"
             title="Close Dashboard"
           >
             ✕
-          </button>
+          </motion.button>
         </div>
 
         {/* Navigation Tabs */}
@@ -182,14 +196,21 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
               light();
               setActiveTab('overview');
             }}
-            className={`flex-1 py-2.5 text-center transition-all flex items-center justify-center gap-1 border-b-2 ${
+            className={`relative flex-1 py-2.5 text-center transition-colors flex items-center justify-center gap-1 ${
               activeTab === 'overview'
-                ? 'border-emerald-600 text-emerald-800 bg-white font-black'
-                : 'border-transparent text-gray-500 hover:text-gray-900'
+                ? 'text-emerald-800 bg-white font-black'
+                : 'text-gray-500 hover:text-gray-900'
             }`}
           >
             <TrendingUp className="w-3.5 h-3.5" />
             <span>{seniorMode ? 'جائزہ' : 'Overview'}</span>
+            {activeTab === 'overview' && (
+              <motion.span
+                layoutId={shouldReduceMotion ? undefined : 'personalDashTabIndicator'}
+                transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                className="absolute bottom-0 inset-x-1 h-0.5 bg-emerald-600 rounded-full"
+              />
+            )}
           </button>
 
           <button
@@ -198,10 +219,10 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
               light();
               setActiveTab('milestones');
             }}
-            className={`flex-1 py-2.5 text-center transition-all flex items-center justify-center gap-1 border-b-2 ${
+            className={`relative flex-1 py-2.5 text-center transition-colors flex items-center justify-center gap-1 ${
               activeTab === 'milestones'
-                ? 'border-emerald-600 text-emerald-800 bg-white font-black'
-                : 'border-transparent text-gray-500 hover:text-gray-900'
+                ? 'text-emerald-800 bg-white font-black'
+                : 'text-gray-500 hover:text-gray-900'
             }`}
           >
             <Award className="w-3.5 h-3.5 text-amber-500" />
@@ -209,6 +230,13 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
             <span className="text-[9px] bg-amber-400 text-slate-950 px-1 rounded-full font-black">
               {unlockedMilestonesCount}
             </span>
+            {activeTab === 'milestones' && (
+              <motion.span
+                layoutId={shouldReduceMotion ? undefined : 'personalDashTabIndicator'}
+                transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                className="absolute bottom-0 inset-x-1 h-0.5 bg-emerald-600 rounded-full"
+              />
+            )}
           </button>
 
           <button
@@ -217,14 +245,21 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
               light();
               setActiveTab('breakdown');
             }}
-            className={`flex-1 py-2.5 text-center transition-all flex items-center justify-center gap-1 border-b-2 ${
+            className={`relative flex-1 py-2.5 text-center transition-colors flex items-center justify-center gap-1 ${
               activeTab === 'breakdown'
-                ? 'border-emerald-600 text-emerald-800 bg-white font-black'
-                : 'border-transparent text-gray-500 hover:text-gray-900'
+                ? 'text-emerald-800 bg-white font-black'
+                : 'text-gray-500 hover:text-gray-900'
             }`}
           >
             <Target className="w-3.5 h-3.5" />
             <span>{seniorMode ? 'بریک ڈاؤن' : 'Breakdown'}</span>
+            {activeTab === 'breakdown' && (
+              <motion.span
+                layoutId={shouldReduceMotion ? undefined : 'personalDashTabIndicator'}
+                transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                className="absolute bottom-0 inset-x-1 h-0.5 bg-emerald-600 rounded-full"
+              />
+            )}
           </button>
 
           <button
@@ -233,25 +268,46 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
               light();
               setActiveTab('history');
             }}
-            className={`flex-1 py-2.5 text-center transition-all flex items-center justify-center gap-1 border-b-2 ${
+            className={`relative flex-1 py-2.5 text-center transition-colors flex items-center justify-center gap-1 ${
               activeTab === 'history'
-                ? 'border-emerald-600 text-emerald-800 bg-white font-black'
-                : 'border-transparent text-gray-500 hover:text-gray-900'
+                ? 'text-emerald-800 bg-white font-black'
+                : 'text-gray-500 hover:text-gray-900'
             }`}
           >
             <Clock className="w-3.5 h-3.5" />
             <span>{seniorMode ? 'تاریخچہ' : 'History'}</span>
+            {activeTab === 'history' && (
+              <motion.span
+                layoutId={shouldReduceMotion ? undefined : 'personalDashTabIndicator'}
+                transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                className="absolute bottom-0 inset-x-1 h-0.5 bg-emerald-600 rounded-full"
+              />
+            )}
           </button>
         </div>
 
         {/* Content Body */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          <AnimatePresence mode="wait">
           {/* TAB 1: OVERVIEW */}
           {activeTab === 'overview' && (
-            <>
+            <motion.div
+              key="overview"
+              initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={shouldReduceMotion ? undefined : { opacity: 0, y: -6 }}
+              transition={{ duration: 0.2 }}
+              className="space-y-4"
+            >
               {/* User Standing & Balance Hero Card */}
               <div className="bg-gradient-to-br from-emerald-500 via-teal-600 to-emerald-700 text-white rounded-3xl p-4 shadow-lg relative overflow-hidden">
                 <div className="absolute right-0 top-0 translate-x-4 -translate-y-4 w-32 h-32 bg-white/10 rounded-full blur-xl pointer-events-none" />
+                {!shouldReduceMotion && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/15 to-transparent animate-arcade-gold-shine"
+                  />
+                )}
 
                 <div className="flex items-center justify-between mb-3 relative z-10">
                   <div className="flex items-center gap-2.5">
@@ -317,21 +373,26 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
                     </span>
                     <div className="text-2xl sm:text-3xl font-black text-amber-300 flex items-center gap-1.5 mt-0.5">
                       <Star className="w-6 h-6 fill-amber-300 text-amber-300 shrink-0" />
-                      <span>{currentPoints.toLocaleString()}</span>
+                      <AnimatedNumber
+                        value={currentPoints}
+                        reducedMotion={shouldReduceMotion}
+                        className="tabular-nums"
+                      />
                       <span className="text-xs font-bold text-white opacity-90">Pts</span>
                     </div>
                   </div>
 
-                  <button
+                  <motion.button
+                    whileTap={shouldReduceMotion ? undefined : { scale: 0.94 }}
                     onClick={() => {
                       soundService.playClick();
                       onOpenWallet();
                     }}
-                    className="px-3 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs rounded-xl shadow-md tap-bounce flex items-center gap-1"
+                    className="px-3 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs rounded-xl shadow-md flex items-center gap-1"
                   >
                     <ShoppingBag className="w-3.5 h-3.5" />
                     <span>{seniorMode ? 'اسٹور' : 'Perks & Store'}</span>
-                  </button>
+                  </motion.button>
                 </div>
 
                 {/* Rewards & Wallet Notice */}
@@ -342,13 +403,14 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
               </div>
 
               {/* STREAK LEADERBOARD TRIGGER BUTTON */}
-              <button
+              <motion.button
                 type="button"
+                whileTap={shouldReduceMotion ? undefined : { scale: 0.97 }}
                 onClick={() => {
                   soundService.playClick();
                   setShowStreakLeaderboard(true);
                 }}
-                className="w-full py-3 px-4 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 hover:from-amber-600 hover:to-rose-600 text-white font-black rounded-2xl text-xs shadow-md tap-bounce flex items-center justify-between group"
+                className="w-full py-3 px-4 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 hover:from-amber-600 hover:to-rose-600 text-white font-black rounded-2xl text-xs shadow-md flex items-center justify-between group"
               >
                 <div className="flex items-center gap-2.5">
                   <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center text-lg">
@@ -367,7 +429,7 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
                   <span>View Standings</span>
                   <ChevronRight className="w-3.5 h-3.5" />
                 </div>
-              </button>
+              </motion.button>
 
               {/* DailyGoalTracker: 7-Day Streak Calendar & 5-Activity Daily Goal */}
               <DailyGoalTracker
@@ -586,16 +648,18 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
                     </div>
 
                     {!claimedMilestoneIds?.includes('weekly_consistency') ? (
-                      <button
+                      <motion.button
+                        whileTap={shouldReduceMotion ? undefined : { scale: 0.94 }}
+                        whileHover={shouldReduceMotion ? undefined : { scale: 1.03 }}
                         onClick={() => {
                           soundService.playFanfare();
                           onTriggerConfetti?.();
                           onClaimMilestone?.('weekly_consistency', 500, 'Weekly Consistency');
                         }}
-                        className="px-3 py-1.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-slate-950 font-black text-xs rounded-xl shadow-md tap-bounce animate-pulse"
+                        className="px-3 py-1.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-slate-950 font-black text-xs rounded-xl shadow-md"
                       >
                         Claim 500 Pts
-                      </button>
+                      </motion.button>
                     ) : (
                       <span className="px-2.5 py-1 bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-bold text-xs rounded-lg border border-emerald-300">
                         Achieved 🎖️
@@ -669,16 +733,18 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
                     </div>
 
                     {!claimedMilestoneIds?.includes('daily_5goal_30') ? (
-                      <button
+                      <motion.button
+                        whileTap={shouldReduceMotion ? undefined : { scale: 0.94 }}
+                        whileHover={shouldReduceMotion ? undefined : { scale: 1.03 }}
                         onClick={() => {
                           soundService.playFanfare();
                           onTriggerConfetti?.();
                           onClaimMilestone?.('daily_5goal_30', 2500, '30-Day 5/5 Goal Perfection');
                         }}
-                        className="px-3 py-1.5 bg-gradient-to-r from-amber-500 to-yellow-400 hover:brightness-110 text-slate-950 font-black text-xs rounded-xl shadow-md tap-bounce animate-pulse"
+                        className="px-3 py-1.5 bg-gradient-to-r from-amber-500 to-yellow-400 hover:brightness-110 text-slate-950 font-black text-xs rounded-xl shadow-md"
                       >
                         Claim 2,500 Pts
-                      </button>
+                      </motion.button>
                     ) : (
                       <span className="px-2.5 py-1 bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-bold text-xs rounded-lg border border-emerald-300">
                         Achieved 👑
@@ -814,26 +880,41 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
                   </button>
                 )}
               </div>
-            </>
+            </motion.div>
           )}
 
           {/* TAB 2: MILESTONES (STREAK BADGES & LOCKED ITEMS) */}
           {activeTab === 'milestones' && (
-            <MilestoneComponent
-              currentStreakDays={streakDays}
-              completedActivitiesCount={completedActivitiesCount}
-              seniorMode={seniorMode}
-              onClaimMilestone={(id, pts, title) => {
-                onClaimMilestone?.(id, pts, title);
-              }}
-              claimedMilestoneIds={claimedMilestoneIds}
-              onTriggerConfetti={onTriggerConfetti}
-            />
+            <motion.div
+              key="milestones"
+              initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={shouldReduceMotion ? undefined : { opacity: 0, y: -6 }}
+              transition={{ duration: 0.2 }}
+            >
+              <MilestoneComponent
+                currentStreakDays={streakDays}
+                completedActivitiesCount={completedActivitiesCount}
+                seniorMode={seniorMode}
+                onClaimMilestone={(id, pts, title) => {
+                  onClaimMilestone?.(id, pts, title);
+                }}
+                claimedMilestoneIds={claimedMilestoneIds}
+                onTriggerConfetti={onTriggerConfetti}
+              />
+            </motion.div>
           )}
 
           {/* TAB 3: BREAKDOWN */}
           {activeTab === 'breakdown' && (
-            <div className="space-y-4">
+            <motion.div
+              key="breakdown"
+              initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={shouldReduceMotion ? undefined : { opacity: 0, y: -6 }}
+              transition={{ duration: 0.2 }}
+              className="space-y-4"
+            >
               {/* 30-Day Streak Trend Chart */}
               <StreakTrendChart
                 seniorMode={seniorMode}
@@ -868,7 +949,13 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
                     <span className="text-indigo-700 font-black">45% (~{(currentPoints * 0.45).toFixed(0)} Pts)</span>
                   </div>
                   <div className="w-full bg-slate-200 h-2.5 rounded-full overflow-hidden">
-                    <div className="bg-indigo-600 h-full rounded-full" style={{ width: '45%' }} />
+                    <motion.div
+                      initial={shouldReduceMotion ? false : { scaleX: 0 }}
+                      animate={{ scaleX: 1 }}
+                      transition={{ duration: 0.45, ease: 'easeOut' }}
+                      className="bg-indigo-600 h-full rounded-full origin-left"
+                      style={{ width: '45%' }}
+                    />
                   </div>
                 </div>
 
@@ -881,7 +968,13 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
                     <span className="text-rose-700 font-black">25% (~{(currentPoints * 0.25).toFixed(0)} Pts)</span>
                   </div>
                   <div className="w-full bg-slate-200 h-2.5 rounded-full overflow-hidden">
-                    <div className="bg-rose-500 h-full rounded-full" style={{ width: '25%' }} />
+                    <motion.div
+                      initial={shouldReduceMotion ? false : { scaleX: 0 }}
+                      animate={{ scaleX: 1 }}
+                      transition={{ duration: 0.45, delay: 0.06, ease: 'easeOut' }}
+                      className="bg-rose-500 h-full rounded-full origin-left"
+                      style={{ width: '25%' }}
+                    />
                   </div>
                 </div>
 
@@ -894,7 +987,13 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
                     <span className="text-amber-800 font-black">15% (~{(currentPoints * 0.15).toFixed(0)} Pts)</span>
                   </div>
                   <div className="w-full bg-slate-200 h-2.5 rounded-full overflow-hidden">
-                    <div className="bg-amber-500 h-full rounded-full" style={{ width: '15%' }} />
+                    <motion.div
+                      initial={shouldReduceMotion ? false : { scaleX: 0 }}
+                      animate={{ scaleX: 1 }}
+                      transition={{ duration: 0.45, delay: 0.12, ease: 'easeOut' }}
+                      className="bg-amber-500 h-full rounded-full origin-left"
+                      style={{ width: '15%' }}
+                    />
                   </div>
                 </div>
 
@@ -907,7 +1006,13 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
                     <span className="text-emerald-700 font-black">15% (~{(currentPoints * 0.15).toFixed(0)} Pts)</span>
                   </div>
                   <div className="w-full bg-slate-200 h-2.5 rounded-full overflow-hidden">
-                    <div className="bg-emerald-500 h-full rounded-full" style={{ width: '15%' }} />
+                    <motion.div
+                      initial={shouldReduceMotion ? false : { scaleX: 0 }}
+                      animate={{ scaleX: 1 }}
+                      transition={{ duration: 0.45, delay: 0.18, ease: 'easeOut' }}
+                      className="bg-emerald-500 h-full rounded-full origin-left"
+                      style={{ width: '15%' }}
+                    />
                   </div>
                 </div>
               </div>
@@ -923,12 +1028,19 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
                   <div className="text-[10px] text-emerald-700 font-bold uppercase tracking-wider">Active Streak</div>
                 </div>
               </div>
-            </div>
+            </motion.div>
           )}
 
           {/* TAB 4: HISTORY */}
           {activeTab === 'history' && (
-            <div className="space-y-2.5">
+            <motion.div
+              key="history"
+              initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={shouldReduceMotion ? undefined : { opacity: 0, y: -6 }}
+              transition={{ duration: 0.2 }}
+              className="space-y-2.5"
+            >
               <div className="text-xs font-bold text-slate-600 px-1">
                 Recent Reward Records:
               </div>
@@ -941,8 +1053,14 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
                 </div>
               ) : (
                 <div className="divide-y divide-gray-100 bg-white border border-gray-200 rounded-2xl shadow-xs overflow-hidden">
-                  {recentHistory.map((item) => (
-                    <div key={item.id} className="p-3 flex items-center justify-between gap-2.5 hover:bg-slate-50/80 transition-colors">
+                  {recentHistory.map((item, idx) => (
+                    <motion.div
+                      key={item.id}
+                      initial={shouldReduceMotion ? false : { opacity: 0, x: -6 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      transition={{ duration: 0.18, delay: shouldReduceMotion ? 0 : Math.min(idx * 0.03, 0.24) }}
+                      className="p-3 flex items-center justify-between gap-2.5 hover:bg-slate-50/80 transition-colors"
+                    >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <span className="w-8 h-8 rounded-xl bg-slate-100 flex items-center justify-center text-base shrink-0">
                           {item.icon}
@@ -964,12 +1082,13 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
                       >
                         {item.points >= 0 ? `+${item.points}` : item.points} Pts
                       </span>
-                    </div>
+                    </motion.div>
                   ))}
                 </div>
               )}
-            </div>
+            </motion.div>
           )}
+          </AnimatePresence>
 
           {/* Compact Real Achievements Strip (Cosmetic Only — Zero Fake Earnings) */}
           <div className="mt-4 pt-3 border-t border-pink-100 space-y-2">
@@ -1043,7 +1162,7 @@ export const PersonalDashboardModal: React.FC<PersonalDashboardModalProps> = ({
           userPoints={currentPoints}
           seniorMode={seniorMode}
         />
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 };

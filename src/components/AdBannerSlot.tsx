@@ -8,6 +8,7 @@ export interface AdBannerSlotProps {
   userEmail?: string | null;
   hasAdFree?: boolean;
   seniorMode?: boolean;
+  reserveNativeSpace?: boolean;
 }
 
 interface NativeAssetPayload {
@@ -15,6 +16,7 @@ interface NativeAssetPayload {
   body: string;
   advertiser: string;
   callToAction: string;
+  hasNativeUiAttached?: boolean;
 }
 
 /**
@@ -22,7 +24,7 @@ interface NativeAssetPayload {
  * - Suppressed completely for owner account, Ad-Free mode, disabled config, or offline state.
  * - Uses real Google AdSense (<ins class="adsbygoogle">) when web publisher ID + adsbygoogle exist.
  * - Coordinates real Android AdMob adaptive banner & native assets inside Android WebView / Capacitor.
- * - Reference-counted banner mount/unmount prevents child tab/modal teardown from hiding the active banner.
+ * - Reference-counted banner & native mount/unmount prevents child tab/modal teardown from hiding active ads.
  */
 export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
   placement,
@@ -30,6 +32,7 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
   userEmail = null,
   hasAdFree = false,
   seniorMode = false,
+  reserveNativeSpace = true,
 }) => {
   const adsenseRef = useRef<HTMLModElement | null>(null);
   const pushedRef = useRef(false);
@@ -54,6 +57,8 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
       setNativeAsset(null);
       if (variant === 'adaptive_banner') {
         adMobManager.unregisterBannerMount(bannerToken, placement);
+      } else {
+        adMobManager.unregisterNativeMount(bannerToken, placement);
       }
       return;
     }
@@ -73,6 +78,7 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
           adMobManager.recordAdRequest('banner');
         }
       } else {
+        adMobManager.registerNativeMount(bannerToken, placement);
         adMobManager.transitionSlotState('native', 'loading');
         adMobManager.requestNativeAdAsset().then((res) => {
           if (cancelled) return;
@@ -84,6 +90,7 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
               body: res.body || '',
               advertiser: res.advertiser || 'Google AdMob',
               callToAction: res.callToAction || 'Learn More',
+              hasNativeUiAttached: Boolean(res.hasNativeUiAttached),
             });
             if (!nativeDiag?.formatDiagnostics) {
               adMobManager.recordAdRequest('native');
@@ -122,6 +129,8 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
       pushedRef.current = false;
       if (sdkStatus === 'native_bridge_ready' && variant === 'adaptive_banner') {
         adMobManager.unregisterBannerMount(bannerToken, placement);
+      } else if (sdkStatus === 'native_bridge_ready' && variant === 'native_card') {
+        adMobManager.unregisterNativeMount(bannerToken, placement);
       }
       if (
         (variant === 'adaptive_banner' && adMobManager.getActiveBannerMountCount() === 0) ||
@@ -146,8 +155,18 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
   }
 
   // Native adaptive banners are painted natively by JoyEarnAdsController inside banner_ad_container;
-  // reserve clean bottom spacing without showing placeholder developer text.
+  // reserve clean bottom spacing on scrollable pages (zero extra shift on full-screen Home video feed).
   if (!isWebAdSense && sdkStatus === 'native_bridge_ready' && variant === 'adaptive_banner') {
+    if (!reserveNativeSpace) {
+      return (
+        <div
+          aria-hidden="true"
+          data-ad-placement={placement}
+          data-ad-format={format}
+          className="hidden"
+        />
+      );
+    }
     return (
       <div
         aria-hidden="true"
@@ -158,8 +177,8 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
     );
   }
 
-  // Native card slot renders strictly once real native ad assets have loaded from AdMob.
-  if (!isWebAdSense && variant === 'native_card' && !nativeAsset) {
+  // When Android attached the real NativeAdView inside R.id.native_ad_container, do not draw a duplicate HTML box.
+  if (!isWebAdSense && variant === 'native_card' && (!nativeAsset || nativeAsset.hasNativeUiAttached)) {
     return null;
   }
 

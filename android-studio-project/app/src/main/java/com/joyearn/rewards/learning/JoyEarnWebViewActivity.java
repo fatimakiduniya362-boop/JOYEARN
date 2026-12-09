@@ -53,7 +53,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarnWebChromeClient.FileChooserHost {
 
     protected static final String APP_ORIGIN =
-        "https://ais-pre-yu4imjtkrbbrtd3hcg63dd-498458785197.asia-east1.run.app";
+        "https://joyearn.fatimakiduniya362.workers.dev";
     private static final String BUNDLED_FALLBACK_URL =
         "https://appassets.androidplatform.net/index.html";
 
@@ -132,25 +132,66 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         });
 
     private static final String PREFS_CAMERA_PERM = "joyearn_camera_perm_prefs";
-    private static final String KEY_CAM_REQUESTED = "camera_requested_before";
-    private static final String KEY_CAM_PERM_BLOCKED = "camera_permanently_blocked";
+    private static final String KEY_CAM_REQUESTED = "camera_perm_requested";
+    private static final String KEY_CAM_PERM_BLOCKED = "camera_perm_blocked";
+    private static final String KEY_MIC_REQUESTED = "mic_perm_requested";
+    private static final String KEY_MIC_PERM_BLOCKED = "mic_perm_blocked";
+    private static final String LEGACY_KEY_CAM_REQUESTED = "camera_requested_before";
+    private static final String LEGACY_KEY_CAM_PERM_BLOCKED = "camera_permanently_blocked";
 
     private String computeCameraPermissionStatus() {
         boolean hasCamera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             == PackageManager.PERMISSION_GRANTED;
         SharedPreferences prefs = getSharedPreferences(PREFS_CAMERA_PERM, MODE_PRIVATE);
         if (hasCamera) {
-            if (prefs.getBoolean(KEY_CAM_PERM_BLOCKED, false)) {
-                prefs.edit().putBoolean(KEY_CAM_PERM_BLOCKED, false).apply();
+            if (prefs.getBoolean(KEY_CAM_PERM_BLOCKED, false) || prefs.getBoolean(LEGACY_KEY_CAM_PERM_BLOCKED, false)) {
+                prefs.edit()
+                    .putBoolean(KEY_CAM_REQUESTED, true)
+                    .putBoolean(KEY_CAM_PERM_BLOCKED, false)
+                    .putBoolean(LEGACY_KEY_CAM_PERM_BLOCKED, false)
+                    .apply();
             }
             return "granted";
         }
-        if (prefs.getBoolean(KEY_CAM_PERM_BLOCKED, false)) {
+        boolean blockedFlag = prefs.getBoolean(KEY_CAM_PERM_BLOCKED, false)
+            || prefs.getBoolean(LEGACY_KEY_CAM_PERM_BLOCKED, false);
+        if (blockedFlag) {
             return "permanently_blocked";
         }
-        if (prefs.getBoolean(KEY_CAM_REQUESTED, false)) {
+        boolean requestedBefore = prefs.getBoolean(KEY_CAM_REQUESTED, false)
+            || prefs.getBoolean(LEGACY_KEY_CAM_REQUESTED, false);
+        if (requestedBefore) {
             if (!ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.CAMERA)) {
-                prefs.edit().putBoolean(KEY_CAM_PERM_BLOCKED, true).apply();
+                prefs.edit()
+                    .putBoolean(KEY_CAM_PERM_BLOCKED, true)
+                    .putBoolean(LEGACY_KEY_CAM_PERM_BLOCKED, true)
+                    .apply();
+                return "permanently_blocked";
+            }
+            return "denied";
+        }
+        return "not_requested";
+    }
+
+    private String computeMicPermissionStatus() {
+        boolean hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            == PackageManager.PERMISSION_GRANTED;
+        SharedPreferences prefs = getSharedPreferences(PREFS_CAMERA_PERM, MODE_PRIVATE);
+        if (hasMic) {
+            if (prefs.getBoolean(KEY_MIC_PERM_BLOCKED, false)) {
+                prefs.edit()
+                    .putBoolean(KEY_MIC_REQUESTED, true)
+                    .putBoolean(KEY_MIC_PERM_BLOCKED, false)
+                    .apply();
+            }
+            return "granted";
+        }
+        if (prefs.getBoolean(KEY_MIC_PERM_BLOCKED, false)) {
+            return "permanently_blocked";
+        }
+        if (prefs.getBoolean(KEY_MIC_REQUESTED, false)) {
+            if (!ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.RECORD_AUDIO)) {
+                prefs.edit().putBoolean(KEY_MIC_PERM_BLOCKED, true).apply();
                 return "permanently_blocked";
             }
             return "denied";
@@ -160,9 +201,10 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
 
     private void notifyWebCameraPermissionState() {
         if (webView == null || isFinishing() || isDestroyed()) return;
-        String status = computeCameraPermissionStatus();
+        String camStatus = computeCameraPermissionStatus();
+        String micStatus = computeMicPermissionStatus();
         String js = "if (typeof window.__joyearnOnNativePermissionChange === 'function') { window.__joyearnOnNativePermissionChange("
-            + JSONObject.quote(status) + "); }";
+            + JSONObject.quote(camStatus) + ", " + JSONObject.quote(micStatus) + "); }";
         webView.post(() -> {
             if (webView != null && !isFinishing() && !isDestroyed()) {
                 webView.evaluateJavascript(js, null);
@@ -173,23 +215,44 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
     private final ActivityResultLauncher<String[]> permissionLauncher =
         registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), grantMap -> {
             SharedPreferences prefs = getSharedPreferences(PREFS_CAMERA_PERM, MODE_PRIVATE);
-            boolean hasCameraNow = Boolean.TRUE.equals(grantMap.get(Manifest.permission.CAMERA))
-                || ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
-            if (hasCameraNow) {
-                prefs.edit()
-                    .putBoolean(KEY_CAM_REQUESTED, true)
-                    .putBoolean(KEY_CAM_PERM_BLOCKED, false)
-                    .apply();
-            } else {
-                boolean blocked = !ActivityCompat.shouldShowRequestPermissionRationale(
-                    this,
-                    Manifest.permission.CAMERA
-                );
-                prefs.edit()
-                    .putBoolean(KEY_CAM_REQUESTED, true)
-                    .putBoolean(KEY_CAM_PERM_BLOCKED, blocked)
-                    .apply();
+            SharedPreferences.Editor editor = prefs.edit();
+
+            if (grantMap.containsKey(Manifest.permission.CAMERA)) {
+                boolean hasCameraNow = Boolean.TRUE.equals(grantMap.get(Manifest.permission.CAMERA))
+                    || ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+                if (hasCameraNow) {
+                    editor.putBoolean(KEY_CAM_REQUESTED, true)
+                        .putBoolean(KEY_CAM_PERM_BLOCKED, false)
+                        .putBoolean(LEGACY_KEY_CAM_REQUESTED, true)
+                        .putBoolean(LEGACY_KEY_CAM_PERM_BLOCKED, false);
+                } else {
+                    boolean blocked = !ActivityCompat.shouldShowRequestPermissionRationale(
+                        this,
+                        Manifest.permission.CAMERA
+                    );
+                    editor.putBoolean(KEY_CAM_REQUESTED, true)
+                        .putBoolean(KEY_CAM_PERM_BLOCKED, blocked)
+                        .putBoolean(LEGACY_KEY_CAM_REQUESTED, true)
+                        .putBoolean(LEGACY_KEY_CAM_PERM_BLOCKED, blocked);
+                }
             }
+
+            if (grantMap.containsKey(Manifest.permission.RECORD_AUDIO)) {
+                boolean hasMicNow = Boolean.TRUE.equals(grantMap.get(Manifest.permission.RECORD_AUDIO))
+                    || ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+                if (hasMicNow) {
+                    editor.putBoolean(KEY_MIC_REQUESTED, true)
+                        .putBoolean(KEY_MIC_PERM_BLOCKED, false);
+                } else {
+                    boolean micBlocked = !ActivityCompat.shouldShowRequestPermissionRationale(
+                        this,
+                        Manifest.permission.RECORD_AUDIO
+                    );
+                    editor.putBoolean(KEY_MIC_REQUESTED, true)
+                        .putBoolean(KEY_MIC_PERM_BLOCKED, micBlocked);
+                }
+            }
+            editor.apply();
 
             PermissionRequest req = pendingPermissionRequest;
             pendingPermissionRequest = null;
@@ -215,6 +278,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         nativeAdContainer = findViewById(R.id.native_ad_container);
 
         JoyEarnAdsController.getInstance().registerBannerHost(this, bannerContainer);
+        JoyEarnAdsController.getInstance().registerNativeHost(this, nativeAdContainer);
         JoyEarnAdsController.getInstance().onLaunchActivityCreated(this);
 
         CookieManager cookieManager = CookieManager.getInstance();
@@ -468,12 +532,20 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
     public final class NativeCameraJsBridge {
         @JavascriptInterface
         public void openNativeCamera(String mode, String facing) {
-            runOnUiThread(() -> JoyEarnWebViewActivity.this.openNativeCamera(mode, facing));
+            runOnUiThread(() -> JoyEarnWebViewActivity.this.openNativeCamera(
+                mode,
+                (facing == null || facing.isEmpty()) ? "user" : facing
+            ));
         }
 
         @JavascriptInterface
         public String getCameraPermissionStatus() {
             return JoyEarnWebViewActivity.this.computeCameraPermissionStatus();
+        }
+
+        @JavascriptInterface
+        public String getMicPermissionStatus() {
+            return JoyEarnWebViewActivity.this.computeMicPermissionStatus();
         }
 
         @JavascriptInterface
@@ -534,6 +606,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         }
         capturedMediaRegistry.clear();
         JoyEarnAdsController.getInstance().destroyBanner();
+        JoyEarnAdsController.getInstance().hideNativeAdContainer();
         if (nativeAdContainer != null) {
             nativeAdContainer.removeAllViews();
         }
@@ -549,26 +622,36 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
             pendingFileCallback.onReceiveValue(null);
         }
         pendingFileCallback = callback;
+        pendingCameraOutputUri = null;
         try {
-            File outputDir = new File(getCacheDir(), "camera_uploads");
-            if (!outputDir.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                outputDir.mkdirs();
-            }
-            File mediaFile = File.createTempFile("joyearn_cam_", isVideo ? ".mp4" : ".jpg", outputDir);
-            pendingCameraOutputUri = FileProvider.getUriForFile(
-                this,
-                getPackageName() + ".fileprovider",
-                mediaFile
-            );
-            Intent intent = isVideo
-                ? JoyEarnWebChromeClient.buildSystemVideoCameraIntent(pendingCameraOutputUri)
-                : JoyEarnWebChromeClient.buildSystemPhotoCameraIntent(pendingCameraOutputUri);
-            fileChooserLauncher.launch(intent);
+            // Always route camera capture requests directly to in-app CameraX (front-facing default, NEVER Gallery)
+            Intent cameraXIntent = new Intent(this, NativeCameraActivity.class);
+            cameraXIntent.putExtra(NativeCameraActivity.EXTRA_CAPTURE_MODE, isVideo ? "video" : "photo");
+            cameraXIntent.putExtra(NativeCameraActivity.EXTRA_LENS_FACING, "user");
+            fileChooserLauncher.launch(cameraXIntent);
         } catch (Exception e) {
-            pendingFileCallback.onReceiveValue(null);
-            pendingFileCallback = null;
-            pendingCameraOutputUri = null;
+            // System Camera intent fallback (explicitly Photo/Video Camera, NEVER Gallery)
+            try {
+                File outputDir = new File(getCacheDir(), "camera_uploads");
+                if (!outputDir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    outputDir.mkdirs();
+                }
+                File mediaFile = File.createTempFile("joyearn_cam_", isVideo ? ".mp4" : ".jpg", outputDir);
+                pendingCameraOutputUri = FileProvider.getUriForFile(
+                    this,
+                    getPackageName() + ".fileprovider",
+                    mediaFile
+                );
+                Intent fallbackIntent = isVideo
+                    ? JoyEarnWebChromeClient.buildSystemVideoCameraIntent(pendingCameraOutputUri)
+                    : JoyEarnWebChromeClient.buildSystemPhotoCameraIntent(pendingCameraOutputUri);
+                fileChooserLauncher.launch(fallbackIntent);
+            } catch (Exception ignored) {
+                pendingFileCallback.onReceiveValue(null);
+                pendingFileCallback = null;
+                pendingCameraOutputUri = null;
+            }
         }
     }
 
@@ -626,6 +709,12 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         }
 
         if (wantsVideo && !hasCamera && "permanently_blocked".equals(computeCameraPermissionStatus())) {
+            pendingPermissionRequest = null;
+            request.deny();
+            notifyWebCameraPermissionState();
+            return;
+        }
+        if (!wantsVideo && wantsAudio && !hasAudio && "permanently_blocked".equals(computeMicPermissionStatus())) {
             pendingPermissionRequest = null;
             request.deny();
             notifyWebCameraPermissionState();

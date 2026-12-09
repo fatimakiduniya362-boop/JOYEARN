@@ -81,12 +81,12 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": "1872c500de691dce40960bb85481de07"
   }, {
     "url": "index.html",
-    "revision": "94dbdf688bfb02eefefa9134b86d692d"
+    "revision": "b87eb7e74326bdf70a2bbdbdbf74b756"
   }, {
     "url": "assets/vendor-vision-Dotnvi3f.js",
     "revision": null
   }, {
-    "url": "assets/vendor-ui-vzq-uunm.js",
+    "url": "assets/vendor-ui-DfBVonJr.js",
     "revision": null
   }, {
     "url": "assets/vendor-react-tb0s1ayu.js",
@@ -104,13 +104,13 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "assets/rolldown-runtime-Dwys_PaA.js",
     "revision": null
   }, {
-    "url": "assets/index-CqkD0_nW.css",
+    "url": "assets/index-CV1sk3JQ.css",
     "revision": null
   }, {
-    "url": "assets/index-3b41oiJG.js",
+    "url": "assets/index-BcZto2gB.js",
     "revision": null
   }, {
-    "url": "assets/data-videos-BZi_lDdW.js",
+    "url": "assets/data-videos-Cf4sAj9l.js",
     "revision": null
   }, {
     "url": "assets/data-quizzes-CPkuWswS.js",

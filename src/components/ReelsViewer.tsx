@@ -929,17 +929,17 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                       }
                       className="text-left block w-full"
                     >
-                      <h3 className="text-sm font-black text-white leading-snug">
+                      <span className="block text-sm font-black text-white leading-snug">
                         {reel.title}
-                      </h3>
+                      </span>
                       {reel.description && (
-                        <p
-                          className={`text-xs text-slate-200/90 mt-1 leading-relaxed ${
+                        <span
+                          className={`block text-xs text-slate-200/90 mt-1 leading-relaxed ${
                             expandedDescMap[reel.id] ? '' : 'line-clamp-2'
                           }`}
                         >
                           {reel.description}
-                        </p>
+                        </span>
                       )}
                     </button>
 

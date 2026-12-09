@@ -21,6 +21,7 @@ import {
   AdTrafficClassification,
   AdUnitConfigMode,
   AppAdsTxtCheckResult,
+  PRODUCTION_ADMOB_SSV_CALLBACK_URL,
   PRODUCTION_APP_ADS_URL,
 } from '../services/adMobService';
 
@@ -319,7 +320,7 @@ export const AdminAdMobAnalyticsPanel: React.FC = () => {
           )}
           {!report.reportingApiConnected && (
             <p className="text-[11px]">
-              • Google AdMob Reporting API is not connected (<code className="text-amber-100">VITE_ADMOB_REPORTING_ENDPOINT</code> unset); estimated earnings &amp; eCPM remain <strong>$0.00</strong> until connected (never confirmed payout).
+              • Google AdMob Reporting API is not connected (<code className="text-amber-100">VITE_ADMOB_REPORTING_ENDPOINT</code> must be a valid HTTPS URL, not an Ad Unit ID); estimated earnings &amp; eCPM remain <strong>$0.00</strong> until connected (never confirmed payout).
             </p>
           )}
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-0.5">
@@ -612,7 +613,7 @@ export const AdminAdMobAnalyticsPanel: React.FC = () => {
             <ul className="space-y-1 text-slate-300 list-disc list-inside">
               <li>Package ID matched: <code>com.joyearn.rewards.learning</code> (<code>AndroidManifest.xml</code> &amp; <code>build.gradle</code>).</li>
               <li>All 7 existing <strong>JOY EARN LEARNER</strong> slots mapped to <code>local.properties</code> &amp; <code>VITE_ADMOB_*</code> (no duplicates created).</li>
-              <li>Embedded WebView (<code>JoyEarnWebViewActivity</code>), <code>.workers.dev</code> bridge trust, UMP delay init, backoff retry &amp; non-cash perk guard active (optional <code>VITE_ADMOB_SSV_VERIFY_ENDPOINT</code> remains unset; SDK nonces handle rewarded verification).</li>
+              <li>Embedded WebView (<code>JoyEarnWebViewActivity</code>), <code>.workers.dev</code> bridge trust, UMP delay init, backoff retry &amp; non-cash perk guard active (ECDSA SSV webhook ready at <code>{PRODUCTION_ADMOB_SSV_CALLBACK_URL}</code>; optional <code>VITE_ADMOB_SSV_VERIFY_ENDPOINT</code> stays unset unless overriding same-origin verification).</li>
             </ul>
           </div>
           <div className="bg-slate-900/90 border border-amber-700/40 rounded-xl p-2.5 space-y-1">
@@ -620,7 +621,7 @@ export const AdminAdMobAnalyticsPanel: React.FC = () => {
             <ul className="space-y-1 text-slate-300 list-disc list-inside">
               <li><strong>Requires review &amp; Play Store link:</strong> Link <code>com.joyearn.rewards.learning</code> under AdMob <em>Apps &gt; JOY EARN LEARNER &gt; App settings</em> and set Play website to <code>https://joyearn.fatimakiduniya362.workers.dev</code>.</li>
               <li><strong>Payment setup Incomplete:</strong> Complete payee, tax &amp; payment details in <em>AdMob &gt; Payments</em>.</li>
-              <li><strong>Limited ad serving / Policy Center:</strong> Check <em>AdMob &gt; Policy center</em> notices &amp; deploy <code>dist/</code> to Cloudflare so live <code>app-ads.txt</code> serves <code>pub-6394573678638730</code>.</li>
+              <li><strong>Limited ad serving / Policy Center:</strong> Check <em>AdMob &gt; Policy center</em> notices, deploy Worker + <code>dist/</code> to Cloudflare (<code>app-ads.txt</code> + <code>/api/v1/admob/ssv</code>), and paste <code>{PRODUCTION_ADMOB_SSV_CALLBACK_URL}</code> into AdMob Rewarded SSV settings.</li>
             </ul>
           </div>
         </div>

@@ -5,7 +5,13 @@ import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.RenderEffect;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -18,6 +24,7 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.VideoView;
@@ -27,7 +34,6 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.OptIn;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.app.ActivityCompat;
 import androidx.camera.core.Camera;
 import androidx.camera.core.CameraSelector;
 import androidx.camera.core.ExperimentalGetImage;
@@ -49,6 +55,7 @@ import androidx.camera.video.Recording;
 import androidx.camera.video.VideoCapture;
 import androidx.camera.video.VideoRecordEvent;
 import androidx.camera.view.PreviewView;
+import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
@@ -67,9 +74,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Native CameraX + on-device ML Kit face landmark camera for JoyEarn.
- * Provides live hardware controls: video capture with pause/resume, photo capture,
- * front/rear lens flip with fallback, torch flash, pinch & button zoom, exposure control,
- * tap-to-focus metering, and 100% local face-detection status.
+ * Provides live hardware controls: front-facing default, front/rear lens flip,
+ * separated Camera vs Microphone runtime permission flow (no loops),
+ * real-time preview filters (Natural Beauty, Smooth Skin, Soft Glow, Warm, Cool, Vintage),
+ * torch flash + front screen softlight, pinch & button zoom, exposure, tap-to-focus,
+ * video capture with progress bar + pause/resume, photo capture, and post-capture preview.
  */
 public class NativeCameraActivity extends AppCompatActivity {
 
@@ -78,11 +87,17 @@ public class NativeCameraActivity extends AppCompatActivity {
     public static final String EXTRA_RESULT_URI = "joyearn_result_uri";
     public static final String EXTRA_MIME_TYPE = "joyearn_mime_type";
 
+    // Unified permission preference keys shared with JoyEarnWebViewActivity
     private static final String PREFS_CAMERA_PERM = "joyearn_camera_perm_prefs";
     private static final String KEY_CAM_REQUESTED = "camera_perm_requested";
     private static final String KEY_CAM_PERM_BLOCKED = "camera_perm_blocked";
+    private static final String KEY_MIC_REQUESTED = "mic_perm_requested";
+    private static final String KEY_MIC_PERM_BLOCKED = "mic_perm_blocked";
 
     private PreviewView previewView;
+    private View previewFilterOverlay;
+    private View previewSoftlightOverlay;
+    private ProgressBar recordingProgressBar;
     private TextView txtTimer;
     private TextView txtFaceStatus;
     private Button btnFlashToggle;
@@ -98,6 +113,15 @@ public class NativeCameraActivity extends AppCompatActivity {
     private TextView txtPermissionTitle;
     private TextView txtPermissionDesc;
     private Button btnRetryCameraPermission;
+
+    private Button btnFilterOriginal;
+    private Button btnFilterNaturalBeauty;
+    private Button btnFilterSmoothSkin;
+    private Button btnFilterSoftGlow;
+    private Button btnFilterWarm;
+    private Button btnFilterCool;
+    private Button btnFilterVintage;
+
     private File pendingMediaFile;
     private Uri pendingMediaUri;
     private String pendingMediaMimeType = "image/jpeg";
@@ -112,6 +136,7 @@ public class NativeCameraActivity extends AppCompatActivity {
     private ExecutorService cameraExecutor;
     private final AtomicBoolean isClosing = new AtomicBoolean(false);
 
+    // Default to front-facing camera for vlogs & selfies
     private int lensFacing = CameraSelector.LENS_FACING_FRONT;
     private boolean flashEnabled = false;
     private boolean isRecording = false;
@@ -119,6 +144,7 @@ public class NativeCameraActivity extends AppCompatActivity {
     private int elapsedSeconds = 0;
     private float currentZoomRatio = 1.0f;
     private int currentExposureIndex = 0;
+    private String activeFilterId = "natural_beauty";
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Runnable timerRunnable = new Runnable() {
@@ -129,6 +155,9 @@ public class NativeCameraActivity extends AppCompatActivity {
             int mins = elapsedSeconds / 60;
             int secs = elapsedSeconds % 60;
             txtTimer.setText(String.format(Locale.US, "REC %02d:%02d / 01:00", mins, secs));
+            if (recordingProgressBar != null) {
+                recordingProgressBar.setProgress(Math.min(60, elapsedSeconds));
+            }
             if (elapsedSeconds >= 60) {
                 stopVideoRecording();
             } else {
@@ -137,10 +166,10 @@ public class NativeCameraActivity extends AppCompatActivity {
         }
     };
 
-    private final ActivityResultLauncher<String[]> permissionLauncher =
-        registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), result -> {
-            boolean camGranted = Boolean.TRUE.equals(result.get(Manifest.permission.CAMERA))
-                || hasRequiredPermissions();
+    // Camera-only runtime permission launcher (does NOT bundle microphone upfront)
+    private final ActivityResultLauncher<String> cameraPermissionLauncher =
+        registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+            boolean camGranted = Boolean.TRUE.equals(granted) || hasCameraPermission();
             SharedPreferences prefs = getSharedPreferences(PREFS_CAMERA_PERM, MODE_PRIVATE);
             if (camGranted) {
                 prefs.edit()
@@ -162,6 +191,37 @@ public class NativeCameraActivity extends AppCompatActivity {
             }
         });
 
+    // Microphone permission launcher triggered ONLY when user taps Record Video
+    private final ActivityResultLauncher<String> micPermissionLauncher =
+        registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+            boolean micGranted = Boolean.TRUE.equals(granted) || hasMicPermission();
+            SharedPreferences prefs = getSharedPreferences(PREFS_CAMERA_PERM, MODE_PRIVATE);
+            if (micGranted) {
+                prefs.edit()
+                    .putBoolean(KEY_MIC_REQUESTED, true)
+                    .putBoolean(KEY_MIC_PERM_BLOCKED, false)
+                    .apply();
+                beginVideoRecordingInternal(true);
+            } else {
+                boolean micBlocked = !ActivityCompat.shouldShowRequestPermissionRationale(
+                    this,
+                    Manifest.permission.RECORD_AUDIO
+                );
+                prefs.edit()
+                    .putBoolean(KEY_MIC_REQUESTED, true)
+                    .putBoolean(KEY_MIC_PERM_BLOCKED, micBlocked)
+                    .apply();
+                Toast.makeText(
+                    this,
+                    micBlocked
+                        ? "Microphone blocked in App Settings — recording video without audio."
+                        : "Microphone declined — recording video without audio.",
+                    Toast.LENGTH_SHORT
+                ).show();
+                beginVideoRecordingInternal(false);
+            }
+        });
+
     @SuppressLint("ClickableViewAccessibility")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -169,6 +229,10 @@ public class NativeCameraActivity extends AppCompatActivity {
         setContentView(R.layout.activity_native_camera);
 
         previewView = findViewById(R.id.cameraPreviewView);
+        previewView.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);
+        previewFilterOverlay = findViewById(R.id.previewFilterOverlay);
+        previewSoftlightOverlay = findViewById(R.id.previewSoftlightOverlay);
+        recordingProgressBar = findViewById(R.id.recordingProgressBar);
         txtTimer = findViewById(R.id.txtCameraTimer);
         txtFaceStatus = findViewById(R.id.txtFaceStatus);
         btnFlashToggle = findViewById(R.id.btnFlashToggle);
@@ -191,6 +255,14 @@ public class NativeCameraActivity extends AppCompatActivity {
         Button btnClose = findViewById(R.id.btnCloseCamera);
         Button btnSwitch = findViewById(R.id.btnSwitchLens);
 
+        btnFilterOriginal = findViewById(R.id.btnFilterOriginal);
+        btnFilterNaturalBeauty = findViewById(R.id.btnFilterNaturalBeauty);
+        btnFilterSmoothSkin = findViewById(R.id.btnFilterSmoothSkin);
+        btnFilterSoftGlow = findViewById(R.id.btnFilterSoftGlow);
+        btnFilterWarm = findViewById(R.id.btnFilterWarm);
+        btnFilterCool = findViewById(R.id.btnFilterCool);
+        btnFilterVintage = findViewById(R.id.btnFilterVintage);
+
         String reqMode = getIntent() != null ? getIntent().getStringExtra(EXTRA_CAPTURE_MODE) : null;
         if ("photo".equalsIgnoreCase(reqMode) || "video".equalsIgnoreCase(reqMode)) {
             initialCaptureMode = reqMode.toLowerCase(Locale.US);
@@ -198,7 +270,8 @@ public class NativeCameraActivity extends AppCompatActivity {
         String reqFacing = getIntent() != null ? getIntent().getStringExtra(EXTRA_LENS_FACING) : null;
         if ("environment".equalsIgnoreCase(reqFacing) || "back".equalsIgnoreCase(reqFacing)) {
             lensFacing = CameraSelector.LENS_FACING_BACK;
-        } else if ("user".equalsIgnoreCase(reqFacing) || "front".equalsIgnoreCase(reqFacing)) {
+        } else {
+            // Front camera by default for selfie/vlog studio
             lensFacing = CameraSelector.LENS_FACING_FRONT;
         }
 
@@ -250,6 +323,7 @@ public class NativeCameraActivity extends AppCompatActivity {
                 ? CameraSelector.LENS_FACING_BACK
                 : CameraSelector.LENS_FACING_FRONT;
             flashEnabled = false;
+            updateSoftlightOverlay(false);
             currentZoomRatio = 1.0f;
             currentExposureIndex = 0;
             btnFlashToggle.setText("Flash Off");
@@ -272,6 +346,9 @@ public class NativeCameraActivity extends AppCompatActivity {
         btnRetakeMedia.setOnClickListener(v -> discardPendingMedia());
         btnAcceptMedia.setOnClickListener(v -> acceptPendingMedia());
 
+        bindFilterButtons();
+        applyPreviewFilter("natural_beauty");
+
         if (btnOpenCameraSettings != null) {
             btnOpenCameraSettings.setOnClickListener(v -> {
                 try {
@@ -286,14 +363,11 @@ public class NativeCameraActivity extends AppCompatActivity {
         }
         if (btnRetryCameraPermission != null) {
             btnRetryCameraPermission.setOnClickListener(v -> {
-                if (hasRequiredPermissions()) {
+                if (hasCameraPermission()) {
                     hidePermissionBlockedUi();
                     startCamera();
                 } else {
-                    permissionLauncher.launch(new String[]{
-                        Manifest.permission.CAMERA,
-                        Manifest.permission.RECORD_AUDIO
-                    });
+                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA);
                 }
             });
         }
@@ -304,7 +378,8 @@ public class NativeCameraActivity extends AppCompatActivity {
             });
         }
 
-        if (hasRequiredPermissions()) {
+        // Request ONLY CAMERA permission on start (Microphone is deferred until Record Video is pressed)
+        if (hasCameraPermission()) {
             SharedPreferences prefs = getSharedPreferences(PREFS_CAMERA_PERM, MODE_PRIVATE);
             prefs.edit().putBoolean(KEY_CAM_PERM_BLOCKED, false).apply();
             hidePermissionBlockedUi();
@@ -319,11 +394,111 @@ public class NativeCameraActivity extends AppCompatActivity {
                 showPermissionBlockedUi(true);
             } else {
                 prefs.edit().putBoolean(KEY_CAM_REQUESTED, true).apply();
-                permissionLauncher.launch(new String[]{
-                    Manifest.permission.CAMERA,
-                    Manifest.permission.RECORD_AUDIO
-                });
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA);
             }
+        }
+    }
+
+    private void bindFilterButtons() {
+        if (btnFilterOriginal != null) btnFilterOriginal.setOnClickListener(v -> applyPreviewFilter("original"));
+        if (btnFilterNaturalBeauty != null) btnFilterNaturalBeauty.setOnClickListener(v -> applyPreviewFilter("natural_beauty"));
+        if (btnFilterSmoothSkin != null) btnFilterSmoothSkin.setOnClickListener(v -> applyPreviewFilter("smooth_skin"));
+        if (btnFilterSoftGlow != null) btnFilterSoftGlow.setOnClickListener(v -> applyPreviewFilter("soft_glow"));
+        if (btnFilterWarm != null) btnFilterWarm.setOnClickListener(v -> applyPreviewFilter("warm"));
+        if (btnFilterCool != null) btnFilterCool.setOnClickListener(v -> applyPreviewFilter("cool"));
+        if (btnFilterVintage != null) btnFilterVintage.setOnClickListener(v -> applyPreviewFilter("vintage"));
+    }
+
+    private void applyPreviewFilter(@NonNull String filterId) {
+        activeFilterId = filterId;
+        updateFilterButtonTint(btnFilterOriginal, "original".equals(filterId));
+        updateFilterButtonTint(btnFilterNaturalBeauty, "natural_beauty".equals(filterId));
+        updateFilterButtonTint(btnFilterSmoothSkin, "smooth_skin".equals(filterId));
+        updateFilterButtonTint(btnFilterSoftGlow, "soft_glow".equals(filterId));
+        updateFilterButtonTint(btnFilterWarm, "warm".equals(filterId));
+        updateFilterButtonTint(btnFilterCool, "cool".equals(filterId));
+        updateFilterButtonTint(btnFilterVintage, "vintage".equals(filterId));
+
+        if (previewView == null) return;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ColorMatrix cm = new ColorMatrix();
+            switch (filterId) {
+                case "natural_beauty":
+                    cm.setScale(1.04f, 1.03f, 1.01f, 1f);
+                    break;
+                case "smooth_skin":
+                    cm.setScale(1.06f, 1.04f, 1.03f, 1f);
+                    break;
+                case "soft_glow":
+                    cm.setSaturation(1.12f);
+                    break;
+                case "warm":
+                    cm.setScale(1.12f, 1.02f, 0.90f, 1f);
+                    break;
+                case "cool":
+                    cm.setScale(0.92f, 1.02f, 1.14f, 1f);
+                    break;
+                case "vintage":
+                    cm.setSaturation(0.55f);
+                    ColorMatrix warmSepia = new ColorMatrix();
+                    warmSepia.setScale(1.08f, 0.98f, 0.84f, 1f);
+                    cm.postConcat(warmSepia);
+                    break;
+                default:
+                    break;
+            }
+            if ("original".equals(filterId)) {
+                previewView.setRenderEffect(null);
+            } else {
+                previewView.setRenderEffect(
+                    RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(cm))
+                );
+            }
+        }
+
+        if (previewFilterOverlay != null) {
+            switch (filterId) {
+                case "natural_beauty":
+                    previewFilterOverlay.setBackgroundColor(Color.argb(18, 255, 224, 232));
+                    previewFilterOverlay.setVisibility(View.VISIBLE);
+                    break;
+                case "smooth_skin":
+                    previewFilterOverlay.setBackgroundColor(Color.argb(24, 255, 240, 245));
+                    previewFilterOverlay.setVisibility(View.VISIBLE);
+                    break;
+                case "soft_glow":
+                    previewFilterOverlay.setBackgroundColor(Color.argb(30, 255, 250, 235));
+                    previewFilterOverlay.setVisibility(View.VISIBLE);
+                    break;
+                case "warm":
+                    previewFilterOverlay.setBackgroundColor(Color.argb(34, 251, 146, 60));
+                    previewFilterOverlay.setVisibility(View.VISIBLE);
+                    break;
+                case "cool":
+                    previewFilterOverlay.setBackgroundColor(Color.argb(32, 56, 189, 248));
+                    previewFilterOverlay.setVisibility(View.VISIBLE);
+                    break;
+                case "vintage":
+                    previewFilterOverlay.setBackgroundColor(Color.argb(42, 180, 120, 60));
+                    previewFilterOverlay.setVisibility(View.VISIBLE);
+                    break;
+                default:
+                    previewFilterOverlay.setVisibility(View.GONE);
+                    break;
+            }
+        }
+    }
+
+    private void updateFilterButtonTint(Button btn, boolean active) {
+        if (btn == null) return;
+        int color = active ? Color.parseColor("#EC0078") : Color.parseColor("#33FFFFFF");
+        btn.setBackgroundTintList(ColorStateList.valueOf(color));
+    }
+
+    private void updateSoftlightOverlay(boolean show) {
+        if (previewSoftlightOverlay != null) {
+            previewSoftlightOverlay.setVisibility(show ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -353,8 +528,13 @@ public class NativeCameraActivity extends AppCompatActivity {
         }
     }
 
-    private boolean hasRequiredPermissions() {
+    private boolean hasCameraPermission() {
         return ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+            == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasMicPermission() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             == PackageManager.PERMISSION_GRANTED;
     }
 
@@ -366,7 +546,7 @@ public class NativeCameraActivity extends AppCompatActivity {
                 cameraProvider = cameraProviderFuture.get();
                 bindCameraUseCases();
             } catch (Exception e) {
-                Toast.makeText(this, "Unable to initialize camera hardware.", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Unable to initialize camera hardware. Tap Flip or reopen Camera.", Toast.LENGTH_SHORT).show();
             }
         }, ContextCompat.getMainExecutor(this));
     }
@@ -395,7 +575,6 @@ public class NativeCameraActivity extends AppCompatActivity {
                 }
             }
         } catch (Exception ignored) {
-            // Proceed with preferred selector
         }
 
         Preview preview = new Preview.Builder().build();
@@ -428,7 +607,7 @@ public class NativeCameraActivity extends AppCompatActivity {
                         runOnUiThread(() ->
                             txtFaceStatus.setText(faces.isEmpty()
                                 ? "HD Camera Ready • Tap to focus"
-                                : "AI Face Tracked • Tap to focus")
+                                : "AI Face Tracked • Filter Active")
                         );
                     }
                 })
@@ -500,26 +679,63 @@ public class NativeCameraActivity extends AppCompatActivity {
     }
 
     private void toggleFlash() {
-        if (camera == null || !camera.getCameraInfo().hasFlashUnit()) {
-            Toast.makeText(this, "Flash is unavailable on this lens.", Toast.LENGTH_SHORT).show();
+        if (camera == null) return;
+        if (camera.getCameraInfo().hasFlashUnit()) {
+            flashEnabled = !flashEnabled;
+            camera.getCameraControl().enableTorch(flashEnabled);
+            updateSoftlightOverlay(false);
+            btnFlashToggle.setText(flashEnabled ? "Flash On" : "Flash Off");
             return;
         }
-        flashEnabled = !flashEnabled;
-        camera.getCameraControl().enableTorch(flashEnabled);
-        btnFlashToggle.setText(flashEnabled ? "Flash On" : "Flash Off");
+        if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
+            flashEnabled = !flashEnabled;
+            updateSoftlightOverlay(flashEnabled);
+            btnFlashToggle.setText(flashEnabled ? "Softlight On" : "Flash Off");
+            return;
+        }
+        Toast.makeText(this, "Flash is unavailable on this lens.", Toast.LENGTH_SHORT).show();
     }
 
     private void startVideoRecording() {
         if (videoCapture == null || isRecording) return;
 
+        if (hasMicPermission()) {
+            beginVideoRecordingInternal(true);
+            return;
+        }
+
+        SharedPreferences prefs = getSharedPreferences(PREFS_CAMERA_PERM, MODE_PRIVATE);
+        boolean wasMicRequested = prefs.getBoolean(KEY_MIC_REQUESTED, false);
+        boolean wasMicBlocked = prefs.getBoolean(KEY_MIC_PERM_BLOCKED, false)
+            || (wasMicRequested && !ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.RECORD_AUDIO));
+        if (wasMicBlocked) {
+            prefs.edit().putBoolean(KEY_MIC_PERM_BLOCKED, true).apply();
+            Toast.makeText(
+                this,
+                "Microphone blocked in Settings — recording without audio.",
+                Toast.LENGTH_SHORT
+            ).show();
+            beginVideoRecordingInternal(false);
+        } else {
+            prefs.edit().putBoolean(KEY_MIC_REQUESTED, true).apply();
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO);
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private void beginVideoRecordingInternal(boolean withAudio) {
+        if (videoCapture == null || isRecording) return;
+
         File cameraDir = new File(getCacheDir(), "camera");
-        if (!cameraDir.exists()) cameraDir.mkdirs();
+        if (!cameraDir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            cameraDir.mkdirs();
+        }
         File outFile = new File(cameraDir, "joyearn_vid_" + System.currentTimeMillis() + ".mp4");
         FileOutputOptions outputOptions = new FileOutputOptions.Builder(outFile).build();
 
         PendingRecording pending = videoCapture.getOutput().prepareRecording(this, outputOptions);
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-            == PackageManager.PERMISSION_GRANTED) {
+        if (withAudio && hasMicPermission()) {
             pending.withAudioEnabled();
         }
 
@@ -529,6 +745,10 @@ public class NativeCameraActivity extends AppCompatActivity {
         btnRecordToggle.setText("Stop Video");
         btnPauseResume.setText("Pause");
         btnPauseResume.setVisibility(View.VISIBLE);
+        if (recordingProgressBar != null) {
+            recordingProgressBar.setProgress(0);
+            recordingProgressBar.setVisibility(View.VISIBLE);
+        }
         txtTimer.setText("REC 00:00 / 01:00");
         mainHandler.postDelayed(timerRunnable, 1000);
 
@@ -547,6 +767,10 @@ public class NativeCameraActivity extends AppCompatActivity {
                 mainHandler.removeCallbacks(timerRunnable);
                 btnRecordToggle.setText("Record Video");
                 btnPauseResume.setVisibility(View.GONE);
+                if (recordingProgressBar != null) {
+                    recordingProgressBar.setVisibility(View.GONE);
+                    recordingProgressBar.setProgress(0);
+                }
                 VideoRecordEvent.Finalize finalizeEvent = (VideoRecordEvent.Finalize) event;
                 if (!finalizeEvent.hasError()) {
                     Uri contentUri = FileProvider.getUriForFile(
@@ -556,6 +780,7 @@ public class NativeCameraActivity extends AppCompatActivity {
                     );
                     showMediaReview(outFile, contentUri, true);
                 } else {
+                    //noinspection ResultOfMethodCallIgnored
                     outFile.delete();
                     Toast.makeText(this, "Recording failed. Please retry.", Toast.LENGTH_SHORT).show();
                 }
@@ -582,7 +807,10 @@ public class NativeCameraActivity extends AppCompatActivity {
     private void capturePhoto() {
         if (imageCapture == null || isRecording) return;
         File cameraDir = new File(getCacheDir(), "camera");
-        if (!cameraDir.exists()) cameraDir.mkdirs();
+        if (!cameraDir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            cameraDir.mkdirs();
+        }
         File photoFile = new File(cameraDir, "joyearn_img_" + System.currentTimeMillis() + ".jpg");
         ImageCapture.OutputFileOptions outputOptions = new ImageCapture.OutputFileOptions.Builder(photoFile).build();
 
@@ -674,7 +902,7 @@ public class NativeCameraActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         JoyEarnAdsController.getInstance().setWorkflowBusy("camera", true);
-        if (hasRequiredPermissions()) {
+        if (hasCameraPermission()) {
             SharedPreferences prefs = getSharedPreferences(PREFS_CAMERA_PERM, MODE_PRIVATE);
             prefs.edit().putBoolean(KEY_CAM_PERM_BLOCKED, false).apply();
             hidePermissionBlockedUi();

@@ -24,6 +24,16 @@ if (rootEnvFile.exists()) {
     }
 }
 
+def prodDefaults = [
+    'ADMOB_APP_ID': 'ca-app-pub-6394573678638730~2311915982',
+    'ADMOB_BANNER_UNIT_ID': 'ca-app-pub-6394573678638730/2583378727',
+    'ADMOB_NATIVE_UNIT_ID': 'ca-app-pub-6394573678638730/2994442261',
+    'ADMOB_INTERSTITIAL_UNIT_ID': 'ca-app-pub-6394573678638730/7406340892',
+    'ADMOB_REWARDED_UNIT_ID': 'ca-app-pub-6394573678638730/6751734774',
+    'ADMOB_REWARDED_INTERSTITIAL_UNIT_ID': 'ca-app-pub-6394573678638730/5474759236',
+    'ADMOB_APP_OPEN_UNIT_ID': 'ca-app-pub-6394573678638730/6348857202'
+]
+
 def readProp = { String key ->
     def viteKey = "VITE_${key}"
     def val = project.findProperty(key)
@@ -34,6 +44,7 @@ def readProp = { String key ->
         ?: System.getenv(viteKey)
         ?: rootEnvProps.getProperty(key)
         ?: rootEnvProps.getProperty(viteKey)
+        ?: prodDefaults.get(key)
         ?: ""
     return val.toString().trim()
 }

@@ -28,10 +28,9 @@ import {
   Palette,
   Crown,
   Bookmark,
-  Globe,
-  Lock,
-  EyeOff,
   Settings,
+  ArrowRight,
+  ArrowLeft,
 } from 'lucide-react';
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
 import { soundService } from '../services/soundService';
@@ -41,8 +40,7 @@ import { CommunitySafetyModal } from './CommunitySafetyModal';
 import { VideoEditorModal } from './VideoEditorModal';
 import { generateVideoThumbnail } from '../services/videoStorageService';
 import { adMobManager } from '../services/adMobService';
-import { VLOG_CATEGORIES, VlogCategory } from '../services/vlogService';
-import { parseHashtagsInput, saveStudioDraft } from '../services/vlogStudioService';
+import { saveStudioDraft } from '../services/vlogStudioService';
 import {
   VoiceFilterId,
   VOICE_FILTER_PRESETS,
@@ -56,7 +54,6 @@ import {
   detectCameraEnvironment,
   queryBrowserPermission,
   classifyCameraError,
-  validateSelectedMediaFile,
   getSafeMediaFilename,
   formatFileSize,
   extractHardwareCapabilities,
@@ -67,7 +64,10 @@ import {
   getOptimalCameraCanvasDimensions,
   readPersistedCameraPermissionFlag,
   writePersistedCameraPermissionFlag,
+  readPersistedMicPermissionFlag,
+  writePersistedMicPermissionFlag,
   getNativeCameraPermissionBridgeStatus,
+  getNativeMicPermissionBridgeStatus,
   openNativeAppSettings,
 } from '../services/cameraPermissionService';
 import {
@@ -104,6 +104,7 @@ interface CameraStudioModalProps {
       title: string;
       description?: string;
       category: string;
+      entertainmentCategory?: string;
       videoUrl: string;
       duration: string;
       thumbnailUrl?: string;
@@ -221,13 +222,10 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   const [audioMeterLevel, setAudioMeterLevel] = useState(0);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
 
-  // Clean TikTok/YouTube-style Publish Form State
+  // Post-Recording Review -> Continue -> Clean 2-Field Upload Form (Video Title & Description)
+  const [showUploadForm, setShowUploadForm] = useState(false);
   const [videoTitle, setVideoTitle] = useState('');
   const [videoDescription, setVideoDescription] = useState('');
-  const [videoHashtags, setVideoHashtags] = useState('');
-  const [videoCaptions, setVideoCaptions] = useState('');
-  const [videoCategory, setVideoCategory] = useState<VlogCategory>('other');
-  const [videoVisibility, setVideoVisibility] = useState<'public' | 'private' | 'unlisted'>('public');
   const [commentPrivacy, setCommentPrivacy] = useState<'public' | 'private'>('public');
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
   const [isPublishing, setIsPublishing] = useState(false);
@@ -237,6 +235,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setMode(initialMode);
+      setShowUploadForm(false);
       setPublishError(null);
       setUploadProgress(0);
       setIsPublishing(false);
@@ -263,7 +262,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   const activeVoiceFilterRef = useRef<VoiceFilterId>('normal');
   const isMonitoringVoiceRef = useRef<boolean>(false);
 
-  const nativeCaptureInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const isMountedRef = useRef<boolean>(true);
   const cameraRequestIdRef = useRef<number>(0);
@@ -902,33 +900,71 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     [stopMediaResources, attachStreamToVideoElement, setupAudioPipeline, envInfo]
   );
 
-  const attachAudioToExistingStream = useCallback(async () => {
-    const existingStream = streamRef.current;
-    if (!existingStream || existingStream.getAudioTracks().some((t) => t.readyState === 'live')) {
-      return;
-    }
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
-
-    try {
-      const audioStream = await getUserMediaWithTimeout({ audio: true }, 8000);
-      if (!isMountedRef.current || streamRef.current !== existingStream) {
-        audioStream.getTracks().forEach((t) => t.stop());
-        return;
+  const attachAudioToExistingStream = useCallback(
+    async (allowPromptIfNeeded: boolean = true): Promise<boolean> => {
+      const existingStream = streamRef.current;
+      if (!existingStream) return false;
+      if (existingStream.getAudioTracks().some((t) => t.readyState === 'live')) {
+        return true;
       }
-      audioStream.getAudioTracks().forEach((track) => {
-        existingStream.addTrack(track);
-      });
-      setHasAudioTrack(true);
-      setMicDeniedWarning(false);
-      setupAudioPipeline(existingStream, cameraRequestIdRef.current);
-    } catch {
-      setHasAudioTrack(false);
-      setMicDeniedWarning(true);
-      setFeedbackNotice(
-        'Microphone denied — video will record without audio. Allow microphone in settings to record sound.'
-      );
-    }
-  }, [setupAudioPipeline]);
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return false;
+
+      const nativeMic = getNativeMicPermissionBridgeStatus();
+      const persistedMic = readPersistedMicPermissionFlag();
+      const browserMic = await queryBrowserPermission('microphone');
+      if (!isMountedRef.current || streamRef.current !== existingStream) return false;
+
+      const isMicBlocked =
+        nativeMic === 'permanently_blocked' ||
+        browserMic === 'denied' ||
+        persistedMic === 'permanently_blocked';
+      const isMicDeniedEarlier =
+        isMicBlocked || nativeMic === 'denied' || persistedMic === 'denied';
+
+      if (isMicBlocked || (!allowPromptIfNeeded && isMicDeniedEarlier)) {
+        setHasAudioTrack(false);
+        setMicDeniedWarning(true);
+        setFeedbackNotice(
+          'Microphone permission is blocked in Settings — video will record without audio.'
+        );
+        return false;
+      }
+
+      try {
+        const audioStream = await getUserMediaWithTimeout({ audio: true }, 8000);
+        if (!isMountedRef.current || streamRef.current !== existingStream) {
+          audioStream.getTracks().forEach((t) => t.stop());
+          return false;
+        }
+        audioStream.getAudioTracks().forEach((track) => {
+          existingStream.addTrack(track);
+        });
+        writePersistedMicPermissionFlag('granted');
+        setHasAudioTrack(true);
+        setMicDeniedWarning(false);
+        setupAudioPipeline(existingStream, cameraRequestIdRef.current);
+        return true;
+      } catch (err: unknown) {
+        const errName = (err as { name?: string } | null)?.name || '';
+        if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+          const priorMic = readPersistedMicPermissionFlag();
+          const refreshedMic = await queryBrowserPermission('microphone');
+          const shouldMarkBlocked =
+            refreshedMic === 'denied' ||
+            priorMic === 'denied' ||
+            priorMic === 'permanently_blocked';
+          writePersistedMicPermissionFlag(shouldMarkBlocked ? 'permanently_blocked' : 'denied');
+        }
+        setHasAudioTrack(false);
+        setMicDeniedWarning(true);
+        setFeedbackNotice(
+          'Microphone denied — recording video without audio. Enable microphone in Settings for sound.'
+        );
+        return false;
+      }
+    },
+    [setupAudioPipeline]
+  );
 
   const handleConfirmSafetyGate = () => {
     setHasAcknowledgedSafety(true);
@@ -936,7 +972,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     try {
       localStorage.setItem('joyearn_camera_safety_acknowledged', 'true');
     } catch {}
-    startCamera(facingMode, mode === 'video');
+    startCamera(facingMode, false);
   };
 
   const handleCancelSafetyGate = () => {
@@ -947,7 +983,8 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       if (!capturedPhotoUrl && !recordedVideoUrl) {
-        startCamera(facingMode, initialMode === 'video', undefined, false);
+        // Request ONLY CAMERA permission on open; Microphone is requested only when Video recording starts
+        startCamera(facingMode, false, undefined, false);
       }
       setIsRecording(false);
       setIsPaused(false);
@@ -957,6 +994,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
       cameraRequestIdRef.current += 1;
       setShowSafetyGate(false);
       setIsEditorOpen(false);
+      setShowUploadForm(false);
       isMonitoringVoiceRef.current = false;
       setIsMonitoringVoice(false);
       stopMediaResources();
@@ -977,24 +1015,37 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     if (!isOpen || typeof document === 'undefined') return;
 
     const winRecord = window as unknown as Record<string, unknown>;
-    winRecord.__joyearnOnNativePermissionChange = (nativeState: string) => {
+    winRecord.__joyearnOnNativePermissionChange = (
+      nativeCamState: string,
+      nativeMicState?: string
+    ) => {
       if (!isMountedRef.current) return;
-      if (nativeState === 'granted') {
+      if (
+        nativeMicState === 'granted' ||
+        nativeMicState === 'denied' ||
+        nativeMicState === 'permanently_blocked'
+      ) {
+        writePersistedMicPermissionFlag(nativeMicState);
+        if (nativeMicState === 'granted') {
+          setMicDeniedWarning(false);
+        }
+      }
+      if (nativeCamState === 'granted') {
         writePersistedCameraPermissionFlag('granted');
         if (
           !capturedPhotoUrl &&
           !recordedVideoUrl &&
           (!streamRef.current || !hasLiveVideoTrack(streamRef.current))
         ) {
-          startCamera(facingMode, mode === 'video', undefined, false);
+          startCamera(facingMode, false, undefined, false);
         }
-      } else if (nativeState === 'permanently_blocked' || nativeState === 'denied') {
-        writePersistedCameraPermissionFlag(nativeState);
-        setPermissionState(nativeState);
+      } else if (nativeCamState === 'permanently_blocked' || nativeCamState === 'denied') {
+        writePersistedCameraPermissionFlag(nativeCamState);
+        setPermissionState(nativeCamState);
       }
     };
 
-    const handleVisibilityOrFocus = async () => {
+    const handleVisibilityChange = async () => {
       if (document.visibilityState === 'hidden') {
         if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
           try {
@@ -1014,7 +1065,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
             !streamRef.current.getVideoTracks().some((t) => t.readyState === 'live'))
         ) {
           writePersistedCameraPermissionFlag('granted');
-          startCamera(facingMode, mode === 'video', undefined, false);
+          startCamera(facingMode, false, undefined, false);
         } else if (perm === 'denied') {
           const nativeAfterFocus = getNativeCameraPermissionBridgeStatus();
           const persistedAfterFocus = readPersistedCameraPermissionFlag();
@@ -1028,12 +1079,10 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
       }
     };
 
-    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
-    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       delete winRecord.__joyearnOnNativePermissionChange;
-      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
-      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [
     isOpen,
@@ -1041,7 +1090,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     recordedVideoUrl,
     isInitializing,
     facingMode,
-    mode,
     stopMediaResources,
     startCamera,
   ]);
@@ -1049,6 +1097,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   useEffect(() => {
     if (
       isOpen &&
+      !isInitializing &&
       stream &&
       !capturedPhotoUrl &&
       !recordedVideoUrl &&
@@ -1059,7 +1108,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     ) {
       const hasLiveVideo = stream.getVideoTracks().some((t) => t.readyState === 'live');
       if (!hasLiveVideo) {
-        startCamera(facingMode, mode === 'video', undefined, false);
+        startCamera(facingMode, false, undefined, false);
         return;
       }
       if (videoPreviewRef.current) {
@@ -1068,6 +1117,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     }
   }, [
     isOpen,
+    isInitializing,
     stream,
     capturedPhotoUrl,
     recordedVideoUrl,
@@ -1076,7 +1126,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     attachStreamToVideoElement,
     startCamera,
     facingMode,
-    mode,
   ]);
 
   useEffect(() => {
@@ -1154,6 +1203,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
             const objUrl = URL.createObjectURL(blob);
             recordedUrlRef.current = objUrl;
             setCameraError(null);
+            setShowUploadForm(false);
             setRecordedBlob(blob);
             setRecordedVideoUrl(objUrl);
             setSelectedMediaMeta({
@@ -1167,7 +1217,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
               const thumb = await generateVideoThumbnail(blob);
               if (thumb && isMountedRef.current) setRecordedThumbnailUrl(thumb);
             } catch {}
-            setFeedbackNotice(`Video captured (${formatFileSize(blob.size)})! Review or post.`);
+            setFeedbackNotice(`Video captured (${formatFileSize(blob.size)})! Preview or Continue.`);
           })
           .catch(() => {
             if (isMountedRef.current) {
@@ -1181,13 +1231,14 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     };
   }, [revokeRecordedUrl]);
 
+  // STRICT CAMERA ONLY: Opens Native Android CameraX when bridge exists, or restarts WebRTC camera (NEVER opens Gallery)
   const triggerNativeDeviceCamera = useCallback(() => {
     soundService.playClick();
     if (openNativeAndroidCameraBridge(mode, facingMode)) {
       return;
     }
-    nativeCaptureInputRef.current?.click();
-  }, [mode, facingMode]);
+    startCamera(facingMode, false, undefined, true);
+  }, [mode, facingMode, startCamera]);
 
   // Flip camera front/rear cleanly using matched physical device or exact facingMode
   const handleToggleCamera = () => {
@@ -1202,7 +1253,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
       activeDeviceIdRef.current
     );
     if (matched) {
-      startCamera(nextFacing, mode === 'video', matched.deviceId, true);
+      startCamera(nextFacing, false, matched.deviceId, true);
       return;
     }
 
@@ -1214,7 +1265,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
       return;
     }
 
-    startCamera(nextFacing, mode === 'video', undefined, true);
+    startCamera(nextFacing, false, undefined, true);
   };
 
   // Cycle Hardware Resolution Preset (480p -> 720p -> 1080p)
@@ -1225,7 +1276,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
       resolutionPreset === '720p' ? '1080p' : resolutionPreset === '1080p' ? '480p' : '720p';
     setResolutionPreset(nextPreset);
     resolutionPresetRef.current = nextPreset;
-    startCamera(facingMode, mode === 'video', activeDeviceIdRef.current || undefined, true);
+    startCamera(facingMode, false, activeDeviceIdRef.current || undefined, true);
   };
 
   // Toggle Rear Hardware Torch Flash or Front Screen Softlight Flash
@@ -1442,7 +1493,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     }
   }, []);
 
-  // Start Recording (captures the Beauty + Makeup + Hijab + Filters Compositor Canvas + Voice-filtered Audio!)
+  // Start Recording (requests Microphone ONLY here on record start, and records Beauty Canvas + Voice Audio!)
   const handleStartRecording = async () => {
     if (isRecording || (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive')) {
       return;
@@ -1459,9 +1510,17 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
       warning();
       setPermissionState('unsupported_browser');
       setCameraError(
-        'Video recording is not supported in this browser. Use "Open Device Camera (Native)" below.'
+        envInfo.hasNativeAndroidBridge
+          ? 'Browser video recording unavailable. Tap "Open Device Camera (Native)" below.'
+          : 'Video recording is not supported in this browser profile. Tap Retry or try Chrome/Safari.'
       );
       return;
+    }
+
+    // Request Microphone permission ONLY when user starts video recording with audio
+    if (activeStream.getAudioTracks().length === 0) {
+      await attachAudioToExistingStream(true);
+      if (!isMountedRef.current) return;
     }
 
     soundService.playClick();
@@ -1470,6 +1529,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     recordedChunksRef.current = [];
     recordingSecondsRef.current = 0;
     setRecordingSeconds(0);
+    setShowUploadForm(false);
     setIsPaused(false);
     setRecordedThumbnailUrl('');
 
@@ -1762,15 +1822,13 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         {
           title: cleanTitle,
           description: cleanDesc,
-          category: videoCategory || 'other',
+          category: 'other',
           videoUrl: recordedVideoUrl,
           duration: secs > 0 ? `${secs}s` : 'Recorded',
           thumbnailUrl: recordedThumbnailUrl || undefined,
           videoBlob: recordedBlob || undefined,
           commentPrivacy,
-          visibility: videoVisibility,
-          hashtags: parseHashtagsInput(videoHashtags),
-          captionsText: videoCaptions.trim() || undefined,
+          visibility: 'public',
         },
         (pct) => setUploadProgress(pct)
       );
@@ -1789,15 +1847,13 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
       setFeedbackNotice('Your vlog has been uploaded successfully.');
       setTimeout(() => {
         setIsPublishing(false);
+        setShowUploadForm(false);
         revokeRecordedUrl();
         setRecordedVideoUrl(null);
         setRecordedBlob(null);
         setRecordedThumbnailUrl('');
         setVideoTitle('');
         setVideoDescription('');
-        setVideoHashtags('');
-        setVideoCaptions('');
-        setVideoVisibility('public');
         setCommentPrivacy('public');
         setSelectedMediaMeta(null);
         onClose();
@@ -1820,57 +1876,15 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
       uid: currentUser.uid,
       title: videoTitle.trim() || 'Recorded Camera Draft',
       description: videoDescription.trim(),
-      hashtags: parseHashtagsInput(videoHashtags),
-      captionsText: videoCaptions.trim(),
-      category: videoCategory,
-      visibility: videoVisibility,
+      hashtags: [],
+      captionsText: '',
+      category: 'other',
+      visibility: 'public',
       commentPrivacy,
       thumbnailUrl: recordedThumbnailUrl || undefined,
       duration: recordingSeconds > 0 ? `${recordingSeconds}s` : undefined,
     });
     setFeedbackNotice('Draft saved to Creator Studio!');
-  };
-
-  const handleNativeCameraFileResult = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    const validation = validateSelectedMediaFile(file);
-    if (!validation.valid || !validation.metadata) {
-      warning();
-      setFeedbackNotice(validation.error || 'Unsupported or corrupted file.');
-      return;
-    }
-
-    soundService.playClick();
-    light();
-    setPlaybackError(null);
-    setSelectedMediaMeta(validation.metadata);
-
-    if (validation.metadata.kind === 'photo') {
-      const reader = new FileReader();
-      reader.onload = () => {
-        setCapturedPhotoUrl(reader.result as string);
-        setFeedbackNotice('Photo ready! Review, save, or retake.');
-      };
-      reader.onerror = () => {
-        warning();
-        setFeedbackNotice('Could not read the captured photo.');
-      };
-      reader.readAsDataURL(file);
-    } else {
-      revokeRecordedUrl();
-      const url = URL.createObjectURL(file);
-      recordedUrlRef.current = url;
-      setRecordedBlob(file);
-      setRecordedVideoUrl(url);
-      try {
-        const thumb = await generateVideoThumbnail(file);
-        if (thumb && isMountedRef.current) setRecordedThumbnailUrl(thumb);
-      } catch {}
-      setFeedbackNotice(`Recorded video ready (${validation.metadata.sizeLabel}).`);
-    }
   };
 
   const formatTimer = (sec: number) => {
@@ -2018,16 +2032,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
             </div>
           )}
 
-          {/* Native device camera capture input (STRICTLY camera capture, never gallery) */}
-          <input
-            type="file"
-            ref={nativeCaptureInputRef}
-            accept={mode === 'photo' ? 'image/*' : 'video/*'}
-            capture={facingMode === 'user' ? 'user' : 'environment'}
-            onChange={handleNativeCameraFileResult}
-            className="hidden"
-          />
-
           {/* Mode Switcher Pill (Photo vs Video) */}
           {!capturedPhotoUrl && !recordedVideoUrl && (
             <div className="py-1.5 px-3 bg-slate-950/90 border-b border-slate-800/70 flex items-center justify-between gap-2 z-10 shrink-0">
@@ -2058,11 +2062,8 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                     soundService.playClick();
                     selection();
                     setMode('video');
-                    const currentStream = streamRef.current;
-                    if (!hasLiveVideoTrack(currentStream)) {
-                      startCamera(facingMode, true, undefined, true);
-                    } else if (currentStream && currentStream.getAudioTracks().length === 0) {
-                      void attachAudioToExistingStream();
+                    if (!hasLiveVideoTrack(streamRef.current)) {
+                      startCamera(facingMode, false, undefined, true);
                     }
                   }}
                   className={`px-3 py-1 rounded-lg text-[11px] font-black flex items-center gap-1 transition-all ${
@@ -2110,7 +2111,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
 
           {/* Main Camera / Canvas / Review Viewport */}
           <div className="flex-1 min-h-0 relative bg-black flex items-center justify-center overflow-hidden">
-            {/* CAMERA ERROR / PERMISSION FALLBACK */}
+            {/* CAMERA ERROR / PERMISSION RECOVERY (NEVER REDIRECTS TO GALLERY) */}
             {cameraError && !capturedPhotoUrl && !recordedVideoUrl && (
               <div className="p-6 text-center space-y-4 max-w-sm z-20">
                 <div className="w-14 h-14 rounded-3xl bg-rose-500/20 text-rose-400 border border-rose-500/30 flex items-center justify-center text-3xl mx-auto">
@@ -2133,12 +2134,12 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                     permissionState !== 'permanently_blocked' && (
                       <button
                         type="button"
-                        onClick={() => startCamera(facingMode, mode === 'video', undefined, true)}
+                        onClick={() => startCamera(facingMode, false, undefined, true)}
                         className="w-full py-2.5 bg-[#ec0078] hover:bg-pink-600 text-white font-black text-xs rounded-xl tap-bounce shadow"
                       >
                         {cameraErrorKind === 'permission'
                           ? 'Grant Camera Permission'
-                          : 'Allow & Retry Camera Access'}
+                          : 'Retry Camera'}
                       </button>
                     )}
 
@@ -2152,7 +2153,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                         const opened = openNativeAppSettings();
                         if (!opened) {
                           setFeedbackNotice(
-                            'Open your browser Site Settings -> Permissions -> Camera -> Allow, then return here.'
+                            'Open your browser Site Settings -> Permissions -> Camera -> Allow, then tap Retry Camera.'
                           );
                         }
                       }}
@@ -2163,14 +2164,16 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={triggerNativeDeviceCamera}
-                    className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs rounded-xl tap-bounce shadow flex items-center justify-center gap-2"
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                    <span>Open Device Camera (Native)</span>
-                  </button>
+                  {envInfo.hasNativeAndroidBridge && (
+                    <button
+                      type="button"
+                      onClick={triggerNativeDeviceCamera}
+                      className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs rounded-xl tap-bounce shadow flex items-center justify-center gap-2"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>Open Native Camera (CameraX)</span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -2187,22 +2190,16 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                     Tap &ldquo;Allow&rdquo; if prompted for camera access
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    cameraRequestIdRef.current += 1;
-                    setIsInitializing(false);
-                    setCameraErrorKind('permission');
-                    setCameraError(
-                      'Switched to your device camera. Tap Retry Camera Access anytime for live AI beauty effects.'
-                    );
-                    nativeCaptureInputRef.current?.click();
-                  }}
-                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold tap-bounce shadow flex items-center gap-1.5"
-                >
-                  <Camera className="w-3.5 h-3.5" />
-                  <span>Use Device Camera Instead</span>
-                </button>
+                {envInfo.hasNativeAndroidBridge && (
+                  <button
+                    type="button"
+                    onClick={triggerNativeDeviceCamera}
+                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold tap-bounce shadow flex items-center gap-1.5"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Open Native Camera</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -2293,29 +2290,31 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                   </div>
                 )}
 
-                {/* Non-blocking stalled helper */}
+                {/* Non-blocking stalled helper (Retry or Native CameraX — NEVER Gallery) */}
                 {showStalledHelper && !isInitializing && (
                   <div
                     onClick={(e) => e.stopPropagation()}
                     className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 bg-slate-900/95 border border-slate-700 rounded-2xl px-3 py-2 flex items-center gap-2 shadow-xl"
                   >
                     <span className="text-[11px] text-slate-300 font-semibold whitespace-nowrap">
-                      Preview blank?
+                      Preview slow?
                     </span>
                     <button
                       type="button"
-                      onClick={() => startCamera(facingMode, mode === 'video', undefined, true)}
+                      onClick={() => startCamera(facingMode, false, undefined, true)}
                       className="px-2.5 py-1 rounded-lg bg-[#ec0078] text-white text-[11px] font-black"
                     >
                       Retry
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => nativeCaptureInputRef.current?.click()}
-                      className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-black"
-                    >
-                      Device Cam
-                    </button>
+                    {envInfo.hasNativeAndroidBridge && (
+                      <button
+                        type="button"
+                        onClick={triggerNativeDeviceCamera}
+                        className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-black"
+                      >
+                        Native Cam
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -2334,24 +2333,36 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                   </div>
                 )}
 
-                {/* Live Video Recording HUD */}
+                {/* Live Video Recording HUD + Recording Progress Indicator */}
                 {mode === 'video' && isRecording && (
-                  <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 z-30 pointer-events-none">
-                    <div className="bg-red-600/90 text-white font-black text-xs px-3 py-1 rounded-full flex items-center gap-2 shadow-lg animate-pulse">
-                      <span className="w-2 h-2 rounded-full bg-white" />
-                      <span>
-                        REC {formatTimer(recordingSeconds)} / 01:00{isPaused ? ' (PAUSED)' : ''}
-                      </span>
+                  <div className="absolute top-3 left-3 right-3 space-y-2 z-30 pointer-events-none">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="bg-red-600/90 text-white font-black text-xs px-3 py-1 rounded-full flex items-center gap-2 shadow-lg animate-pulse">
+                        <span className="w-2 h-2 rounded-full bg-white" />
+                        <span>
+                          REC {formatTimer(recordingSeconds)} / 01:00{isPaused ? ' (PAUSED)' : ''}
+                        </span>
+                      </div>
+
+                      <div className="bg-slate-900/80 px-2.5 py-1 rounded-full border border-slate-700 flex items-center gap-1.5">
+                        <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                        <div className="w-10 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-emerald-400 rounded-full transition-all duration-75"
+                            style={{ width: `${audioMeterLevel}%` }}
+                          />
+                        </div>
+                      </div>
                     </div>
 
-                    <div className="bg-slate-900/80 px-2.5 py-1 rounded-full border border-slate-700 flex items-center gap-1.5">
-                      <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
-                      <div className="w-10 h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-emerald-400 rounded-full transition-all duration-75"
-                          style={{ width: `${audioMeterLevel}%` }}
-                        />
-                      </div>
+                    {/* Linear recording progress bar */}
+                    <div className="w-full h-1.5 rounded-full bg-black/50 overflow-hidden border border-white/15">
+                      <div
+                        className="h-full bg-gradient-to-r from-[#ff1b8d] to-rose-400 transition-all duration-300"
+                        style={{
+                          width: `${Math.min(100, Math.round((recordingSeconds / MAX_RECORDING_SECONDS) * 100))}%`,
+                        }}
+                      />
                     </div>
                   </div>
                 )}
@@ -2424,7 +2435,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                   [
                     { id: 'beauty', label: 'Beauty', Icon: Sparkles },
                     { id: 'makeup', label: 'Makeup', Icon: Palette },
-                    { id: 'hijab', label: 'Hijab', Icon: Crown },
+                    { id: 'hijab', label: 'Hijab Beauty', Icon: Crown },
                     { id: 'filters', label: 'Filters', Icon: Sliders },
                     ...(mode === 'video' ? [{ id: 'voice', label: 'Voice', Icon: Mic }] : []),
                     { id: 'stickers', label: 'Badges', Icon: Smile },
@@ -2493,7 +2504,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                 </div>
               )}
 
-              {/* Tab 2: 8 Makeup Presets + Individual Controls */}
+              {/* Tab 2: 8 Makeup Presets + Lipstick & Eye Makeup Controls */}
               {activeStudioTab === 'makeup' && (
                 <div className="space-y-1.5">
                   <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
@@ -2527,7 +2538,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                           : 'bg-slate-800 border-slate-700 text-pink-300'
                       }`}
                     >
-                      {showCustomMakeupSliders ? 'Hide Sliders' : 'Customize'}
+                      {showCustomMakeupSliders ? 'Hide Sliders' : 'Lipstick & Eye Makeup'}
                     </button>
                   </div>
 
@@ -2802,10 +2813,10 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                   type="button"
                   onClick={triggerNativeDeviceCamera}
                   className="w-12 h-12 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-700 flex flex-col items-center justify-center text-slate-300 hover:text-white tap-bounce text-[9px] font-bold"
-                  title="Open System Camera App"
+                  title={envInfo.hasNativeAndroidBridge ? 'Open Native CameraX' : 'Reset Live Camera'}
                 >
                   <Camera className="w-4 h-4 mb-0.5 text-pink-400" />
-                  <span>Native</span>
+                  <span>{envInfo.hasNativeAndroidBridge ? 'Native' : 'Reset'}</span>
                 </button>
 
                 {mode === 'photo' && (
@@ -2933,99 +2944,115 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
               </div>
             )}
 
-            {/* STATE C: RECORDED VIDEO REVIEW -> EDIT OR CLEAN POST */}
-            {recordedVideoUrl && (
+            {/* STATE C: RECORDED VIDEO PREVIEW (Retake or Continue -> 2-Field Upload Form) */}
+            {recordedVideoUrl && !showUploadForm && (
               <div className="space-y-2.5">
-                <div className="space-y-2 bg-slate-900 p-3 rounded-2xl border border-slate-800 text-xs">
+                <div className="flex items-center justify-between gap-2 px-1 text-xs">
+                  <span className="font-bold text-slate-200">
+                    Preview ready — Retake or Continue to add Title &amp; Description
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setIsEditorOpen(true)}
+                      className="px-2.5 py-1 rounded-lg bg-[#ec0078]/20 border border-[#ec0078]/50 text-pink-300 font-bold flex items-center gap-1 hover:bg-[#ec0078]/30"
+                    >
+                      <Scissors className="w-3 h-3" />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadVideo}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-emerald-300 font-bold flex items-center gap-1 hover:bg-slate-700"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>Save</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundService.playClick();
+                      revokeRecordedUrl();
+                      setShowUploadForm(false);
+                      setRecordedVideoUrl(null);
+                      setRecordedBlob(null);
+                      setRecordedThumbnailUrl('');
+                      setPublishError(null);
+                      recordingSecondsRef.current = 0;
+                      setRecordingSeconds(0);
+                    }}
+                    className="py-3 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-black text-xs tap-bounce flex items-center justify-center gap-1.5"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>Retake</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundService.playClick();
+                      setShowUploadForm(true);
+                    }}
+                    className="py-3 px-3 rounded-xl bg-gradient-to-r from-[#ec0078] to-pink-500 text-white font-black text-xs tap-bounce shadow flex items-center justify-center gap-1.5"
+                  >
+                    <span>Continue</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* STATE D: CLEAN 2-FIELD UPLOAD FORM (Video Title & Description ONLY) */}
+            {recordedVideoUrl && showUploadForm && (
+              <div className="space-y-2.5">
+                <div className="space-y-2.5 bg-slate-900 p-3 rounded-2xl border border-slate-800 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-pink-300">Upload Vlog</span>
+                    <span className="font-black text-pink-300">Upload Vlog</span>
                     <button
                       type="button"
                       disabled={isPublishing}
-                      onClick={() => setIsEditorOpen(true)}
-                      className="px-2.5 py-1 rounded-lg bg-[#ec0078]/20 border border-[#ec0078]/50 text-pink-300 font-bold flex items-center gap-1 hover:bg-[#ec0078]/30 disabled:opacity-50"
+                      onClick={() => setShowUploadForm(false)}
+                      className="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 font-bold text-[11px] flex items-center gap-1 hover:bg-slate-700 disabled:opacity-50"
                     >
-                      <Scissors className="w-3 h-3" />
-                      <span>Edit Video</span>
+                      <ArrowLeft className="w-3 h-3" />
+                      <span>Preview</span>
                     </button>
                   </div>
-                  <input
-                    type="text"
-                    maxLength={120}
-                    disabled={isPublishing}
-                    value={videoTitle}
-                    onChange={(e) => setVideoTitle(e.target.value)}
-                    placeholder="Video Title..."
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-bold outline-hidden focus:border-[#ec0078]"
-                  />
-                  <input
-                    type="text"
-                    maxLength={240}
-                    disabled={isPublishing}
-                    value={videoDescription}
-                    onChange={(e) => setVideoDescription(e.target.value)}
-                    placeholder="Short description (optional)..."
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-slate-200 font-medium outline-hidden focus:border-[#ec0078]"
-                  />
-                  <div className="grid grid-cols-2 gap-1.5">
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      Video Title
+                    </label>
                     <input
                       type="text"
                       maxLength={120}
                       disabled={isPublishing}
-                      value={videoHashtags}
-                      onChange={(e) => setVideoHashtags(e.target.value)}
-                      placeholder="#hashtags (optional)"
-                      className="bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-[11px] text-slate-200 outline-hidden focus:border-[#ec0078]"
+                      value={videoTitle}
+                      onChange={(e) => setVideoTitle(e.target.value)}
+                      placeholder="Enter video title..."
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-bold outline-hidden focus:border-[#ec0078]"
                     />
-                    <select
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      Description
+                    </label>
+                    <textarea
+                      rows={2}
+                      maxLength={300}
                       disabled={isPublishing}
-                      value={videoCategory}
-                      onChange={(e) => setVideoCategory(e.target.value as VlogCategory)}
-                      className="bg-slate-950 border border-slate-700 rounded-xl px-2 py-1.5 text-[11px] text-slate-200 outline-hidden"
-                    >
-                      {VLOG_CATEGORIES.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.label}
-                        </option>
-                      ))}
-                    </select>
+                      value={videoDescription}
+                      onChange={(e) => setVideoDescription(e.target.value)}
+                      placeholder="Write a short description..."
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-slate-200 font-medium outline-hidden focus:border-[#ec0078] resize-none"
+                    />
                   </div>
-                  <input
-                    type="text"
-                    maxLength={300}
-                    disabled={isPublishing}
-                    value={videoCaptions}
-                    onChange={(e) => setVideoCaptions(e.target.value)}
-                    placeholder="Captions / subtitles line (optional)..."
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-[11px] text-slate-200 outline-hidden focus:border-[#ec0078]"
-                  />
-                  <div className="flex items-center justify-between gap-2 pt-0.5">
-                    <span className="text-[11px] font-bold text-slate-400">Visibility:</span>
-                    <div className="flex items-center gap-1">
-                      {(['public', 'unlisted', 'private'] as const).map((vis) => (
-                        <button
-                          key={vis}
-                          type="button"
-                          disabled={isPublishing}
-                          onClick={() => setVideoVisibility(vis)}
-                          className={`px-2 py-1 rounded-lg text-[10px] font-bold border capitalize inline-flex items-center gap-1 ${
-                            videoVisibility === vis
-                              ? 'bg-[#ec0078] border-[#ec0078] text-white'
-                              : 'bg-slate-950 border-slate-700 text-slate-300'
-                          }`}
-                        >
-                          {vis === 'public' ? (
-                            <Globe className="w-2.5 h-2.5" />
-                          ) : vis === 'unlisted' ? (
-                            <EyeOff className="w-2.5 h-2.5" />
-                          ) : (
-                            <Lock className="w-2.5 h-2.5" />
-                          )}
-                          <span>{vis}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+
                   <div className="flex items-center justify-between gap-2 pt-0.5">
                     <span className="text-[11px] font-bold text-slate-400">Comments:</span>
                     <div className="flex items-center gap-1.5">
@@ -3079,13 +3106,14 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-4 gap-1.5">
+                <div className="grid grid-cols-3 gap-1.5">
                   <button
                     type="button"
                     disabled={isPublishing}
                     onClick={() => {
                       soundService.playClick();
                       revokeRecordedUrl();
+                      setShowUploadForm(false);
                       setRecordedVideoUrl(null);
                       setRecordedBlob(null);
                       setRecordedThumbnailUrl('');
@@ -3107,16 +3135,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                   >
                     <Bookmark className="w-3.5 h-3.5" />
                     <span>Draft</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isPublishing}
-                    onClick={handleDownloadVideo}
-                    className="py-2.5 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-black text-[11px] tap-bounce flex items-center justify-center gap-1 disabled:opacity-50"
-                  >
-                    <Download className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Save</span>
                   </button>
 
                   <button

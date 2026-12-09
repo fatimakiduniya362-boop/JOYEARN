@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   X,
   UserPlus,
@@ -14,7 +15,12 @@ import {
   Video as VideoIcon,
   Loader2,
   ShieldAlert,
+  BadgeCheck,
+  Heart,
+  Share2,
+  Flag,
 } from 'lucide-react';
+import { AnimatedNumber } from './AnimatedNumber';
 import { AppUser } from '../types';
 import {
   CreatorChannelProfile,
@@ -22,6 +28,7 @@ import {
   blockCreator,
   getCreatorChannelProfile,
   isFollowingCreator,
+  reportVlog,
   toggleFollowCreator,
   updateCreatorChannelProfile,
 } from '../services/vlogService';
@@ -39,6 +46,7 @@ interface CreatorChannelModalProps {
   onBlockedCreator?: (creatorUid: string) => void;
   onFollowChanged?: () => void;
   seniorMode?: boolean;
+  reducedMotion?: boolean;
 }
 
 const DEFAULT_BANNER_GRADIENT =
@@ -55,7 +63,10 @@ export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
   onBlockedCreator,
   onFollowChanged,
   seniorMode = false,
+  reducedMotion = false,
 }) => {
+  const prefersReducedMotion = useReducedMotion();
+  const shouldReduceMotion = Boolean(reducedMotion || prefersReducedMotion);
   const [loading, setLoading] = useState(true);
   const [channel, setChannel] = useState<CreatorChannelProfile | null>(null);
   const [videos, setVideos] = useState<VlogItem[]>([]);
@@ -183,6 +194,40 @@ export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
     onClose();
   };
 
+  const handleShareProfile = async () => {
+    soundService.playClick();
+    const shareTitle = `${displayChannel.channelName} (@${displayChannel.handle}) on JoyEarn`;
+    const shareUrl =
+      typeof window !== 'undefined' ? window.location.origin : 'https://joyearn.app';
+    if (typeof navigator !== 'undefined' && typeof (navigator as any).share === 'function') {
+      try {
+        await (navigator as any).share({ title: shareTitle, text: displayChannel.bio, url: shareUrl });
+        setNoticeMsg('Creator profile shared!');
+        return;
+      } catch {}
+    }
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(`${shareTitle} - ${shareUrl}`);
+      }
+      setNoticeMsg('Creator link copied to clipboard!');
+    } catch {
+      setNoticeMsg('Share ready!');
+    }
+  };
+
+  const handleReportCreator = async () => {
+    if (isOwnChannel) return;
+    soundService.playClick();
+    const targetVideoId = videos[0]?.id;
+    if (targetVideoId) {
+      await reportVlog(targetVideoId, 'inappropriate clothing or content', `Creator profile safety report (${creatorUid})`);
+    }
+    setNoticeMsg('Creator safety report submitted for moderation review.');
+  };
+
+  const totalLikes = videos.reduce((sum, v) => sum + (v.likeCount || 0), 0);
+
   const displayChannel = channel || {
     uid: creatorUid,
     channelName: creatorNameFallback,
@@ -195,14 +240,21 @@ export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
     totalViews: videos.reduce((sum, v) => sum + (v.viewCount || 0), 0),
     joinedAt: new Date().toISOString(),
     verifiedAdPartner: false,
+    verifiedCreator: false,
   };
 
   return (
-    <div
+    <motion.div
+      initial={shouldReduceMotion ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.18 }}
       className="fixed inset-0 z-[105] bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
-      <div
+      <motion.div
+        initial={shouldReduceMotion ? false : { opacity: 0, y: 28, scale: 0.97 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ type: 'spring', stiffness: 360, damping: 30 }}
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-lg bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-pink-100 max-h-[92vh] flex flex-col overflow-hidden"
       >
@@ -216,14 +268,15 @@ export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
           }}
         >
           <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-black/15 to-transparent" />
-          <button
+          <motion.button
             type="button"
+            whileTap={shouldReduceMotion ? undefined : { scale: 0.9 }}
             onClick={onClose}
             aria-label="Close channel"
             className="absolute top-3 right-3 w-10 h-10 rounded-full bg-black/50 hover:bg-black/70 text-white flex items-center justify-center backdrop-blur-xs"
           >
             <X className="w-5 h-5" />
-          </button>
+          </motion.button>
           <span className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-black/45 text-white text-[11px] font-bold backdrop-blur-xs">
             {seniorMode ? 'کریئیٹر چینل' : 'Creator Channel'}
           </span>
@@ -233,7 +286,12 @@ export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
         <div className="px-4 pb-3 border-b border-pink-100 shrink-0">
           <div className="flex items-end justify-between gap-3 -mt-8 relative z-10">
             <div className="flex items-end gap-3 min-w-0">
-              <div className="w-16 h-16 rounded-2xl ring-4 ring-white bg-pink-100 overflow-hidden shadow-md shrink-0 flex items-center justify-center">
+              <motion.div
+                initial={shouldReduceMotion ? false : { scale: 0.82, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={{ type: 'spring', stiffness: 380, damping: 24, delay: 0.05 }}
+                className="w-16 h-16 rounded-2xl ring-4 ring-white bg-pink-100 overflow-hidden shadow-md shrink-0 flex items-center justify-center"
+              >
                 {displayChannel.photoURL ? (
                   <img
                     src={displayChannel.photoURL}
@@ -245,10 +303,16 @@ export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
                     {displayChannel.channelName.charAt(0).toUpperCase()}
                   </span>
                 )}
-              </div>
+              </motion.div>
               <div className="min-w-0 pb-0.5">
-                <h2 className="text-base font-black text-slate-900 truncate">
-                  {displayChannel.channelName}
+                <h2 className="text-base font-black text-slate-900 truncate flex items-center gap-1">
+                  <span className="truncate">{displayChannel.channelName}</span>
+                  {(displayChannel.verifiedCreator || displayChannel.verifiedAdPartner) && (
+                    <BadgeCheck
+                      className="w-4 h-4 text-[#ec0078] shrink-0"
+                      aria-label="Verified Creator"
+                    />
+                  )}
                 </h2>
                 <p className="text-xs font-bold text-[#ec0078] truncate">
                   @{displayChannel.handle}
@@ -257,19 +321,31 @@ export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0 pb-0.5">
+              <motion.button
+                type="button"
+                whileTap={shouldReduceMotion ? undefined : { scale: 0.9 }}
+                onClick={() => void handleShareProfile()}
+                title="Share creator profile"
+                aria-label="Share creator profile"
+                className="min-w-[38px] min-h-[38px] rounded-full bg-pink-50 hover:bg-pink-100 text-[#ec0078] flex items-center justify-center"
+              >
+                <Share2 className="w-4 h-4" />
+              </motion.button>
               {isOwnChannel ? (
-                <button
+                <motion.button
                   type="button"
+                  whileTap={shouldReduceMotion ? undefined : { scale: 0.94 }}
                   onClick={() => setEditing((prev) => !prev)}
                   className="min-h-[40px] px-3.5 rounded-full bg-pink-50 hover:bg-pink-100 border border-pink-200 text-[#831843] text-xs font-extrabold flex items-center gap-1.5"
                 >
                   <Edit3 className="w-3.5 h-3.5" />
                   <span>{editing ? 'Cancel' : 'Edit Channel'}</span>
-                </button>
+                </motion.button>
               ) : (
                 <>
-                  <button
+                  <motion.button
                     type="button"
+                    whileTap={shouldReduceMotion ? undefined : { scale: 0.93 }}
                     onClick={handleToggleFollow}
                     className={`min-h-[40px] px-4 rounded-full text-xs font-extrabold flex items-center gap-1.5 transition-colors ${
                       following
@@ -283,16 +359,27 @@ export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
                       <UserPlus className="w-3.5 h-3.5" />
                     )}
                     <span>{following ? 'Following' : 'Follow'}</span>
-                  </button>
-                  <button
+                  </motion.button>
+                  <motion.button
                     type="button"
+                    whileTap={shouldReduceMotion ? undefined : { scale: 0.9 }}
+                    onClick={() => void handleReportCreator()}
+                    title="Report creator"
+                    aria-label="Report creator"
+                    className="min-w-[38px] min-h-[38px] rounded-full bg-slate-100 hover:bg-amber-50 text-slate-600 hover:text-amber-600 flex items-center justify-center"
+                  >
+                    <Flag className="w-3.5 h-3.5" />
+                  </motion.button>
+                  <motion.button
+                    type="button"
+                    whileTap={shouldReduceMotion ? undefined : { scale: 0.9 }}
                     onClick={handleBlock}
                     title="Block this creator"
                     aria-label="Block creator"
-                    className="min-w-[40px] min-h-[40px] rounded-full bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 flex items-center justify-center"
+                    className="min-w-[38px] min-h-[38px] rounded-full bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 flex items-center justify-center"
                   >
                     <Ban className="w-4 h-4" />
-                  </button>
+                  </motion.button>
                 </>
               )}
             </div>
@@ -305,20 +392,32 @@ export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
           )}
 
           {/* Honest Stats Bar */}
-          <div className="grid grid-cols-3 gap-2 mt-3 bg-pink-50/70 border border-pink-100 rounded-2xl p-2.5 text-center">
+          <motion.div
+            initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22, delay: 0.06 }}
+            className="grid grid-cols-4 gap-1.5 mt-3 bg-pink-50/70 border border-pink-100 rounded-2xl p-2.5 text-center"
+          >
             <div>
               <p className="text-xs font-black text-slate-900 tabular-nums flex items-center justify-center gap-1">
                 <Users className="w-3.5 h-3.5 text-[#ec0078]" />
-                <span>{displayChannel.followersCount}</span>
+                <AnimatedNumber value={displayChannel.followersCount} reducedMotion={shouldReduceMotion} />
               </p>
               <p className="text-[10px] font-semibold text-slate-500">Followers</p>
             </div>
             <div>
               <p className="text-xs font-black text-slate-900 tabular-nums flex items-center justify-center gap-1">
-                <Eye className="w-3.5 h-3.5 text-[#ec0078]" />
-                <span>{displayChannel.totalViews}</span>
+                <Heart className="w-3.5 h-3.5 text-[#ec0078]" />
+                <AnimatedNumber value={totalLikes} reducedMotion={shouldReduceMotion} />
               </p>
-              <p className="text-[10px] font-semibold text-slate-500">Total Views</p>
+              <p className="text-[10px] font-semibold text-slate-500">Total Likes</p>
+            </div>
+            <div>
+              <p className="text-xs font-black text-slate-900 tabular-nums flex items-center justify-center gap-1">
+                <Eye className="w-3.5 h-3.5 text-[#ec0078]" />
+                <AnimatedNumber value={displayChannel.totalViews} reducedMotion={shouldReduceMotion} />
+              </p>
+              <p className="text-[10px] font-semibold text-slate-500">Views</p>
             </div>
             <div>
               <p className="text-xs font-black text-slate-900 tabular-nums flex items-center justify-center gap-1">
@@ -326,185 +425,264 @@ export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
                 <span>
                   {new Date(displayChannel.joinedAt || Date.now()).toLocaleDateString(undefined, {
                     month: 'short',
-                    year: 'numeric',
+                    year: '2-digit',
                   })}
                 </span>
               </p>
               <p className="text-[10px] font-semibold text-slate-500">Joined</p>
             </div>
-          </div>
+          </motion.div>
 
-          {noticeMsg && (
-            <p className="mt-2 text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1.5">
-              {noticeMsg}
-            </p>
-          )}
-          {errorMsg && (
-            <p className="mt-2 text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-1.5 flex items-center gap-1.5">
-              <ShieldAlert className="w-4 h-4 shrink-0" />
-              <span>{errorMsg}</span>
-            </p>
-          )}
+          <AnimatePresence>
+            {noticeMsg && (
+              <motion.p
+                initial={shouldReduceMotion ? false : { opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={shouldReduceMotion ? undefined : { opacity: 0, y: -6 }}
+                transition={{ duration: 0.18 }}
+                className="mt-2 text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1.5"
+              >
+                {noticeMsg}
+              </motion.p>
+            )}
+          </AnimatePresence>
+          <AnimatePresence>
+            {errorMsg && (
+              <motion.p
+                initial={shouldReduceMotion ? false : { opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={shouldReduceMotion ? undefined : { opacity: 0, y: -6 }}
+                transition={{ duration: 0.18 }}
+                className="mt-2 text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-1.5 flex items-center gap-1.5"
+              >
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                <span>{errorMsg}</span>
+              </motion.p>
+            )}
+          </AnimatePresence>
 
           {/* Owner Inline Edit Channel Form */}
-          {editing && isOwnChannel && (
-            <form onSubmit={handleSaveChannel} className="mt-3 space-y-2.5 bg-pink-50/50 p-3 rounded-2xl border border-pink-100">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  maxLength={60}
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  placeholder="Channel Name"
-                  className="rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs font-bold text-slate-900 outline-hidden focus:border-[#ec0078]"
-                />
-                <input
-                  type="text"
-                  maxLength={32}
-                  value={editHandle}
-                  onChange={(e) => setEditHandle(e.target.value)}
-                  placeholder="@handle"
-                  className="rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs font-bold text-slate-900 outline-hidden focus:border-[#ec0078]"
-                />
-              </div>
-              <textarea
-                rows={2}
-                maxLength={260}
-                value={editBio}
-                onChange={(e) => setEditBio(e.target.value)}
-                placeholder="Tell viewers about your family-friendly channel..."
-                className="w-full rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs text-slate-900 outline-hidden focus:border-[#ec0078] resize-none"
-              />
-              <input
-                type="url"
-                maxLength={500}
-                value={editBannerUrl}
-                onChange={(e) => setEditBannerUrl(e.target.value)}
-                placeholder="Cover Banner Image URL (optional https://...)"
-                className="w-full rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs text-slate-900 outline-hidden focus:border-[#ec0078]"
-              />
-              <button
-                type="submit"
-                disabled={savingProfile}
-                className="w-full min-h-[40px] rounded-xl bg-[#ec0078] text-white text-xs font-black flex items-center justify-center gap-1.5 disabled:opacity-50"
+          <AnimatePresence>
+            {editing && isOwnChannel && (
+              <motion.form
+                initial={shouldReduceMotion ? false : { opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={shouldReduceMotion ? undefined : { opacity: 0, height: 0 }}
+                transition={{ duration: 0.22 }}
+                onSubmit={handleSaveChannel}
+                className="mt-3 space-y-2.5 bg-pink-50/50 p-3 rounded-2xl border border-pink-100 overflow-hidden"
               >
-                <Check className="w-4 h-4" />
-                <span>{savingProfile ? 'Saving...' : 'Save Channel Changes'}</span>
-              </button>
-            </form>
-          )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    placeholder="Channel Name"
+                    className="rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs font-bold text-slate-900 outline-hidden focus:border-[#ec0078]"
+                  />
+                  <input
+                    type="text"
+                    maxLength={32}
+                    value={editHandle}
+                    onChange={(e) => setEditHandle(e.target.value)}
+                    placeholder="@handle"
+                    className="rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs font-bold text-slate-900 outline-hidden focus:border-[#ec0078]"
+                  />
+                </div>
+                <textarea
+                  rows={2}
+                  maxLength={260}
+                  value={editBio}
+                  onChange={(e) => setEditBio(e.target.value)}
+                  placeholder="Tell viewers about your family-friendly channel..."
+                  className="w-full rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs text-slate-900 outline-hidden focus:border-[#ec0078] resize-none"
+                />
+                <input
+                  type="url"
+                  maxLength={500}
+                  value={editBannerUrl}
+                  onChange={(e) => setEditBannerUrl(e.target.value)}
+                  placeholder="Cover Banner Image URL (optional https://...)"
+                  className="w-full rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs text-slate-900 outline-hidden focus:border-[#ec0078]"
+                />
+                <motion.button
+                  type="submit"
+                  whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
+                  disabled={savingProfile}
+                  className="w-full min-h-[40px] rounded-xl bg-[#ec0078] text-white text-xs font-black flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>{savingProfile ? 'Saving...' : 'Save Channel Changes'}</span>
+                </motion.button>
+              </motion.form>
+            )}
+          </AnimatePresence>
 
           {/* Channel Tabs */}
           <div className="flex items-center gap-2 mt-3">
-            <button
+            <motion.button
               type="button"
+              whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
               onClick={() => setActiveTab('videos')}
-              className={`flex-1 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors ${
+              className={`relative flex-1 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors ${
                 activeTab === 'videos'
-                  ? 'bg-[#ec0078] text-white'
+                  ? 'text-white'
                   : 'bg-pink-50 text-[#831843] hover:bg-pink-100'
               }`}
             >
-              <VideoIcon className="w-3.5 h-3.5" />
-              <span>Videos ({videos.length})</span>
-            </button>
-            <button
+              {activeTab === 'videos' &&
+                (shouldReduceMotion ? (
+                  <span className="absolute inset-0 rounded-xl bg-[#ec0078]" />
+                ) : (
+                  <motion.span
+                    layoutId="creatorChannelTabPill"
+                    transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                    className="absolute inset-0 rounded-xl bg-[#ec0078]"
+                  />
+                ))}
+              <VideoIcon className="w-3.5 h-3.5 relative z-10" />
+              <span className="relative z-10">Videos ({videos.length})</span>
+            </motion.button>
+            <motion.button
               type="button"
+              whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
               onClick={() => setActiveTab('playlists')}
-              className={`flex-1 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors ${
+              className={`relative flex-1 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors ${
                 activeTab === 'playlists'
-                  ? 'bg-[#ec0078] text-white'
+                  ? 'text-white'
                   : 'bg-pink-50 text-[#831843] hover:bg-pink-100'
               }`}
             >
-              <ListVideo className="w-3.5 h-3.5" />
-              <span>Playlists ({playlists.length})</span>
-            </button>
+              {activeTab === 'playlists' &&
+                (shouldReduceMotion ? (
+                  <span className="absolute inset-0 rounded-xl bg-[#ec0078]" />
+                ) : (
+                  <motion.span
+                    layoutId="creatorChannelTabPill"
+                    transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                    className="absolute inset-0 rounded-xl bg-[#ec0078]"
+                  />
+                ))}
+              <ListVideo className="w-3.5 h-3.5 relative z-10" />
+              <span className="relative z-10">Playlists ({playlists.length})</span>
+            </motion.button>
           </div>
         </div>
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
-          {loading ? (
-            <div className="py-12 flex items-center justify-center gap-2 text-xs text-slate-500">
-              <Loader2 className="w-5 h-5 animate-spin text-[#ec0078]" />
-              <span>Loading creator channel...</span>
-            </div>
-          ) : activeTab === 'videos' ? (
-            videos.length === 0 ? (
-              <div className="py-10 text-center space-y-2">
-                <VideoIcon className="w-8 h-8 text-pink-300 mx-auto" />
-                <p className="text-sm font-bold text-slate-800">No published videos yet</p>
-                <p className="text-xs text-slate-500">
-                  Videos published publicly by this creator will appear here.
-                </p>
-              </div>
+          <AnimatePresence mode="wait">
+            {loading ? (
+              <motion.div
+                key="channel-loading"
+                initial={shouldReduceMotion ? false : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={shouldReduceMotion ? undefined : { opacity: 0 }}
+                className="py-12 flex items-center justify-center gap-2 text-xs text-slate-500"
+              >
+                <Loader2 className="w-5 h-5 animate-spin text-[#ec0078]" />
+                <span>Loading creator channel...</span>
+              </motion.div>
+            ) : activeTab === 'videos' ? (
+              <motion.div
+                key="channel-videos"
+                initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={shouldReduceMotion ? undefined : { opacity: 0, y: -6 }}
+                transition={{ duration: 0.18 }}
+                className="space-y-3"
+              >
+                {videos.length === 0 ? (
+                  <div className="py-10 text-center space-y-2">
+                    <VideoIcon className="w-8 h-8 text-pink-300 mx-auto" />
+                    <p className="text-sm font-bold text-slate-800">No published videos yet</p>
+                    <p className="text-xs text-slate-500">
+                      Videos published publicly by this creator will appear here.
+                    </p>
+                  </div>
+                ) : (
+                  videos.map((v, idx) => (
+                    <motion.button
+                      key={v.id}
+                      type="button"
+                      initial={shouldReduceMotion ? false : { opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.2, delay: shouldReduceMotion ? 0 : Math.min(idx * 0.035, 0.25) }}
+                      whileTap={shouldReduceMotion ? undefined : { scale: 0.97 }}
+                      onClick={() => {
+                        onSelectVlog?.(v);
+                        onClose();
+                      }}
+                      className="w-full flex items-start gap-3 p-2 rounded-2xl border border-pink-100 hover:bg-pink-50/50 text-left transition-colors group"
+                    >
+                      <span className="relative w-32 aspect-video rounded-xl overflow-hidden bg-slate-100 shrink-0 block">
+                        <img
+                          src={v.thumbnail}
+                          alt={v.title}
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                        <span className="absolute bottom-1 right-1 bg-black/75 text-white text-[10px] font-bold px-1.5 py-0.5 rounded tabular-nums">
+                          {v.duration || 'Video'}
+                        </span>
+                        <span className="absolute inset-0 flex items-center justify-center">
+                          <span className="w-7 h-7 rounded-full bg-black/50 flex items-center justify-center group-hover:scale-110 transition-transform">
+                            <Play className="w-3.5 h-3.5 text-white fill-white ml-0.5" />
+                          </span>
+                        </span>
+                      </span>
+                      <span className="flex-1 min-w-0 block">
+                        <span className="block text-xs font-extrabold text-slate-900 line-clamp-2 leading-snug">
+                          {v.title}
+                        </span>
+                        <span className="block text-[11px] text-slate-500 mt-1 tabular-nums">
+                          {v.viewCount || 0} views • {v.likeCount || 0} likes
+                        </span>
+                        {v.visibility && v.visibility !== 'public' && (
+                          <span className="inline-block mt-1 px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold uppercase">
+                            {v.visibility}
+                          </span>
+                        )}
+                      </span>
+                    </motion.button>
+                  ))
+                )}
+              </motion.div>
             ) : (
-              videos.map((v) => (
-                <button
-                  key={v.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectVlog?.(v);
-                    onClose();
-                  }}
-                  className="w-full flex items-start gap-3 p-2 rounded-2xl border border-pink-100 hover:bg-pink-50/50 text-left transition-colors"
-                >
-                  <div className="relative w-32 aspect-video rounded-xl overflow-hidden bg-slate-100 shrink-0">
-                    <img
-                      src={v.thumbnail}
-                      alt={v.title}
-                      className="w-full h-full object-cover"
-                    />
-                    <span className="absolute bottom-1 right-1 bg-black/75 text-white text-[10px] font-bold px-1.5 py-0.5 rounded tabular-nums">
-                      {v.duration || 'Video'}
-                    </span>
-                    <div className="absolute inset-0 flex items-center justify-center">
-                      <div className="w-7 h-7 rounded-full bg-black/50 flex items-center justify-center">
-                        <Play className="w-3.5 h-3.5 text-white fill-white ml-0.5" />
+              <motion.div
+                key="channel-playlists"
+                initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={shouldReduceMotion ? undefined : { opacity: 0, y: -6 }}
+                transition={{ duration: 0.18 }}
+                className="space-y-2.5"
+              >
+                {playlists.map((pl, idx) => (
+                  <motion.div
+                    key={pl.id}
+                    initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.2, delay: shouldReduceMotion ? 0 : idx * 0.04 }}
+                    className="p-3 rounded-2xl border border-pink-100 bg-pink-50/40 flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-white border border-pink-100 flex items-center justify-center text-lg shrink-0">
+                        {pl.emoji}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-slate-900 truncate">{pl.name}</p>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          {pl.videoIds.length} videos
+                        </p>
                       </div>
                     </div>
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <h4 className="text-xs font-extrabold text-slate-900 line-clamp-2 leading-snug">
-                      {v.title}
-                    </h4>
-                    <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
-                      {v.viewCount || 0} views • {v.likeCount || 0} likes
-                    </p>
-                    {v.visibility && v.visibility !== 'public' && (
-                      <span className="inline-block mt-1 px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold uppercase">
-                        {v.visibility}
-                      </span>
-                    )}
-                  </div>
-                </button>
-              ))
-            )
-          ) : (
-            <div className="space-y-2.5">
-              {playlists.map((pl) => (
-                <div
-                  key={pl.id}
-                  className="p-3 rounded-2xl border border-pink-100 bg-pink-50/40 flex items-center justify-between gap-3"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-10 h-10 rounded-xl bg-white border border-pink-100 flex items-center justify-center text-lg shrink-0">
-                      {pl.emoji}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-extrabold text-slate-900 truncate">{pl.name}</p>
-                      <p className="text-[11px] text-slate-500 truncate">
-                        {pl.videoIds.length} videos
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+                  </motion.div>
+                ))}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 };

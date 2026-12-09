@@ -349,6 +349,76 @@ async function runTests() {
     assert.ok(cameraStudioSrc.includes('__joyearnOnNativePermissionChange') && cameraStudioSrc.includes('Open App Settings'), 'CameraStudioModal must auto-recover on native grant and expose Open App Settings when blocked');
   });
 
+  // 8. Complete Vlog Camera & Permission Repair Verification
+  test('Camera button and CameraStudioModal NEVER redirect to Gallery or hidden <input type="file">', () => {
+    const root = process.cwd();
+    const cameraStudioSrc = fs.readFileSync(
+      path.join(root, 'src/components/CameraStudioModal.tsx'),
+      'utf8'
+    );
+    const webViewJava = fs.readFileSync(
+      path.join(root, 'android-studio-project/app/src/main/java/com/joyearn/rewards/learning/JoyEarnWebViewActivity.java'),
+      'utf8'
+    );
+
+    assert.equal(cameraStudioSrc.includes('nativeCaptureInputRef'), false, 'CameraStudioModal must not contain <input capture> file picker ref');
+    assert.equal(cameraStudioSrc.includes('type="file"'), false, 'CameraStudioModal must never render <input type="file">');
+    assert.ok(webViewJava.includes('new Intent(this, NativeCameraActivity.class)'), 'Android WebView launchCameraCapture must launch CameraX NativeCameraActivity');
+  });
+
+  test('Camera and Microphone permissions are separated, persisted with unified keys, and loop-free', () => {
+    const root = process.cwd();
+    const webViewJava = fs.readFileSync(
+      path.join(root, 'android-studio-project/app/src/main/java/com/joyearn/rewards/learning/JoyEarnWebViewActivity.java'),
+      'utf8'
+    );
+    const nativeCamJava = fs.readFileSync(
+      path.join(root, 'android-studio-project/app/src/main/java/com/joyearn/rewards/learning/NativeCameraActivity.java'),
+      'utf8'
+    );
+    const nativeCamXml = fs.readFileSync(
+      path.join(root, 'android-studio-project/app/src/main/res/layout/activity_native_camera.xml'),
+      'utf8'
+    );
+    const cameraStudioSrc = fs.readFileSync(
+      path.join(root, 'src/components/CameraStudioModal.tsx'),
+      'utf8'
+    );
+
+    for (const key of ['camera_perm_requested', 'camera_perm_blocked', 'mic_perm_requested', 'mic_perm_blocked']) {
+      assert.ok(webViewJava.includes(key), `JoyEarnWebViewActivity missing unified pref key: ${key}`);
+      assert.ok(nativeCamJava.includes(key), `NativeCameraActivity missing unified pref key: ${key}`);
+    }
+    assert.ok(nativeCamJava.includes('cameraPermissionLauncher.launch(Manifest.permission.CAMERA)'), 'NativeCameraActivity must request ONLY CAMERA on launch');
+    assert.ok(nativeCamJava.includes('micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)'), 'NativeCameraActivity must request RECORD_AUDIO only on record start');
+    assert.ok(nativeCamJava.includes('LENS_FACING_FRONT'), 'NativeCameraActivity must default to front camera');
+    assert.ok(nativeCamXml.includes('recordingProgressBar') && nativeCamXml.includes('btnFilterNaturalBeauty'), 'activity_native_camera.xml must include recordingProgressBar & real-time filter bar');
+    assert.equal(cameraStudioSrc.includes("window.addEventListener('focus'"), false, 'CameraStudioModal must not attach redundant focus permission loop listener');
+    assert.ok(cameraStudioSrc.includes('readPersistedMicPermissionFlag') && cameraStudioSrc.includes('writePersistedMicPermissionFlag'), 'CameraStudioModal must persist microphone permission state separately');
+  });
+
+  test('Real-time Beauty/Makeup/Hijab/Color Filters and 2-field Upload Vlog flow are present', () => {
+    const beautyLabels = BEAUTY_PRESETS.map((p) => p.label);
+    const filterLabels = CREATIVE_FILTERS.map((f) => f.label);
+
+    assert.ok(beautyLabels.includes('Natural Beauty'), 'Must include Natural Beauty preset');
+    assert.ok(beautyLabels.includes('Smooth Skin'), 'Must include Smooth Skin preset');
+    assert.ok(beautyLabels.includes('Soft Glow'), 'Must include Soft Glow preset');
+    assert.ok(filterLabels.includes('Vintage'), 'Must include Vintage filter');
+    assert.ok(filterLabels.includes('Warm Tone'), 'Must include Warm Tone filter');
+    assert.ok(filterLabels.includes('Cool Tone'), 'Must include Cool Tone filter');
+
+    const root = process.cwd();
+    const cameraStudioSrc = fs.readFileSync(
+      path.join(root, 'src/components/CameraStudioModal.tsx'),
+      'utf8'
+    );
+    assert.ok(cameraStudioSrc.includes('Hijab Beauty') && cameraStudioSrc.includes('Lipstick & Eye Makeup'));
+    assert.ok(cameraStudioSrc.includes('showUploadForm') && cameraStudioSrc.includes('Continue') && cameraStudioSrc.includes('Retake'));
+    assert.ok(cameraStudioSrc.includes('Video Title') && cameraStudioSrc.includes('Description'));
+    assert.equal(cameraStudioSrc.includes('#hashtags (optional)'), false, 'Upload Vlog form must only present Video Title & Description inputs');
+  });
+
   console.log(`\nALL ${passed} TESTS PASSED`);
 }
 

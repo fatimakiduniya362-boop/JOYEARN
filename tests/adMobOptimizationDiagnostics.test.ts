@@ -40,6 +40,7 @@ async function runTests() {
     JOYEARN_ADMOB_PUBLISHER_ID,
     computeFormatMetrics,
     ALL_AD_FORMATS,
+    isValidReportingEndpointUrl,
   } = await import('../src/services/adMobService');
   const { saveDynamicAdsConfig } = await import('../src/config/adsConfig');
 
@@ -50,6 +51,16 @@ async function runTests() {
   assert.equal(validateAdUnitFormat('unit_id', 'ca-app-pub-3940256099942544/6300978111'), true);
   assert.equal(validateAdUnitFormat('unit_id', 'ca-app-pub-3940256099942544~3347511713'), false);
   assert.equal(validateAdUnitFormat('unit_id', ''), false);
+  assert.equal(
+    isValidReportingEndpointUrl('ca-app-pub-6394573678638730/6348857202'),
+    false,
+    'AdMob unit IDs must be rejected as VITE_ADMOB_REPORTING_ENDPOINT'
+  );
+  assert.equal(isValidReportingEndpointUrl(''), false);
+  assert.equal(
+    isValidReportingEndpointUrl('https://joyearn.fatimakiduniya362.workers.dev/api/v1/admob/report'),
+    true
+  );
 
   const auditRows = getAdUnitAuditRows();
   assert.equal(auditRows.length, 7, 'Must audit App ID + all 6 AdMob unit slots');
@@ -361,7 +372,46 @@ async function runTests() {
     'AdminAdMobAnalyticsPanel must surface Limited Ad Serving and Payment setup diagnostics'
   );
 
-  console.log('✅ AdMob Optimization & Diagnostics Suite PASSED (all 7 scenarios verified)');
+  // 8. Native UI bridge lifecycle, Worker APP_ORIGIN, Banner init guard, UMP retry & Home banner wiring
+  let showNativeCalls = 0;
+  let hideNativeCalls = 0;
+  mockWindow.AndroidAdMob.showNativeAd = () => {
+    showNativeCalls += 1;
+  };
+  mockWindow.AndroidAdMob.hideNativeAd = () => {
+    hideNativeCalls += 1;
+  };
+  adMobManager.registerNativeMount('native_slot_1', 'games');
+  assert.equal(adMobManager.getActiveNativeMountCount(), 1);
+  assert.equal(showNativeCalls, 1, 'registerNativeMount must call AndroidAdMob.showNativeAd');
+  adMobManager.unregisterNativeMount('native_slot_1', 'games');
+  assert.equal(adMobManager.getActiveNativeMountCount(), 0);
+  assert.equal(hideNativeCalls, 1, 'unregisterNativeMount must call AndroidAdMob.hideNativeAd when last slot unmounts');
+
+  assert.ok(
+    webViewActivitySrc.includes('https://joyearn.fatimakiduniya362.workers.dev') &&
+      webViewActivitySrc.includes('registerNativeHost') &&
+      !webViewActivitySrc.includes('ais-pre-yu4imjtkrbbrtd3hcg63dd'),
+    'JoyEarnWebViewActivity must point APP_ORIGIN to live Workers domain and register native ad container'
+  );
+  assert.ok(
+    bridgeSrc.includes('showNativeAd') &&
+      bridgeSrc.includes('hideNativeAd') &&
+      bridgeSrc.includes('attachNativeAdUiIfActive'),
+    'AndroidAdMobBridge must expose showNativeAd/hideNativeAd and attach NativeAdView'
+  );
+  assert.ok(
+    controllerSrc.includes('attachNativeAdUiIfActive') &&
+      controllerSrc.includes('scheduleConsentRetry') &&
+      controllerSrc.includes('if (!isSdkInitialized.get())'),
+    'JoyEarnAdsController must attach NativeAdView, retry transient UMP errors, and guard Banner load before SDK init'
+  );
+  assert.ok(
+    appSrc.includes('placement="home"') && appSrc.includes('reserveNativeSpace={false}'),
+    'App.tsx must mount a headless Home adaptive banner placement when activeTab === home'
+  );
+
+  console.log('✅ AdMob Optimization & Diagnostics Suite PASSED (all 8 scenarios verified)');
 }
 
 runTests().catch((err) => {

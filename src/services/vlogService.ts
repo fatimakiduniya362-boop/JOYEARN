@@ -68,6 +68,7 @@ export interface VlogItem {
   title: string; // max 120 characters
   description: string; // max 400 characters
   category: VlogCategory;
+  entertainmentCategory?: string;
   hashtags?: string[];
   captionsText?: string;
   videoId?: string; // YouTube ID (Completely Optional)
@@ -91,8 +92,13 @@ export interface VlogItem {
   flaggedForReview?: boolean;
   likeCount?: number;
   commentCount?: number;
+  shareCount?: number;
   viewCount?: number;
   totalWatchSeconds?: number;
+  watchSecondsTotal?: number;
+  completionRate?: number;
+  isFeatured?: boolean;
+  isTrending?: boolean;
   audioTrack?: string;
 }
 
@@ -709,6 +715,7 @@ export async function submitVlog(data: {
   title: string;
   description: string;
   category: VlogCategory;
+  entertainmentCategory?: string;
   hashtags?: string[];
   captionsText?: string;
   videoId?: string;
@@ -901,6 +908,7 @@ export async function submitVlog(data: {
     title: cleanTitle,
     description: cleanDesc,
     category: data.category,
+    entertainmentCategory: data.entertainmentCategory,
     hashtags: cleanHashtags,
     captionsText: data.captionsText?.trim().slice(0, 2000),
     videoId: hasYouTube ? cleanVideoId : undefined,
@@ -919,6 +927,7 @@ export async function submitVlog(data: {
     reportCount: 0,
     likeCount: 0,
     commentCount: 0,
+    shareCount: 0,
     viewCount: 0,
     totalWatchSeconds: 0,
     createdAt: new Date().toISOString(),
@@ -1714,6 +1723,8 @@ export interface ReelComment {
   text: string;
   parentId?: string;
   mentions?: string[];
+  likedBy?: string[];
+  likeCount?: number;
   createdAt: string;
   reportCount?: number;
 }
@@ -2409,6 +2420,7 @@ export interface CreatorChannelProfile {
   totalViews: number;
   joinedAt: string;
   verifiedAdPartner: boolean;
+  verifiedCreator?: boolean;
   isFollowing?: boolean;
 }
 
@@ -2803,6 +2815,149 @@ export function unblockCreator(creatorUid: string): string[] {
   }).catch(() => {});
   return next;
 }
+
+const LOCAL_COMMENT_LIKES_KEY = 'joyearn_comment_likes_local';
+const LOCAL_ANNOUNCEMENTS_KEY = 'joyearn_platform_announcements';
+
+export async function toggleCommentLike(
+  vlogId: string,
+  commentId: string,
+  uid?: string | null
+): Promise<{ liked: boolean; likeCount: number }> {
+  const safeUid = uid || 'guest';
+  if (uid && uid !== 'guest') {
+    const res = await apiFetch<{ liked: boolean; likeCount: number }>(
+      `/api/v1/vlogs/${encodeURIComponent(vlogId)}/comments/${encodeURIComponent(commentId)}/like`,
+      { method: 'POST', requireAuth: true }
+    );
+    if (res.ok && res.data) {
+      return res.data;
+    }
+  }
+  try {
+    const raw = typeof window !== 'undefined' ? localStorage.getItem(LOCAL_COMMENT_LIKES_KEY) : null;
+    const map: Record<string, string[]> = raw ? JSON.parse(raw) : {};
+    const list = Array.isArray(map[commentId]) ? map[commentId] : [];
+    const exists = list.includes(safeUid);
+    const nextList = exists ? list.filter((x) => x !== safeUid) : [...list, safeUid];
+    map[commentId] = nextList;
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(LOCAL_COMMENT_LIKES_KEY, JSON.stringify(map));
+    }
+    return { liked: !exists, likeCount: nextList.length };
+  } catch {
+    return { liked: false, likeCount: 0 };
+  }
+}
+
+export async function incrementVlogShare(vlogId: string): Promise<number> {
+  const res = await apiFetch<{ shareCount: number }>(`/api/v1/vlogs/${encodeURIComponent(vlogId)}/share`, {
+    method: 'POST',
+  });
+  if (res.ok && typeof res.data?.shareCount === 'number') {
+    return res.data.shareCount;
+  }
+  const mirror = getLocalMirrorVlogs();
+  const idx = mirror.findIndex((v) => v.id === vlogId);
+  if (idx >= 0) {
+    const next = (mirror[idx].shareCount || 0) + 1;
+    mirror[idx] = { ...mirror[idx], shareCount: next };
+    saveLocalMirrorVlogs(mirror);
+    return next;
+  }
+  return 1;
+}
+
+export interface PlatformAnnouncement {
+  id: string;
+  title: string;
+  message: string;
+  badge?: string;
+  createdBy: string;
+  active: boolean;
+  createdAt: string;
+}
+
+export async function fetchPlatformAnnouncements(): Promise<PlatformAnnouncement[]> {
+  const res = await apiFetch<{ announcements: PlatformAnnouncement[] }>('/api/v1/announcements');
+  if (res.ok && Array.isArray(res.data?.announcements)) {
+    return res.data.announcements;
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(LOCAL_ANNOUNCEMENTS_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {}
+  }
+  return [];
+}
+
+export async function adminPublishAnnouncement(params: {
+  title: string;
+  message: string;
+  badge?: string;
+}): Promise<{ ok: boolean; announcement?: PlatformAnnouncement; error?: string }> {
+  const res = await apiFetch<{ announcement: PlatformAnnouncement }>('/api/v1/admin/announcements', {
+    method: 'POST',
+    requireAuth: true,
+    body: JSON.stringify(params),
+  });
+  if (res.ok && res.data?.announcement) {
+    return { ok: true, announcement: res.data.announcement };
+  }
+  if (typeof window !== 'undefined') {
+    const item: PlatformAnnouncement = {
+      id: `ann_${Date.now()}`,
+      title: params.title.trim(),
+      message: params.message.trim(),
+      badge: params.badge || 'Announcement',
+      createdBy: 'joyearnlearner@gmail.com',
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    const existing = await fetchPlatformAnnouncements();
+    try {
+      localStorage.setItem(LOCAL_ANNOUNCEMENTS_KEY, JSON.stringify([item, ...existing].slice(0, 20)));
+    } catch {}
+    return { ok: true, announcement: item };
+  }
+  return { ok: false, error: res.error || 'Could not publish announcement.' };
+}
+
+export async function adminToggleCreatorVerification(uid: string, verified: boolean): Promise<boolean> {
+  const res = await apiFetch(`/api/v1/channels/${encodeURIComponent(uid)}/verify`, {
+    method: 'POST',
+    requireAuth: true,
+    body: JSON.stringify({ verified }),
+  });
+  return res.ok;
+}
+
+export async function adminUpdateEntertainmentVlog(
+  vlogId: string,
+  updates: {
+    isFeatured?: boolean;
+    isTrending?: boolean;
+    entertainmentCategory?: string;
+    visibility?: 'public' | 'private' | 'unlisted';
+    status?: 'approved' | 'pending' | 'rejected' | 'removed';
+  }
+): Promise<boolean> {
+  const res = await apiFetch(`/api/v1/admin/vlogs/${encodeURIComponent(vlogId)}`, {
+    method: 'PATCH',
+    requireAuth: true,
+    body: JSON.stringify(updates),
+  });
+  const mirror = getLocalMirrorVlogs();
+  const idx = mirror.findIndex((v) => v.id === vlogId);
+  if (idx >= 0) {
+    mirror[idx] = { ...mirror[idx], ...updates };
+    saveLocalMirrorVlogs(mirror);
+  }
+  return res.ok || idx >= 0;
+}
+
 
 
 

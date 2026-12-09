@@ -42,6 +42,10 @@ import {
   saveStudioDraft,
   StudioDraft,
 } from '../services/vlogStudioService';
+import {
+  FUNNY_ENTERTAINMENT_CATEGORIES,
+  mapEntertainmentCategoryToVlogCategory,
+} from '../data/entertainmentCategories';
 
 interface GalleryUploadModalProps {
   isOpen: boolean;
@@ -82,6 +86,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
   const [hashtagsInput, setHashtagsInput] = useState('');
   const [captionsText, setCaptionsText] = useState('');
   const [category, setCategory] = useState<VlogCategory>('other');
+  const [entertainmentCategory, setEntertainmentCategory] = useState<string>('');
   const [visibility, setVisibility] = useState<'public' | 'private' | 'unlisted'>(
     DEFAULT_STUDIO_VISIBILITY.visibility
   );
@@ -186,6 +191,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
       setHashtagsInput('');
       setCaptionsText('');
       setCategory('other');
+      setEntertainmentCategory('');
       setVisibility('public');
       setCommentPrivacy('public');
       setActiveDraftId(undefined);
@@ -341,7 +347,10 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
         creatorPhotoURL: currentUser.photoURL || '',
         title: cleanTitle,
         description: description.trim() || cleanTitle,
-        category,
+        category: entertainmentCategory
+          ? mapEntertainmentCategoryToVlogCategory(entertainmentCategory)
+          : category,
+        entertainmentCategory: entertainmentCategory || undefined,
         hashtags: parsedHashtags,
         captionsText: captionsText.trim() || undefined,
         videoType: 'upload',
@@ -643,20 +652,43 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
                         </select>
                       </div>
                       <div>
-                        <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-1 mb-1">
-                          <Captions className="w-3.5 h-3.5 text-[#ec0078]" />
-                          <span>Captions (Optional)</span>
+                        <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block mb-1">
+                          Funny / Entertainment World
                         </label>
-                        <input
-                          type="text"
-                          maxLength={400}
+                        <select
                           disabled={isUploading}
-                          value={captionsText}
-                          onChange={(e) => setCaptionsText(e.target.value)}
-                          placeholder="Subtitle line..."
-                          className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
-                        />
+                          value={entertainmentCategory}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setEntertainmentCategory(val);
+                            if (val) setCategory(mapEntertainmentCategoryToVlogCategory(val));
+                          }}
+                          className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-bold text-slate-900 dark:text-white"
+                        >
+                          <option value="">General Vlog</option>
+                          {FUNNY_ENTERTAINMENT_CATEGORIES.map((cat) => (
+                            <option key={cat} value={cat}>
+                              🎭 {cat}
+                            </option>
+                          ))}
+                        </select>
                       </div>
+                    </div>
+
+                    <div>
+                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-1 mb-1">
+                        <Captions className="w-3.5 h-3.5 text-[#ec0078]" />
+                        <span>Captions (Optional)</span>
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={400}
+                        disabled={isUploading}
+                        value={captionsText}
+                        onChange={(e) => setCaptionsText(e.target.value)}
+                        placeholder="Subtitle line..."
+                        className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                      />
                     </div>
 
                     {/* Video Visibility (Public / Unlisted / Private) */}

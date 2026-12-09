@@ -9,46 +9,82 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- Top Controls Bar -->
+    <!-- Real-time Color / Glow / Softlight Overlay (used by Beauty/Warm/Cool/Vintage filters & Front Softlight Flash) -->
+    <View
+        android:id="@+id/previewFilterOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clickable="false"
+        android:focusable="false"
+        android:visibility="gone" />
+
+    <View
+        android:id="@+id/previewSoftlightOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#4DFFFFFF"
+        android:clickable="false"
+        android:focusable="false"
+        android:visibility="gone" />
+
+    <!-- Top Controls Bar + Recording Progress Indicator -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
         android:background="#66000000"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
+        android:orientation="vertical"
         android:paddingHorizontal="12dp"
         android:paddingTop="40dp"
-        android:paddingBottom="12dp">
+        android:paddingBottom="10dp">
 
-        <Button
-            android:id="@+id/btnCloseCamera"
-            android:layout_width="wrap_content"
-            android:layout_height="40dp"
-            android:backgroundTint="#33FFFFFF"
-            android:text="Close"
-            android:textColor="#FFFFFF"
-            android:textSize="12sp" />
-
-        <TextView
-            android:id="@+id/txtCameraTimer"
-            android:layout_width="0dp"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:text="JoyEarn Camera"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <Button
-            android:id="@+id/btnFlashToggle"
-            android:layout_width="wrap_content"
-            android:layout_height="40dp"
-            android:backgroundTint="#33FFFFFF"
-            android:text="Flash Off"
-            android:textColor="#FFFFFF"
-            android:textSize="12sp" />
+            <Button
+                android:id="@+id/btnCloseCamera"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:backgroundTint="#33FFFFFF"
+                android:text="Close"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/txtCameraTimer"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:text="JoyEarn Camera"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnFlashToggle"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:backgroundTint="#33FFFFFF"
+                android:text="Flash Off"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <ProgressBar
+            android:id="@+id/recordingProgressBar"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="4dp"
+            android:layout_marginTop="8dp"
+            android:max="60"
+            android:progress="0"
+            android:progressTint="#EC0078"
+            android:progressBackgroundTint="#33FFFFFF"
+            android:visibility="gone" />
     </LinearLayout>
 
     <!-- Hardware Lens Controls Rail (Zoom & Exposure) -->
@@ -82,27 +118,118 @@
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Bottom Controls Bar -->
+    <!-- Bottom Controls Bar + Real-Time Filter / Beauty Bar -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:background="#88000000"
+        android:background="#99000000"
         android:gravity="center"
         android:orientation="vertical"
-        android:paddingHorizontal="16dp"
-        android:paddingTop="14dp"
-        android:paddingBottom="30dp">
+        android:paddingHorizontal="12dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="28dp">
 
         <TextView
             android:id="@+id/txtFaceStatus"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="10dp"
+            android:layout_marginBottom="8dp"
             android:text="HD Camera Ready • Tap to focus"
             android:textColor="#FBCFE8"
             android:textSize="12sp"
             android:textStyle="bold" />
+
+        <!-- Real-time Filter & Beauty Preset Strip -->
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/filterChipsRow"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnFilterOriginal"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginEnd="6dp"
+                    android:backgroundTint="#33FFFFFF"
+                    android:text="Original"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnFilterNaturalBeauty"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginEnd="6dp"
+                    android:backgroundTint="#EC0078"
+                    android:text="Natural Beauty"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnFilterSmoothSkin"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginEnd="6dp"
+                    android:backgroundTint="#33FFFFFF"
+                    android:text="Smooth Skin"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnFilterSoftGlow"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginEnd="6dp"
+                    android:backgroundTint="#33FFFFFF"
+                    android:text="Soft Glow"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnFilterWarm"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginEnd="6dp"
+                    android:backgroundTint="#33FFFFFF"
+                    android:text="Warm"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnFilterCool"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginEnd="6dp"
+                    android:backgroundTint="#33FFFFFF"
+                    android:text="Cool"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnFilterVintage"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:backgroundTint="#33FFFFFF"
+                    android:text="Vintage"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+            </LinearLayout>
+        </HorizontalScrollView>
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -209,7 +336,7 @@
                 android:layout_marginStart="8dp"
                 android:layout_weight="1.3"
                 android:backgroundTint="#EC0078"
-                android:text="Use Media"
+                android:text="Continue"
                 android:textColor="#FFFFFF"
                 android:textSize="13sp"
                 android:textStyle="bold" />

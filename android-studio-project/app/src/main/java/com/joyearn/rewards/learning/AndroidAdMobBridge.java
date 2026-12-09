@@ -118,6 +118,17 @@ public class AndroidAdMobBridge {
     }
 
     @JavascriptInterface
+    public void setActiveUserUid(final String userUid) {
+        final String cleanUid = (userUid == null || userUid.trim().isEmpty())
+            ? null
+            : sanitizeIdentifier(userUid, "");
+        activity.runOnUiThread(() -> {
+            if (!isTrustedWebViewOrigin()) return;
+            JoyEarnAdsController.getInstance().setCurrentUserUid(cleanUid);
+        });
+    }
+
+    @JavascriptInterface
     public void showInterstitial(final String callbackName) {
         activity.runOnUiThread(() -> {
             if (!isTrustedWebViewOrigin()) {
@@ -358,6 +369,22 @@ public class AndroidAdMobBridge {
     }
 
     @JavascriptInterface
+    public void showNativeAd(final String placement) {
+        activity.runOnUiThread(() -> {
+            if (!isTrustedWebViewOrigin()) return;
+            JoyEarnAdsController.getInstance().setNativeUiActive(true);
+        });
+    }
+
+    @JavascriptInterface
+    public void hideNativeAd() {
+        activity.runOnUiThread(() -> {
+            if (!isTrustedWebViewOrigin()) return;
+            JoyEarnAdsController.getInstance().setNativeUiActive(false);
+        });
+    }
+
+    @JavascriptInterface
     public void requestNativeAd(final String callbackName) {
         activity.runOnUiThread(() -> {
             if (!isTrustedWebViewOrigin()) {
@@ -371,6 +398,9 @@ public class AndroidAdMobBridge {
                         JSONObject payload = new JSONObject();
                         payload.put("loaded", loaded && nativeAd != null);
                         if (loaded && nativeAd != null) {
+                            boolean nativeUiAttached =
+                                JoyEarnAdsController.getInstance().attachNativeAdUiIfActive(activity, nativeAd);
+                            payload.put("hasNativeUiAttached", nativeUiAttached);
                             payload.put("headline", nativeAd.getHeadline() != null ? nativeAd.getHeadline() : "");
                             payload.put("body", nativeAd.getBody() != null ? nativeAd.getBody() : "");
                             payload.put("advertiser", nativeAd.getAdvertiser() != null ? nativeAd.getAdvertiser() : "");

@@ -83,6 +83,8 @@ const TEST_IDS = {
 
 export const JOYEARN_ADMOB_PUBLISHER_ID = 'pub-6394573678638730';
 export const PRODUCTION_APP_ADS_URL = 'https://joyearn.fatimakiduniya362.workers.dev/app-ads.txt';
+export const PRODUCTION_ADMOB_SSV_CALLBACK_URL = 'https://joyearn.fatimakiduniya362.workers.dev/api/v1/admob/ssv';
+export const PRODUCTION_ADMOB_SSV_VERIFY_ENDPOINT = 'https://joyearn.fatimakiduniya362.workers.dev/api/v1/admob/ssv/verify';
 
 export const ADMOB_CONFIG = {
   ADMOB_APP_ID: env.VITE_ADMOB_APP_ID || TEST_IDS.ADMOB_APP_ID,
@@ -358,6 +360,13 @@ export interface AdMobDiagnosticsSnapshot {
 
 const ADMOB_APP_ID_REGEX = /^ca-app-pub-\d{16}~\d{10}$/;
 const ADMOB_UNIT_ID_REGEX = /^ca-app-pub-\d{16}\/\d{10}$/;
+
+export function isValidReportingEndpointUrl(raw?: string | null): boolean {
+  if (!raw) return false;
+  const trimmed = String(raw).trim();
+  if (!trimmed || /^ca-app-pub-/i.test(trimmed)) return false;
+  return /^https:\/\//i.test(trimmed) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(trimmed);
+}
 
 const NON_RETRY_REJECTION_CODES = new Set([
   'COOLDOWN_ACTIVE',
@@ -638,6 +647,7 @@ class AdMobManager {
   private consumedNonces: Set<string> = new Set();
   private workflowBusyReasons: Set<WorkflowBusyReason> = new Set();
   private activeBannerTokens: Set<string> = new Set();
+  private activeNativeTokens: Set<string> = new Set();
   private activeShowFormats: Set<AdFormat> = new Set();
   private listenersAttached: boolean = false;
   private verificationPersistenceHandler: VerificationPersistenceHandler | null = null;
@@ -685,6 +695,31 @@ class AdMobManager {
         } catch {}
       });
     }
+  }
+
+  public setActiveUserUid(uid?: string | null): void {
+    const cleanUid = typeof uid === 'string' && uid.trim() && uid !== 'local' && uid !== 'guest'
+      ? uid.trim()
+      : '';
+    const bridge = this.getNativeAndroidBridge();
+    if (bridge && typeof bridge.setActiveUserUid === 'function') {
+      try {
+        bridge.setActiveUserUid(cleanUid);
+      } catch {}
+    }
+  }
+
+  public resolveSsvVerifyEndpoint(): string {
+    const configured = String(env.VITE_ADMOB_SSV_VERIFY_ENDPOINT || '').trim();
+    if (configured) return configured;
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.location?.origin === 'string' &&
+      /^https?:\/\//i.test(window.location.origin)
+    ) {
+      return `${window.location.origin}/api/v1/admob/ssv/verify`;
+    }
+    return '';
   }
 
   constructor() {
@@ -1416,7 +1451,7 @@ class AdMobManager {
     const fmt: AdFormat = meta?.format || 'rewarded';
     this.slotHealth[fmt] = {
       ...this.slotHealth[fmt],
-      rewardVerificationStatus: env.VITE_ADMOB_SSV_VERIFY_ENDPOINT
+      rewardVerificationStatus: this.resolveSsvVerifyEndpoint()
         ? 'sdk_verified_pending_ssv'
         : 'sdk_verified_nonce_no_ssv_server',
     };
@@ -1446,16 +1481,18 @@ class AdMobManager {
   }
 
   /**
-   * Optional AdMob Server-Side Verification (SSV) endpoint check.
-   * Honestly reports 'sdk_nonce_only_no_ssv_server' when VITE_ADMOB_SSV_VERIFY_ENDPOINT is not configured.
+   * AdMob Server-Side Verification (SSV) lookup against JoyEarn's real ECDSA verifier endpoint.
+   * Uses `VITE_ADMOB_SSV_VERIFY_ENDPOINT` when explicitly set or auto-resolves same-origin `/api/v1/admob/ssv/verify`.
    */
   public async verifyRewardedAdSSV(payload: {
     txId: string;
+    transactionId?: string;
     userUid?: string | null;
     placement: string;
     format: 'rewarded' | 'rewarded_interstitial';
+    authToken?: string | null;
   }): Promise<SSVVerificationResult> {
-    const endpoint = String(env.VITE_ADMOB_SSV_VERIFY_ENDPOINT || '').trim();
+    const endpoint = this.resolveSsvVerifyEndpoint();
     if (!endpoint) {
       return {
         ssvVerified: false,
@@ -1471,15 +1508,25 @@ class AdMobManager {
       };
     }
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (payload.authToken && payload.authToken.trim()) {
+        headers.Authorization = `Bearer ${payload.authToken.trim()}`;
+      }
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        headers,
+        body: JSON.stringify({
+          txId: payload.txId,
+          transactionId: payload.transactionId,
+          userUid: payload.userUid,
+          placement: payload.placement,
+          format: payload.format,
+        }),
       });
       if (!res.ok) {
         return {
           ssvVerified: false,
-          status: 'endpoint_unreachable',
+          status: res.status === 401 || res.status === 403 ? 'rejected' : 'endpoint_unreachable',
           details: `SSV endpoint responded with HTTP ${res.status}`,
         };
       }
@@ -1489,7 +1536,11 @@ class AdMobManager {
           ...this.slotHealth[payload.format],
           rewardVerificationStatus: 'ssv_verified',
         };
-        return { ssvVerified: true, status: 'verified' };
+        return {
+          ssvVerified: true,
+          status: 'verified',
+          details: typeof data?.transactionId === 'string' ? data.transactionId : undefined,
+        };
       }
       return {
         ssvVerified: false,
@@ -2092,6 +2143,36 @@ class AdMobManager {
     return this.activeBannerTokens.size;
   }
 
+  public registerNativeMount(token: string, placement: string): void {
+    if (token) {
+      this.activeNativeTokens.add(token);
+    }
+    const androidBridge = this.getNativeAndroidBridge();
+    if (androidBridge && typeof androidBridge.showNativeAd === 'function') {
+      try {
+        androidBridge.showNativeAd(placement);
+      } catch {}
+    }
+  }
+
+  public unregisterNativeMount(token: string, _placement: string): void {
+    if (token) {
+      this.activeNativeTokens.delete(token);
+    }
+    if (this.activeNativeTokens.size === 0) {
+      const androidBridge = this.getNativeAndroidBridge();
+      if (androidBridge && typeof androidBridge.hideNativeAd === 'function') {
+        try {
+          androidBridge.hideNativeAd();
+        } catch {}
+      }
+    }
+  }
+
+  public getActiveNativeMountCount(): number {
+    return this.activeNativeTokens.size;
+  }
+
   public retryNativeConsentAndPreload(): boolean {
     this.resetAllBackoffs();
     const androidBridge = this.getNativeAndroidBridge();
@@ -2301,8 +2382,8 @@ class AdMobManager {
       formats: createAllFormatStats(),
       slotHealth: this.getSlotHealth(),
       monthlyReportedRevenueUsd: 0,
-      reportingApiConnected: Boolean(env.VITE_ADMOB_REPORTING_ENDPOINT),
-      ssvEndpointConfigured: Boolean(env.VITE_ADMOB_SSV_VERIFY_ENDPOINT),
+      reportingApiConnected: isValidReportingEndpointUrl(env.VITE_ADMOB_REPORTING_ENDPOINT),
+      ssvEndpointConfigured: Boolean(this.resolveSsvVerifyEndpoint()),
     };
 
     if (typeof window === 'undefined') return fallback;
@@ -2740,7 +2821,14 @@ class AdMobManager {
       readinessBlockers.push(`app-ads.txt: ${appAdsCheck.details}`);
     }
     if (!report.reportingApiConnected) {
-      readinessBlockers.push('VITE_ADMOB_REPORTING_ENDPOINT unset (reported USD earnings remain $0.00).');
+      const rawReporting = String(env.VITE_ADMOB_REPORTING_ENDPOINT || '').trim();
+      if (rawReporting && /^ca-app-pub-/i.test(rawReporting)) {
+        readinessBlockers.push(
+          'VITE_ADMOB_REPORTING_ENDPOINT is misconfigured with an AdMob Unit ID instead of an HTTPS URL (reported USD earnings remain $0.00).'
+        );
+      } else {
+        readinessBlockers.push('VITE_ADMOB_REPORTING_ENDPOINT unset (reported USD earnings remain $0.00).');
+      }
     }
     if (report.sdkStatus === 'web_preview_no_native_sdk') {
       readinessBlockers.push('Running in desktop/web preview; native AdMob SDK executes inside the Android APK build.');

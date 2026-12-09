@@ -810,13 +810,13 @@ export const LudoGame: React.FC<LudoGameProps> = ({
                       : 'border-slate-200 hover:border-slate-300 bg-white'
                   }`}
                 >
-                  <div className="w-8 h-8 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center text-lg mb-1.5">
+                  <span className="w-8 h-8 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center text-lg mb-1.5">
                     🤖
-                  </div>
-                  <h3 className="font-extrabold text-xs text-slate-900">
+                  </span>
+                  <span className="block font-extrabold text-xs text-slate-900">
                     {seniorMode ? 'روبوٹ کے خلاف' : 'Vs Smart Bot'}
-                  </h3>
-                  <p className="text-[10px] text-slate-500 mt-0.5">Single player vs AI</p>
+                  </span>
+                  <span className="block text-[10px] text-slate-500 mt-0.5">Single player vs AI</span>
                 </button>
 
                 <button
@@ -828,13 +828,13 @@ export const LudoGame: React.FC<LudoGameProps> = ({
                       : 'border-slate-200 hover:border-slate-300 bg-white'
                   }`}
                 >
-                  <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-600 flex items-center justify-center text-lg mb-1.5">
+                  <span className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-600 flex items-center justify-center text-lg mb-1.5">
                     👥
-                  </div>
-                  <h3 className="font-extrabold text-xs text-slate-900">
+                  </span>
+                  <span className="block font-extrabold text-xs text-slate-900">
                     {seniorMode ? 'دوستوں کے ساتھ' : 'Pass & Play'}
-                  </h3>
-                  <p className="text-[10px] text-slate-500 mt-0.5">Play on same device</p>
+                  </span>
+                  <span className="block text-[10px] text-slate-500 mt-0.5">Play on same device</span>
                 </button>
               </div>
             </div>

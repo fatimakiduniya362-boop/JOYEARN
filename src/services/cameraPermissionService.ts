@@ -193,10 +193,12 @@ export function findMatchingCameraDevice(
 export interface NativeAndroidBridge {
   openNativeCamera?: (mode: 'photo' | 'video', facing: 'user' | 'environment') => void;
   getCameraPermissionStatus?: () => string;
+  getMicPermissionStatus?: () => string;
   openAppSettings?: () => boolean | void;
 }
 
 const CAMERA_PERM_FLAG_KEY = 'joyearn_camera_perm_status';
+const MIC_PERM_FLAG_KEY = 'joyearn_mic_perm_status';
 
 export function readPersistedCameraPermissionFlag():
   | 'denied'
@@ -226,6 +228,34 @@ export function writePersistedCameraPermissionFlag(
   } catch {}
 }
 
+export function readPersistedMicPermissionFlag():
+  | 'denied'
+  | 'permanently_blocked'
+  | 'granted'
+  | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = localStorage.getItem(MIC_PERM_FLAG_KEY);
+    if (val === 'denied' || val === 'permanently_blocked' || val === 'granted') {
+      return val;
+    }
+  } catch {}
+  return null;
+}
+
+export function writePersistedMicPermissionFlag(
+  state: 'denied' | 'permanently_blocked' | 'granted' | null
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!state) {
+      localStorage.removeItem(MIC_PERM_FLAG_KEY);
+    } else {
+      localStorage.setItem(MIC_PERM_FLAG_KEY, state);
+    }
+  } catch {}
+}
+
 export function getNativeCameraPermissionBridgeStatus():
   | 'granted'
   | 'denied'
@@ -241,6 +271,36 @@ export function getNativeCameraPermissionBridgeStatus():
   if (bridge && typeof bridge.getCameraPermissionStatus === 'function') {
     try {
       const status = String(bridge.getCameraPermissionStatus() || '').trim();
+      if (
+        status === 'granted' ||
+        status === 'denied' ||
+        status === 'permanently_blocked' ||
+        status === 'not_requested'
+      ) {
+        return status;
+      }
+    } catch {
+      return 'unavailable';
+    }
+  }
+  return 'unavailable';
+}
+
+export function getNativeMicPermissionBridgeStatus():
+  | 'granted'
+  | 'denied'
+  | 'permanently_blocked'
+  | 'not_requested'
+  | 'unavailable' {
+  if (typeof window === 'undefined') return 'unavailable';
+  const win = window as unknown as {
+    AndroidCameraBridge?: NativeAndroidBridge;
+    JoyEarnNativeCamera?: NativeAndroidBridge;
+  };
+  const bridge = win.AndroidCameraBridge || win.JoyEarnNativeCamera;
+  if (bridge && typeof bridge.getMicPermissionStatus === 'function') {
+    try {
+      const status = String(bridge.getMicPermissionStatus() || '').trim();
       if (
         status === 'granted' ||
         status === 'denied' ||
@@ -351,6 +411,16 @@ export async function queryBrowserPermission(
       writePersistedCameraPermissionFlag(nativeStatus);
       return 'denied';
     }
+  } else if (name === 'microphone') {
+    const nativeMicStatus = getNativeMicPermissionBridgeStatus();
+    if (nativeMicStatus === 'granted') {
+      writePersistedMicPermissionFlag('granted');
+      return 'granted';
+    }
+    if (nativeMicStatus === 'permanently_blocked' || nativeMicStatus === 'denied') {
+      writePersistedMicPermissionFlag(nativeMicStatus);
+      return 'denied';
+    }
   }
 
   if (
@@ -366,6 +436,9 @@ export async function queryBrowserPermission(
       if (name === 'camera') {
         if (status.state === 'granted') writePersistedCameraPermissionFlag('granted');
         else if (status.state === 'denied') writePersistedCameraPermissionFlag('permanently_blocked');
+      } else if (name === 'microphone') {
+        if (status.state === 'granted') writePersistedMicPermissionFlag('granted');
+        else if (status.state === 'denied') writePersistedMicPermissionFlag('permanently_blocked');
       }
       return status.state;
     }

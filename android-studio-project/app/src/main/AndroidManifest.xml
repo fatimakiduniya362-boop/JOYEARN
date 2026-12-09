@@ -61,7 +61,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="https"
-                    android:host="ais-pre-yu4imjtkrbbrtd3hcg63dd-498458785197.asia-east1.run.app" />
+                    android:host="joyearn.fatimakiduniya362.workers.dev" />
             </intent-filter>
 
             <!-- Custom Scheme Deep Links (Native Camera, UMP Privacy Options, Ad Inspector) -->

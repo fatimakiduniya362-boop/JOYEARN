@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { AnimatedNumber } from './AnimatedNumber';
 import {
   Settings,
   Moon,
@@ -109,6 +111,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenAppUpdateModal,
 }) => {
   const isUrdu = language === 'ur' || seniorMode;
+  const shouldReduceMotion = Boolean(useReducedMotion());
   const { preference: motionPreference, setPreference: setMotionPreference } = useMotionPreferences();
   const displayTotalJoyPoints = totalJoyPointsEarned ?? currentPoints;
   const displayTotalActivities = totalActivitiesCompleted ?? 0;
@@ -259,18 +262,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 overflow-y-auto">
-      <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-md p-5 shadow-2xl border-4 border-slate-300 dark:border-slate-800 relative space-y-4 my-auto max-h-[90vh] flex flex-col text-slate-900 dark:text-slate-100">
+    <motion.div
+      initial={shouldReduceMotion ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.18 }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 overflow-y-auto"
+    >
+      <motion.div
+        initial={shouldReduceMotion ? false : { opacity: 0, y: 18, scale: 0.96 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+        className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-md p-5 shadow-2xl border-4 border-slate-300 dark:border-slate-800 relative space-y-4 my-auto max-h-[90vh] flex flex-col text-slate-900 dark:text-slate-100"
+      >
         {/* Close Button */}
-        <button
+        <motion.button
+          whileTap={shouldReduceMotion ? undefined : { scale: 0.9 }}
           onClick={() => {
             soundService.playClick();
             onClose();
           }}
-          className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 font-bold z-20 tap-bounce"
+          className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 font-bold z-20"
         >
           ✕
-        </button>
+        </motion.button>
 
         {/* Top Header */}
         <div className="text-center space-y-1 shrink-0 pt-1">
@@ -289,18 +303,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Cache Cleared Banner */}
-        {cacheNotice && (
-          <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs text-emerald-800 font-bold flex items-center gap-2 animate-bounce-subtle shrink-0">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>{isUrdu ? 'کیش میموری کامیابی سے صاف کر دی گئی! 12.4 MB فارغ ہوا۔' : 'Cache cleared! 12.4 MB non-essential storage freed.'}</span>
-          </div>
-        )}
+        <AnimatePresence>
+          {cacheNotice && (
+            <motion.div
+              initial={shouldReduceMotion ? false : { opacity: 0, y: -8, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={shouldReduceMotion ? undefined : { opacity: 0, y: -6, scale: 0.97 }}
+              transition={{ duration: 0.2 }}
+              className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs text-emerald-800 font-bold flex items-center gap-2 shrink-0"
+            >
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{isUrdu ? 'کیش میموری کامیابی سے صاف کر دی گئی! 12.4 MB فارغ ہوا۔' : 'Cache cleared! 12.4 MB non-essential storage freed.'}</span>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Scrollable Categorized List */}
         <div className="flex-1 overflow-y-auto space-y-4 pr-1 text-xs">
           
           {/* CATEGORY 1: GOOGLE ACCOUNT & VERIFICATION */}
-          <div className="space-y-2">
+          <motion.div
+            initial={shouldReduceMotion ? false : { opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22, delay: shouldReduceMotion ? 0 : 0.03 }}
+            className="space-y-2"
+          >
             <div className="flex items-center justify-between text-[11px] font-black uppercase tracking-wider text-rose-800 px-1">
               <span className="flex items-center gap-1.5">
                 <User className="w-3.5 h-3.5 text-rose-600" />
@@ -334,8 +361,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         {currentUser.displayName || 'JoyEarn Member'}
                       </div>
                       <div className="text-[11px] text-slate-500 truncate">{currentUser.email}</div>
-                      <div className="text-[10px] text-amber-700 font-extrabold mt-0.5">
-                        ⭐ {currentPoints.toLocaleString()} JoyPoints (In-App Currency)
+                      <div className="text-[10px] text-amber-700 font-extrabold mt-0.5 flex items-center gap-1">
+                        <span>⭐</span>
+                        <AnimatedNumber
+                          value={currentPoints}
+                          reducedMotion={shouldReduceMotion}
+                          className="tabular-nums"
+                        />
+                        <span>JoyPoints (In-App Currency)</span>
                       </div>
                     </div>
                   </div>
@@ -381,18 +414,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     if (!isOwner || !onOpenAdmin) return null;
                     return (
                       <div className="pt-2 border-t border-rose-200/60">
-                        <button
+                        <motion.button
+                          whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
                           onClick={() => {
                             soundService.playClick();
                             onClose();
                             onOpenAdmin();
                           }}
-                          className="w-full py-2.5 bg-gradient-to-r from-purple-800 via-indigo-700 to-rose-700 hover:brightness-110 text-white font-black rounded-xl text-xs shadow-lg tap-bounce flex items-center justify-center gap-2 border border-purple-400/30"
+                          className="w-full py-2.5 bg-gradient-to-r from-purple-800 via-indigo-700 to-rose-700 hover:brightness-110 text-white font-black rounded-xl text-xs shadow-lg flex items-center justify-center gap-2 border border-purple-400/30"
                         >
                           <span className="text-sm">👑</span>
                           <span>{isUrdu ? 'مالک پینل (Owner Panel)' : 'Owner Panel (Full Control)'}</span>
                           <span className="text-[10px] bg-amber-400 text-slate-950 font-black px-1.5 py-0.5 rounded-full uppercase">Owner</span>
-                        </button>
+                        </motion.button>
                       </div>
                     );
                   })()}
@@ -404,23 +438,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ? 'اپنے پوائنٹس کو کلاؤڈ میں محفوظ رکھنے کے لیے گوگل سے منسلک ہوں'
                       : 'Connect your Google account to backup & sync your verified balance.'}
                   </p>
-                  <button
+                  <motion.button
+                    whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
                     onClick={() => {
                       soundService.playClick();
                       onOpenAuthModal();
                     }}
-                    className="w-full py-2.5 bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-700 hover:to-pink-700 text-white font-extrabold rounded-xl tap-bounce shadow-md flex items-center justify-center gap-2"
+                    className="w-full py-2.5 bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-700 hover:to-pink-700 text-white font-extrabold rounded-xl shadow-md flex items-center justify-center gap-2"
                   >
                     <LogIn className="w-4 h-4 shrink-0" />
                     <span>{isUrdu ? 'گوگل سے سائن ان کریں' : 'Sign In with Google'}</span>
-                  </button>
+                  </motion.button>
                 </div>
               )}
             </div>
-          </div>
+          </motion.div>
 
           {/* CATEGORY: APP STATS & USER TRANSPARENCY */}
-          <div className="space-y-2">
+          <motion.div
+            initial={shouldReduceMotion ? false : { opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.24, delay: shouldReduceMotion ? 0 : 0.08 }}
+            className="space-y-2"
+          >
             <div className="flex items-center justify-between text-[11px] font-black uppercase tracking-wider text-slate-700 dark:text-slate-300 px-1">
               <span className="flex items-center gap-1.5">
                 <BarChart3 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
@@ -452,7 +492,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {/* 3 Metric Cards Grid */}
               <div className="grid grid-cols-3 gap-2 pt-1">
                 {/* 1. Total JoyPoints Earned */}
-                <div className="bg-white dark:bg-slate-900 border border-indigo-100 dark:border-slate-700/80 rounded-xl p-2.5 flex flex-col justify-between shadow-2xs">
+                <motion.div
+                  initial={shouldReduceMotion ? false : { opacity: 0, y: 10, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  transition={{ duration: 0.22, delay: shouldReduceMotion ? 0 : 0.1 }}
+                  whileHover={shouldReduceMotion ? undefined : { y: -2 }}
+                  className="bg-white dark:bg-slate-900 border border-indigo-100 dark:border-slate-700/80 rounded-xl p-2.5 flex flex-col justify-between shadow-2xs"
+                >
                   <div className="flex items-center justify-between text-amber-500 mb-1">
                     <span className="text-base">⭐</span>
                     <span className="text-[8px] font-black uppercase tracking-wider bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 px-1 py-0.2 rounded">
@@ -463,18 +509,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="text-[9.5px] font-bold text-slate-500 dark:text-slate-400 leading-tight">
                       {isUrdu ? 'کل جوائے پوائنٹس' : 'Total JoyPoints Earned'}
                     </div>
-                    <div className="font-black text-sm text-amber-600 dark:text-amber-400 mt-0.5">
-                      {displayTotalJoyPoints.toLocaleString()}
+                    <div className="font-black text-sm text-amber-600 dark:text-amber-400 mt-0.5 tabular-nums">
+                      <AnimatedNumber
+                        value={displayTotalJoyPoints}
+                        reducedMotion={shouldReduceMotion}
+                      />
                     </div>
                   </div>
                   <div className="text-[8.5px] font-semibold text-slate-400 dark:text-slate-500 mt-1 flex items-center gap-1 border-t border-slate-100 dark:border-slate-800 pt-1">
                     <CheckCircle2 className="w-2.5 h-2.5 text-emerald-500 shrink-0" />
                     <span className="truncate">{isUrdu ? 'لائف ٹائم' : 'Lifetime Total'}</span>
                   </div>
-                </div>
+                </motion.div>
 
                 {/* 2. Total Activities Completed */}
-                <div className="bg-white dark:bg-slate-900 border border-indigo-100 dark:border-slate-700/80 rounded-xl p-2.5 flex flex-col justify-between shadow-2xs">
+                <motion.div
+                  initial={shouldReduceMotion ? false : { opacity: 0, y: 10, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  transition={{ duration: 0.22, delay: shouldReduceMotion ? 0 : 0.14 }}
+                  whileHover={shouldReduceMotion ? undefined : { y: -2 }}
+                  className="bg-white dark:bg-slate-900 border border-indigo-100 dark:border-slate-700/80 rounded-xl p-2.5 flex flex-col justify-between shadow-2xs"
+                >
                   <div className="flex items-center justify-between text-emerald-500 mb-1">
                     <span className="text-base">🎯</span>
                     <span className="text-[8px] font-black uppercase tracking-wider bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 px-1 py-0.2 rounded">
@@ -485,18 +540,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="text-[9.5px] font-bold text-slate-500 dark:text-slate-400 leading-tight">
                       {isUrdu ? 'مکمل کردہ سرگرمیاں' : 'Total Activities Completed'}
                     </div>
-                    <div className="font-black text-sm text-emerald-600 dark:text-emerald-400 mt-0.5">
-                      {displayTotalActivities.toLocaleString()}
+                    <div className="font-black text-sm text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">
+                      <AnimatedNumber
+                        value={displayTotalActivities}
+                        reducedMotion={shouldReduceMotion}
+                      />
                     </div>
                   </div>
                   <div className="text-[8.5px] font-semibold text-slate-400 dark:text-slate-500 mt-1 flex items-center gap-1 border-t border-slate-100 dark:border-slate-800 pt-1">
                     <CheckCircle2 className="w-2.5 h-2.5 text-emerald-500 shrink-0" />
                     <span className="truncate">{isUrdu ? 'کوئز، اسپن، ویڈیوز' : 'Quizzes & Games'}</span>
                   </div>
-                </div>
+                </motion.div>
 
                 {/* 3. Total Offline Videos Saved */}
-                <div className="bg-white dark:bg-slate-900 border border-indigo-100 dark:border-slate-700/80 rounded-xl p-2.5 flex flex-col justify-between shadow-2xs">
+                <motion.div
+                  initial={shouldReduceMotion ? false : { opacity: 0, y: 10, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  transition={{ duration: 0.22, delay: shouldReduceMotion ? 0 : 0.18 }}
+                  whileHover={shouldReduceMotion ? undefined : { y: -2 }}
+                  className="bg-white dark:bg-slate-900 border border-indigo-100 dark:border-slate-700/80 rounded-xl p-2.5 flex flex-col justify-between shadow-2xs"
+                >
                   <div className="flex items-center justify-between text-blue-500 mb-1">
                     <span className="text-base">📥</span>
                     <span className="text-[8px] font-black uppercase tracking-wider bg-blue-100 dark:bg-blue-900/40 text-blue-800 dark:text-blue-300 px-1 py-0.2 rounded">
@@ -507,15 +571,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="text-[9.5px] font-bold text-slate-500 dark:text-slate-400 leading-tight">
                       {isUrdu ? 'محفوظ آف لائن ویڈیوز' : 'Total Offline Videos Saved'}
                     </div>
-                    <div className="font-black text-sm text-blue-600 dark:text-blue-400 mt-0.5">
-                      {displayTotalOfflineVideos.toLocaleString()} {isUrdu ? 'ویڈیوز' : 'Saved'}
+                    <div className="font-black text-sm text-blue-600 dark:text-blue-400 mt-0.5 tabular-nums">
+                      <AnimatedNumber
+                        value={displayTotalOfflineVideos}
+                        reducedMotion={shouldReduceMotion}
+                      />{' '}
+                      {isUrdu ? 'ویڈیوز' : 'Saved'}
                     </div>
                   </div>
                   <div className="text-[8.5px] font-semibold text-slate-400 dark:text-slate-500 mt-1 flex items-center gap-1 border-t border-slate-100 dark:border-slate-800 pt-1">
                     <CheckCircle2 className="w-2.5 h-2.5 text-blue-500 shrink-0" />
                     <span className="truncate">{isUrdu ? 'انٹرنیٹ کے بغیر' : 'Zero Data Cost'}</span>
                   </div>
-                </div>
+                </motion.div>
               </div>
 
               {/* Transparency Notice Footer */}
@@ -533,10 +601,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </span>
               </div>
             </div>
-          </div>
+          </motion.div>
 
           {/* CATEGORY 2: AUDIO & SOUND EFFECTS */}
-          <div className="space-y-2">
+          <motion.div
+            initial={shouldReduceMotion ? false : { opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.24, delay: shouldReduceMotion ? 0 : 0.13 }}
+            className="space-y-2"
+          >
             <span className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-slate-600 px-1">
               <Volume2 className="w-3.5 h-3.5 text-amber-500" />
               {isUrdu ? 'آواز اور اثرات (Audio & SFX)' : 'Sound Effects & Volume'}
@@ -675,10 +748,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <DataSaverControlPanel userUid={currentUser?.uid} isUrdu={isUrdu} />
               </div>
             </div>
-          </div>
+          </motion.div>
 
           {/* CATEGORY 3: DISPLAY & IMMERSIVE STICKY MODE */}
-          <div className="space-y-2">
+          <motion.div
+            initial={shouldReduceMotion ? false : { opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.24, delay: shouldReduceMotion ? 0 : 0.17 }}
+            className="space-y-2"
+          >
             <span className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-slate-600 px-1">
               <Maximize2 className="w-3.5 h-3.5 text-indigo-500" />
               {isUrdu ? 'ڈسپلے اور فل اسکرین موڈ' : 'Display & Immersive Mode'}
@@ -733,10 +811,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
             </div>
-          </div>
+          </motion.div>
 
           {/* CATEGORY 4: LANGUAGE, ACCESSIBILITY & THEMES */}
-          <div className="space-y-2">
+          <motion.div
+            initial={shouldReduceMotion ? false : { opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.24, delay: shouldReduceMotion ? 0 : 0.2 }}
+            className="space-y-2"
+          >
             <span className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-slate-600 px-1">
               <Globe className="w-3.5 h-3.5 text-blue-500" />
               {isUrdu ? 'زبان اور بصری تھیمز' : 'Language & Visual Themes'}
@@ -896,10 +979,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
             </div>
-          </div>
+          </motion.div>
 
           {/* CATEGORY 5: SMART CACHE & OFFLINE VIDEO STORAGE MANAGEMENT */}
-          <div className="space-y-2">
+          <motion.div
+            initial={shouldReduceMotion ? false : { opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.24, delay: shouldReduceMotion ? 0 : 0.23 }}
+            className="space-y-2"
+          >
             <span className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-slate-700 px-1">
               <HardDrive className="w-3.5 h-3.5 text-blue-600" />
               <span>{isUrdu ? 'اسمارٹ کیش اور آف لائن ویڈیو اسٹوریج' : 'Smart Cache & Offline Video Storage'}</span>
@@ -1015,44 +1103,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               {/* Action Banner Message */}
-              {cacheActionMessage && (
-                <div className="p-2 bg-emerald-50 border border-emerald-200 rounded-xl text-center text-xs font-bold text-emerald-800 animate-fadeIn flex items-center justify-center gap-1.5">
-                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span>{cacheActionMessage}</span>
-                </div>
-              )}
+              <AnimatePresence>
+                {cacheActionMessage && (
+                  <motion.div
+                    initial={shouldReduceMotion ? false : { opacity: 0, y: -6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={shouldReduceMotion ? undefined : { opacity: 0, y: -6 }}
+                    transition={{ duration: 0.18 }}
+                    className="p-2 bg-emerald-50 border border-emerald-200 rounded-xl text-center text-xs font-bold text-emerald-800 flex items-center justify-center gap-1.5"
+                  >
+                    <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>{cacheActionMessage}</span>
+                  </motion.div>
+                )}
+              </AnimatePresence>
 
               {/* Action Buttons */}
               <div className="grid grid-cols-2 gap-2 pt-1">
-                <button
+                <motion.button
                   type="button"
+                  whileTap={shouldReduceMotion ? undefined : { scale: 0.95 }}
                   onClick={handleCleanWatchedVideos}
-                  className="py-2 px-2 bg-white hover:bg-blue-50 border border-blue-200 text-blue-700 font-extrabold rounded-xl text-[11px] tap-bounce flex items-center justify-center gap-1.5 shadow-2xs"
+                  className="py-2 px-2 bg-white hover:bg-blue-50 border border-blue-200 text-blue-700 font-extrabold rounded-xl text-[11px] flex items-center justify-center gap-1.5 shadow-2xs"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>{isUrdu ? 'دیکھی گئی ویڈیوز صاف کریں' : 'Clean Watched Videos'}</span>
-                </button>
-                <button
+                </motion.button>
+                <motion.button
                   type="button"
+                  whileTap={shouldReduceMotion ? undefined : { scale: 0.95 }}
                   onClick={handlePurgeAllVideoCache}
-                  className="py-2 px-2 bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 font-extrabold rounded-xl text-[11px] tap-bounce flex items-center justify-center gap-1.5 shadow-2xs"
+                  className="py-2 px-2 bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 font-extrabold rounded-xl text-[11px] flex items-center justify-center gap-1.5 shadow-2xs"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>{isUrdu ? 'تمام ویڈیو کیش ختم کریں' : 'Purge All Video Buffers'}</span>
-                </button>
+                </motion.button>
               </div>
 
               {/* System RAM purge */}
-              <button
+              <motion.button
                 type="button"
+                whileTap={shouldReduceMotion ? undefined : { scale: 0.97 }}
                 onClick={handleTriggerClearCache}
-                className="w-full py-2 bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 font-bold rounded-xl text-[11px] tap-bounce flex items-center justify-center gap-1.5"
+                className="w-full py-2 bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 font-bold rounded-xl text-[11px] flex items-center justify-center gap-1.5"
               >
                 <Trash2 className="w-3 h-3 text-slate-500" />
                 <span>{isUrdu ? 'سسٹم ریم اور عارضی کیوریز صاف کریں' : 'Clear System RAM & Query Cache'}</span>
-              </button>
+              </motion.button>
             </div>
-          </div>
+          </motion.div>
 
           {/* CATEGORY 6: STABILITY & REAL-TIME CRASHLYTICS MONITORING */}
           <div className="space-y-2">
@@ -1065,7 +1164,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="flex items-center justify-between">
                 <div>
                   <div className="font-extrabold text-slate-900 text-xs flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                     <span>Firebase Crashlytics</span>
                   </div>
                   <div className="text-[10px] text-slate-500">
@@ -1304,188 +1403,262 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
 
           {/* Delete Account Modal (Google Play Policy Requirement) */}
-          {showDeleteModal && (
-            <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 p-4">
-              <div className="bg-white rounded-3xl p-5 max-w-sm w-full space-y-3.5 border-4 border-rose-300 text-center shadow-2xl">
-                <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center text-2xl mx-auto">
-                  🗑️
-                </div>
-                <h3 className="font-black text-slate-900 text-base">Delete Account & Data</h3>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Per Google Play User Data policies, requesting account deletion will permanently erase your JoyPoints, quiz progress, bookmarks, and Google authentication profile from our servers.
-                </p>
-                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[10px] text-slate-500 break-all">
-                  Web Deletion URL:{' '}
-                  <span className="text-blue-600 font-semibold underline">
-                    https://ais-pre-yu4imjtkrbbrtd3hcg63dd-498458785197.asia-east1.run.app/delete-account
-                  </span>
-                </div>
-                <div className="flex gap-2 pt-1">
-                  <button
-                    onClick={() => setShowDeleteModal(false)}
-                    className="flex-1 py-2.5 bg-slate-100 text-slate-700 font-bold rounded-xl text-xs tap-bounce"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    onClick={() => {
-                      soundService.playClick();
-                      onDeleteAccount?.();
-                      setShowDeleteModal(false);
-                      onClose();
-                    }}
-                    className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-black rounded-xl text-xs tap-bounce shadow-md"
-                  >
-                    Permanently Delete
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
+          <AnimatePresence>
+            {showDeleteModal && (
+              <motion.div
+                initial={shouldReduceMotion ? false : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={shouldReduceMotion ? undefined : { opacity: 0 }}
+                transition={{ duration: 0.16 }}
+                className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 p-4"
+              >
+                <motion.div
+                  initial={shouldReduceMotion ? false : { opacity: 0, scale: 0.94, y: 12 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={shouldReduceMotion ? undefined : { opacity: 0, scale: 0.94, y: 12 }}
+                  transition={{ type: 'spring', stiffness: 380, damping: 28 }}
+                  className="bg-white rounded-3xl p-5 max-w-sm w-full space-y-3.5 border-4 border-rose-300 text-center shadow-2xl"
+                >
+                  <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center text-2xl mx-auto">
+                    🗑️
+                  </div>
+                  <h3 className="font-black text-slate-900 text-base">Delete Account & Data</h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Per Google Play User Data policies, requesting account deletion will permanently erase your JoyPoints, quiz progress, bookmarks, and Google authentication profile from our servers.
+                  </p>
+                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[10px] text-slate-500 break-all">
+                    Web Deletion URL:{' '}
+                    <span className="text-blue-600 font-semibold underline">
+                      https://ais-pre-yu4imjtkrbbrtd3hcg63dd-498458785197.asia-east1.run.app/delete-account
+                    </span>
+                  </div>
+                  <div className="flex gap-2 pt-1">
+                    <motion.button
+                      whileTap={shouldReduceMotion ? undefined : { scale: 0.95 }}
+                      onClick={() => setShowDeleteModal(false)}
+                      className="flex-1 py-2.5 bg-slate-100 text-slate-700 font-bold rounded-xl text-xs"
+                    >
+                      Cancel
+                    </motion.button>
+                    <motion.button
+                      whileTap={shouldReduceMotion ? undefined : { scale: 0.95 }}
+                      onClick={() => {
+                        soundService.playClick();
+                        onDeleteAccount?.();
+                        setShowDeleteModal(false);
+                        onClose();
+                      }}
+                      className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-black rounded-xl text-xs shadow-md"
+                    >
+                      Permanently Delete
+                    </motion.button>
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* Contact Us Modal */}
-          {showContactModal && (
-            <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 p-4">
-              <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full space-y-3.5 border-4 border-indigo-300 dark:border-slate-700 text-center shadow-2xl">
-                <div className="w-12 h-12 rounded-full bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 flex items-center justify-center text-2xl mx-auto">
-                  ✉️
-                </div>
-                <h3 className="font-black text-slate-900 dark:text-white text-base">Contact Support</h3>
-                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Have questions, feedback, or need assistance? Reach out to our family support team directly:
-                </p>
-                <div className="p-3 bg-slate-100 dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-1">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Official Support Email</span>
-                  <p className="font-mono font-bold text-xs text-indigo-600 dark:text-indigo-400 select-all">joyearnlearner@gmail.com</p>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <a
-                    href="mailto:joyearnlearner@gmail.com"
-                    className="py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold tap-bounce text-center"
-                  >
-                    Open Mail App
-                  </a>
-                  <button
-                    onClick={() => {
-                      navigator.clipboard?.writeText('joyearnlearner@gmail.com');
-                      setCopyEmailSuccess(true);
-                      setTimeout(() => setCopyEmailSuccess(false), 2500);
-                    }}
-                    className="py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold tap-bounce"
-                  >
-                    {copyEmailSuccess ? 'Copied! ✓' : 'Copy Email'}
-                  </button>
-                </div>
-                <button
-                  onClick={() => setShowContactModal(false)}
-                  className="w-full py-2 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-xl text-xs font-bold tap-bounce"
+          <AnimatePresence>
+            {showContactModal && (
+              <motion.div
+                initial={shouldReduceMotion ? false : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={shouldReduceMotion ? undefined : { opacity: 0 }}
+                transition={{ duration: 0.16 }}
+                className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 p-4"
+              >
+                <motion.div
+                  initial={shouldReduceMotion ? false : { opacity: 0, scale: 0.94, y: 12 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={shouldReduceMotion ? undefined : { opacity: 0, scale: 0.94, y: 12 }}
+                  transition={{ type: 'spring', stiffness: 380, damping: 28 }}
+                  className="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full space-y-3.5 border-4 border-indigo-300 dark:border-slate-700 text-center shadow-2xl"
                 >
-                  Close
-                </button>
-              </div>
-            </div>
-          )}
+                  <div className="w-12 h-12 rounded-full bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 flex items-center justify-center text-2xl mx-auto">
+                    ✉️
+                  </div>
+                  <h3 className="font-black text-slate-900 dark:text-white text-base">Contact Support</h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Have questions, feedback, or need assistance? Reach out to our family support team directly:
+                  </p>
+                  <div className="p-3 bg-slate-100 dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-1">
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Official Support Email</span>
+                    <p className="font-mono font-bold text-xs text-indigo-600 dark:text-indigo-400 select-all">joyearnlearner@gmail.com</p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <a
+                      href="mailto:joyearnlearner@gmail.com"
+                      className="py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold tap-bounce text-center"
+                    >
+                      Open Mail App
+                    </a>
+                    <motion.button
+                      whileTap={shouldReduceMotion ? undefined : { scale: 0.95 }}
+                      onClick={() => {
+                        navigator.clipboard?.writeText('joyearnlearner@gmail.com');
+                        setCopyEmailSuccess(true);
+                        setTimeout(() => setCopyEmailSuccess(false), 2500);
+                      }}
+                      className="py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold"
+                    >
+                      {copyEmailSuccess ? 'Copied! ✓' : 'Copy Email'}
+                    </motion.button>
+                  </div>
+                  <motion.button
+                    whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
+                    onClick={() => setShowContactModal(false)}
+                    className="w-full py-2 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-xl text-xs font-bold"
+                  >
+                    Close
+                  </motion.button>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* Terms of Service Modal */}
-          {showTermsModal && (
-            <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 p-4">
-              <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full max-h-[85vh] flex flex-col space-y-3.5 border-4 border-blue-300 dark:border-slate-700 shadow-2xl">
-                <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-700">
-                  <h3 className="font-black text-slate-900 dark:text-white text-base">Terms of Service</h3>
-                  <button onClick={() => setShowTermsModal(false)} className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 font-bold">✕</button>
-                </div>
-                <div className="flex-1 overflow-y-auto space-y-2.5 text-xs text-slate-600 dark:text-slate-300 pr-1 text-left leading-relaxed">
-                  <p><strong>1. Educational & Family Purpose:</strong> JoyEarn is designed for educational enrichment, daily family quizzes, and wholesome knowledge discovery.</p>
-                  <p><strong>2. Ad-Funded Rewards & Cash Withdrawals:</strong> Rewards depend on ad revenue, are reviewed manually and are not guaranteed. Amounts may be very small. Fake, duplicate or invalid activity will be rejected.</p>
-                  <p><strong>3. Fair Use & Anti-Cheat:</strong> Points must be earned honestly through gameplay, quizzes, streaks, and viewing optional rewarded ads. Automated bots, clicking tricks, duplicate accounts, and fraudulent activity are prohibited and will result in rejected payouts.</p>
-                  <p><strong>4. Contact & Support:</strong> For payment inquiries or account support, contact us at <code>joyearnlearner@gmail.com</code>.</p>
-                </div>
-                <button
-                  onClick={() => setShowTermsModal(false)}
-                  className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold tap-bounce"
+          <AnimatePresence>
+            {showTermsModal && (
+              <motion.div
+                initial={shouldReduceMotion ? false : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={shouldReduceMotion ? undefined : { opacity: 0 }}
+                transition={{ duration: 0.16 }}
+                className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 p-4"
+              >
+                <motion.div
+                  initial={shouldReduceMotion ? false : { opacity: 0, scale: 0.94, y: 12 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={shouldReduceMotion ? undefined : { opacity: 0, scale: 0.94, y: 12 }}
+                  transition={{ type: 'spring', stiffness: 380, damping: 28 }}
+                  className="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full max-h-[85vh] flex flex-col space-y-3.5 border-4 border-blue-300 dark:border-slate-700 shadow-2xl"
                 >
-                  I Understand & Agree
-                </button>
-              </div>
-            </div>
-          )}
+                  <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-700">
+                    <h3 className="font-black text-slate-900 dark:text-white text-base">Terms of Service</h3>
+                    <motion.button
+                      whileTap={shouldReduceMotion ? undefined : { scale: 0.9 }}
+                      onClick={() => setShowTermsModal(false)}
+                      className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 font-bold"
+                    >
+                      ✕
+                    </motion.button>
+                  </div>
+                  <div className="flex-1 overflow-y-auto space-y-2.5 text-xs text-slate-600 dark:text-slate-300 pr-1 text-left leading-relaxed">
+                    <p><strong>1. Educational & Family Purpose:</strong> JoyEarn is designed for educational enrichment, daily family quizzes, and wholesome knowledge discovery.</p>
+                    <p><strong>2. Ad-Funded Rewards & Cash Withdrawals:</strong> Rewards depend on ad revenue, are reviewed manually and are not guaranteed. Amounts may be very small. Fake, duplicate or invalid activity will be rejected.</p>
+                    <p><strong>3. Fair Use & Anti-Cheat:</strong> Points must be earned honestly through gameplay, quizzes, streaks, and viewing optional rewarded ads. Automated bots, clicking tricks, duplicate accounts, and fraudulent activity are prohibited and will result in rejected payouts.</p>
+                    <p><strong>4. Contact & Support:</strong> For payment inquiries or account support, contact us at <code>joyearnlearner@gmail.com</code>.</p>
+                  </div>
+                  <motion.button
+                    whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
+                    onClick={() => setShowTermsModal(false)}
+                    className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold"
+                  >
+                    I Understand & Agree
+                  </motion.button>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* Community Guidelines Modal (Safe For All Ages) */}
-          {showCommunityGuidelinesModal && (
-            <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 p-4 animate-in fade-in duration-200">
-              <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full max-h-[85vh] flex flex-col space-y-3.5 border-4 border-purple-400 dark:border-purple-600 shadow-2xl">
-                <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-700">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xl">🛡️</span>
-                    <div>
-                      <h3 className="font-black text-slate-900 dark:text-white text-sm">Community Guidelines</h3>
-                      <p className="text-[10px] text-purple-600 dark:text-purple-400 font-bold">Safe For All Ages (Children, Adults & Seniors)</p>
+          <AnimatePresence>
+            {showCommunityGuidelinesModal && (
+              <motion.div
+                initial={shouldReduceMotion ? false : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={shouldReduceMotion ? undefined : { opacity: 0 }}
+                transition={{ duration: 0.16 }}
+                className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 p-4"
+              >
+                <motion.div
+                  initial={shouldReduceMotion ? false : { opacity: 0, scale: 0.94, y: 12 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={shouldReduceMotion ? undefined : { opacity: 0, scale: 0.94, y: 12 }}
+                  transition={{ type: 'spring', stiffness: 380, damping: 28 }}
+                  className="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full max-h-[85vh] flex flex-col space-y-3.5 border-4 border-purple-400 dark:border-purple-600 shadow-2xl"
+                >
+                  <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-700">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xl">🛡️</span>
+                      <div>
+                        <h3 className="font-black text-slate-900 dark:text-white text-sm">Community Guidelines</h3>
+                        <p className="text-[10px] text-purple-600 dark:text-purple-400 font-bold">Safe For All Ages (Children, Adults & Seniors)</p>
+                      </div>
+                    </div>
+                    <motion.button
+                      whileTap={shouldReduceMotion ? undefined : { scale: 0.9 }}
+                      onClick={() => setShowCommunityGuidelinesModal(false)}
+                      className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 font-bold"
+                    >
+                      ✕
+                    </motion.button>
+                  </div>
+                  <div className="flex-1 overflow-y-auto space-y-3 text-xs text-slate-600 dark:text-slate-300 pr-1 text-left leading-relaxed">
+                    <div className="p-2.5 bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 rounded-xl space-y-1">
+                      <h4 className="font-black text-purple-900 dark:text-purple-200 text-[11px] flex items-center gap-1.5">
+                        <span>✨</span> 1. Wholesome & Family-Safe Content
+                      </h4>
+                      <p className="text-[11px]">
+                        JoyEarn is strictly designed for all ages. Any vulgarity, sexual content, violence, abusive language, hate speech, scary themes, or immodest imagery is strictly prohibited.
+                      </p>
+                    </div>
+
+                    <div className="p-2.5 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-xl space-y-1">
+                      <h4 className="font-black text-blue-900 dark:text-blue-200 text-[11px] flex items-center gap-1.5">
+                        <span>🎬</span> 2. Curated & Approved Educational Videos
+                      </h4>
+                      <p className="text-[11px]">
+                        All curriculum videos are embedded using privacy-enhanced <code>youtube-nocookie.com</code> mode with related videos disabled (<code>rel=0</code>). Each video is individually approved. You can report any video at any time using the Report button.
+                      </p>
+                    </div>
+
+                    <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl space-y-1">
+                      <h4 className="font-black text-emerald-900 dark:text-emerald-200 text-[11px] flex items-center gap-1.5">
+                        <span>💬</span> 3. Respectful Communication
+                      </h4>
+                      <p className="text-[11px]">
+                        Our community chat lounges enforce bad-words filtering, user reporting, and blocking controls. Harassment, spam, or sharing of personal phone numbers/addresses is not permitted.
+                      </p>
+                    </div>
+
+                    <div className="p-2.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl space-y-1">
+                      <h4 className="font-black text-amber-900 dark:text-amber-200 text-[11px] flex items-center gap-1.5">
+                        <span>⚖️</span> 4. Fair Learning & Reward Integrity
+                      </h4>
+                      <p className="text-[11px]">
+                        Earn JoyPoints fairly through your own daily quizzes, practice challenges, and genuine learning streaks.
+                      </p>
+                    </div>
+
+                    <div className="p-2.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl space-y-1">
+                      <h4 className="font-black text-rose-900 dark:text-rose-200 text-[11px] flex items-center gap-1.5">
+                        <span>📹</span> 5. Community Vlogs &amp; Video Sharing Safety
+                      </h4>
+                      <p className="text-[11px]">
+                        Users can upload device videos (short and long), record live videos with the in-app camera, or share optional YouTube links. You must own or have permission to share the content, and it must be 100% wholesome, educational, and suitable for all ages. Zero tolerance for vulgarity, nudity, hate speech, or suggestive themes. Every video is held in review before appearing in public feeds.
+                      </p>
                     </div>
                   </div>
-                  <button onClick={() => setShowCommunityGuidelinesModal(false)} className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 font-bold tap-bounce">✕</button>
-                </div>
-                <div className="flex-1 overflow-y-auto space-y-3 text-xs text-slate-600 dark:text-slate-300 pr-1 text-left leading-relaxed">
-                  <div className="p-2.5 bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 rounded-xl space-y-1">
-                    <h4 className="font-black text-purple-900 dark:text-purple-200 text-[11px] flex items-center gap-1.5">
-                      <span>✨</span> 1. Wholesome & Family-Safe Content
-                    </h4>
-                    <p className="text-[11px]">
-                      JoyEarn is strictly designed for all ages. Any vulgarity, sexual content, violence, abusive language, hate speech, scary themes, or immodest imagery is strictly prohibited.
-                    </p>
-                  </div>
-
-                  <div className="p-2.5 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-xl space-y-1">
-                    <h4 className="font-black text-blue-900 dark:text-blue-200 text-[11px] flex items-center gap-1.5">
-                      <span>🎬</span> 2. Curated & Approved Educational Videos
-                    </h4>
-                    <p className="text-[11px]">
-                      All curriculum videos are embedded using privacy-enhanced <code>youtube-nocookie.com</code> mode with related videos disabled (<code>rel=0</code>). Each video is individually approved. You can report any video at any time using the Report button.
-                    </p>
-                  </div>
-
-                  <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl space-y-1">
-                    <h4 className="font-black text-emerald-900 dark:text-emerald-200 text-[11px] flex items-center gap-1.5">
-                      <span>💬</span> 3. Respectful Communication
-                    </h4>
-                    <p className="text-[11px]">
-                      Our community chat lounges enforce bad-words filtering, user reporting, and blocking controls. Harassment, spam, or sharing of personal phone numbers/addresses is not permitted.
-                    </p>
-                  </div>
-
-                  <div className="p-2.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl space-y-1">
-                    <h4 className="font-black text-amber-900 dark:text-amber-200 text-[11px] flex items-center gap-1.5">
-                      <span>⚖️</span> 4. Fair Learning & Reward Integrity
-                    </h4>
-                    <p className="text-[11px]">
-                      Earn JoyPoints fairly through your own daily quizzes, practice challenges, and genuine learning streaks.
-                    </p>
-                  </div>
-
-                  <div className="p-2.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl space-y-1">
-                    <h4 className="font-black text-rose-900 dark:text-rose-200 text-[11px] flex items-center gap-1.5">
-                      <span>📹</span> 5. Community Vlogs &amp; Video Sharing Safety
-                    </h4>
-                    <p className="text-[11px]">
-                      Users can upload device videos (short and long), record live videos with the in-app camera, or share optional YouTube links. You must own or have permission to share the content, and it must be 100% wholesome, educational, and suitable for all ages. Zero tolerance for vulgarity, nudity, hate speech, or suggestive themes. Every video is held in review before appearing in public feeds.
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setShowCommunityGuidelinesModal(false)}
-                  className="w-full py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold tap-bounce shadow-md"
-                >
-                  Close Guidelines
-                </button>
-              </div>
-            </div>
-          )}
+                  <motion.button
+                    whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
+                    onClick={() => setShowCommunityGuidelinesModal(false)}
+                    className="w-full py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold shadow-md"
+                  >
+                    Close Guidelines
+                  </motion.button>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* Store Version Badge */}
           <div className="text-[10px] text-slate-400 text-center pt-2">
             JoyEarn v{APP_VERSION} (Build {APP_VERSION_CODE}) • Google Play 64-bit Ready (Target SDK 34) • Certified Safe
           </div>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 };
