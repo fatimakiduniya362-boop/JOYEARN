@@ -14,7 +14,17 @@ export type NotificationCategory =
   | 'maintenance'
   | 'promo'
   | 'security_login'
-  | 'payment_status';
+  | 'payment_status'
+  | 'likes'
+  | 'comments'
+  | 'replies'
+  | 'followers'
+  | 'messages'
+  | 'mentions'
+  | 'rewards'
+  | 'wallet'
+  | 'withdrawal'
+  | 'sponsored';
 
 /**
  * Temporary Zero-Notification Mode:
@@ -39,6 +49,18 @@ export interface NotificationPreferences {
   importantAccountUpdates: boolean;
   appMaintenanceAnnouncements: boolean;
   promotionalNotifications: boolean;
+
+  // Granular social & earning categories (Settings Section D)
+  likesEnabled: boolean;
+  commentsEnabled: boolean;
+  repliesEnabled: boolean;
+  followersEnabled: boolean;
+  messagesEnabled: boolean;
+  mentionsEnabled: boolean;
+  rewardUpdates: boolean;
+  walletUpdates: boolean;
+  withdrawalUpdates: boolean;
+  sponsoredContentAlerts: boolean;
 
   // Schedule & focus controls (local time)
   preferredHoursEnabled: boolean;
@@ -97,6 +119,16 @@ export function getDefaultNotificationPreferences(): NotificationPreferences {
     importantAccountUpdates: true,
     appMaintenanceAnnouncements: true,
     promotionalNotifications: false,
+    likesEnabled: true,
+    commentsEnabled: true,
+    repliesEnabled: true,
+    followersEnabled: true,
+    messagesEnabled: true,
+    mentionsEnabled: true,
+    rewardUpdates: true,
+    walletUpdates: true,
+    withdrawalUpdates: true,
+    sponsoredContentAlerts: false,
     preferredHoursEnabled: false,
     preferredStart: '09:00',
     preferredEnd: '20:00',
@@ -153,6 +185,19 @@ function normalizePreferences(raw: Partial<NotificationPreferences> | null | und
       typeof raw.promotionalNotifications === 'boolean'
         ? raw.promotionalNotifications
         : defaults.promotionalNotifications,
+    likesEnabled: typeof raw.likesEnabled === 'boolean' ? raw.likesEnabled : defaults.likesEnabled,
+    commentsEnabled: typeof raw.commentsEnabled === 'boolean' ? raw.commentsEnabled : defaults.commentsEnabled,
+    repliesEnabled: typeof raw.repliesEnabled === 'boolean' ? raw.repliesEnabled : defaults.repliesEnabled,
+    followersEnabled: typeof raw.followersEnabled === 'boolean' ? raw.followersEnabled : defaults.followersEnabled,
+    messagesEnabled: typeof raw.messagesEnabled === 'boolean' ? raw.messagesEnabled : defaults.messagesEnabled,
+    mentionsEnabled: typeof raw.mentionsEnabled === 'boolean' ? raw.mentionsEnabled : defaults.mentionsEnabled,
+    rewardUpdates: typeof raw.rewardUpdates === 'boolean' ? raw.rewardUpdates : defaults.rewardUpdates,
+    walletUpdates: typeof raw.walletUpdates === 'boolean' ? raw.walletUpdates : defaults.walletUpdates,
+    withdrawalUpdates: typeof raw.withdrawalUpdates === 'boolean' ? raw.withdrawalUpdates : defaults.withdrawalUpdates,
+    sponsoredContentAlerts:
+      typeof raw.sponsoredContentAlerts === 'boolean'
+        ? raw.sponsoredContentAlerts
+        : defaults.sponsoredContentAlerts,
     preferredHoursEnabled:
       typeof raw.preferredHoursEnabled === 'boolean'
         ? raw.preferredHoursEnabled
@@ -392,6 +437,28 @@ export function isCategoryAllowedByPrefs(
         : { allowed: false, reason: 'category_disabled' };
     case 'promo':
       return prefs.promotionalNotifications
+        ? { allowed: true }
+        : { allowed: false, reason: 'category_disabled' };
+    case 'likes':
+      return prefs.likesEnabled ? { allowed: true } : { allowed: false, reason: 'category_disabled' };
+    case 'comments':
+      return prefs.commentsEnabled ? { allowed: true } : { allowed: false, reason: 'category_disabled' };
+    case 'replies':
+      return prefs.repliesEnabled ? { allowed: true } : { allowed: false, reason: 'category_disabled' };
+    case 'followers':
+      return prefs.followersEnabled ? { allowed: true } : { allowed: false, reason: 'category_disabled' };
+    case 'messages':
+      return prefs.messagesEnabled ? { allowed: true } : { allowed: false, reason: 'category_disabled' };
+    case 'mentions':
+      return prefs.mentionsEnabled ? { allowed: true } : { allowed: false, reason: 'category_disabled' };
+    case 'rewards':
+      return prefs.rewardUpdates ? { allowed: true } : { allowed: false, reason: 'category_disabled' };
+    case 'wallet':
+      return prefs.walletUpdates ? { allowed: true } : { allowed: false, reason: 'category_disabled' };
+    case 'withdrawal':
+      return prefs.withdrawalUpdates ? { allowed: true } : { allowed: false, reason: 'category_disabled' };
+    case 'sponsored':
+      return prefs.sponsoredContentAlerts
         ? { allowed: true }
         : { allowed: false, reason: 'category_disabled' };
     default:

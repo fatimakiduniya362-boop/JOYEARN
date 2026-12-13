@@ -11,6 +11,10 @@ import {
   signOut,
   deleteUser,
   reauthenticateWithPopup,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  updateProfile,
+  sendPasswordResetEmail,
   User
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -20,11 +24,24 @@ import { crashlytics } from './crashlytics';
 export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(firebaseApp);
 
+export type AuthLifecycleStatus = 'initializing' | 'authenticated' | 'unauthenticated';
+
+let authLifecycleStatus: AuthLifecycleStatus = 'initializing';
+let cachedPersistencePromise: Promise<void> | null = null;
+let authReadyPromise: Promise<User | null> | null = null;
+
+function ensurePersistenceConfigured(): Promise<void> {
+  if (!cachedPersistencePromise) {
+    cachedPersistencePromise = setPersistence(auth, browserLocalPersistence).catch((err) => {
+      console.warn('Firebase browserLocalPersistence notice:', err);
+    });
+  }
+  return cachedPersistencePromise;
+}
+
 // Configure persistent authentication storage across sessions
 // User stays signed in until explicit logout or account deletion
-setPersistence(auth, browserLocalPersistence).catch((err) => {
-  console.warn('Firebase browserLocalPersistence notice:', err);
-});
+void ensurePersistenceConfigured();
 
 // Configure Google Auth Provider for safe family-friendly authentication
 // Uses standard Firebase Google Auth without restricted Workspace scopes
@@ -45,6 +62,149 @@ export interface LastSavedUserProfile {
 }
 
 const LAST_PROFILE_KEY = 'joyearn_last_profile';
+
+export const isLegacyLocalProfileUid = (uid?: string | null): boolean =>
+  !uid || uid === 'guest' || uid === 'local' || uid.startsWith('joy_');
+
+export const isEmbeddedAndroidWebView = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  const w = window as any;
+  if (w.AndroidAdMob || w.AndroidCameraBridge || w.JoyEarnNativeCamera) {
+    return true;
+  }
+  const host = (window.location?.hostname || '').toLowerCase();
+  const protocol = (window.location?.protocol || '').toLowerCase();
+  if (host === 'appassets.androidplatform.net' || protocol === 'capacitor:' || protocol === 'file:') {
+    return true;
+  }
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  return /;\s*wv\)/i.test(ua);
+};
+
+export const getAuthLifecycleStatus = (): AuthLifecycleStatus => {
+  if (auth.currentUser) return 'authenticated';
+  return authLifecycleStatus;
+};
+
+/**
+ * Awaits Firebase Auth persistence restoration (`auth.authStateReady()` with
+ * `onAuthStateChanged` + timeout safety) so protected operations never inspect
+ * `auth.currentUser` before initialization completes.
+ */
+export const waitForAuthReady = async (timeoutMs = 5000): Promise<User | null> => {
+  await ensurePersistenceConfigured();
+  if (auth.currentUser) {
+    authLifecycleStatus = 'authenticated';
+    return auth.currentUser;
+  }
+
+  if (!authReadyPromise) {
+    authReadyPromise = (async () => {
+      try {
+        if (typeof (auth as any).authStateReady === 'function') {
+          await (auth as any).authStateReady();
+        } else {
+          await new Promise<void>((resolve) => {
+            const unsub = onAuthStateChanged(
+              auth,
+              () => {
+                unsub();
+                resolve();
+              },
+              () => {
+                unsub();
+                resolve();
+              }
+            );
+          });
+        }
+      } catch {
+        // Fallback below inspects auth.currentUser safely
+      }
+      const user = auth.currentUser;
+      authLifecycleStatus = user ? 'authenticated' : 'unauthenticated';
+      return user;
+    })();
+  }
+
+  const resolvedUser = await Promise.race<User | null>([
+    authReadyPromise,
+    new Promise<User | null>((resolve) =>
+      setTimeout(() => resolve(auth.currentUser), Math.max(500, timeoutMs))
+    ),
+  ]);
+
+  if (resolvedUser) {
+    authLifecycleStatus = 'authenticated';
+  }
+  return resolvedUser;
+};
+
+/**
+ * Retrieves a valid Firebase ID token, waiting for auth initialization first
+ * and optionally forcing a refresh when recovering from expired tokens / 401.
+ */
+export const getFreshFirebaseIdToken = async (forceRefresh = false): Promise<string | null> => {
+  const user = await waitForAuthReady();
+  if (!user) return null;
+  try {
+    const token = await user.getIdToken(forceRefresh);
+    return token || null;
+  } catch (err) {
+    if (!forceRefresh) {
+      try {
+        const retried = await user.getIdToken(true);
+        return retried || null;
+      } catch {
+        return null;
+      }
+    }
+    console.warn('Firebase getIdToken error:', err);
+    return null;
+  }
+};
+
+/**
+ * Verifies there is a genuine Firebase Authentication session (not just a
+ * stale localStorage snapshot or legacy local-only UID) before uploads/writes.
+ */
+export const ensureAuthenticatedFirebaseUser = async (
+  expectedUid?: string | null,
+  actionLabel?: string
+): Promise<{
+  ok: boolean;
+  user?: User;
+  token?: string;
+  reason?: 'not_signed_in' | 'legacy_local_only' | 'uid_mismatch' | 'token_unavailable';
+  error?: string;
+}> => {
+  const user = await waitForAuthReady();
+  if (!user) {
+    return {
+      ok: false,
+      reason: isLegacyLocalProfileUid(expectedUid) ? 'legacy_local_only' : 'not_signed_in',
+      error: actionLabel
+        ? `Please sign in to your JoyEarn account to ${actionLabel}.`
+        : 'Please sign in to your JoyEarn account to upload videos.',
+    };
+  }
+  if (expectedUid && expectedUid !== user.uid && !isLegacyLocalProfileUid(expectedUid)) {
+    return {
+      ok: false,
+      reason: 'uid_mismatch',
+      error: 'Your account session changed. Please sign in again to continue.',
+    };
+  }
+  const token = await getFreshFirebaseIdToken(false);
+  if (!token) {
+    return {
+      ok: false,
+      reason: 'token_unavailable',
+      error: 'Your session expired. Please sign in again to refresh security credentials.',
+    };
+  }
+  return { ok: true, user, token };
+};
 
 /**
  * Saves a local snapshot of the authenticated profile to open Home immediately
@@ -110,11 +270,12 @@ export const clearLastProfile = () => {
  */
 export const checkRedirectResult = async (): Promise<{ user: User; accessToken: string | null } | null> => {
   try {
-    await setPersistence(auth, browserLocalPersistence).catch(() => {});
+    await ensurePersistenceConfigured();
     const result = await getRedirectResult(auth);
     if (result && result.user) {
       const credential = GoogleAuthProvider.credentialFromResult(result);
       cachedAccessToken = credential?.accessToken || null;
+      authLifecycleStatus = 'authenticated';
       saveLastProfile(result.user);
       crashlytics.log(`Redirect sign-in resolved for ${result.user.email}`);
       return { user: result.user, accessToken: cachedAccessToken };
@@ -135,6 +296,7 @@ export const initAuth = (
 ) => {
   return onAuthStateChanged(auth, async (user: User | null) => {
     if (user) {
+      authLifecycleStatus = 'authenticated';
       crashlytics.setUserId(user.uid);
       crashlytics.setCustomKey('email', user.email || 'none');
       crashlytics.log(`User authenticated: ${user.uid}`);
@@ -143,6 +305,7 @@ export const initAuth = (
         onAuthSuccess(user, cachedAccessToken);
       }
     } else {
+      authLifecycleStatus = 'unauthenticated';
       cachedAccessToken = null;
       crashlytics.log('Auth state: no active Firebase user session');
       if (onAuthFailure) {
@@ -153,17 +316,68 @@ export const initAuth = (
 };
 
 /**
+ * Real Firebase Email/Password Sign-In (works in Android WebView, Capacitor & Browser).
+ */
+export const emailPasswordSignIn = async (
+  email: string,
+  password: string
+): Promise<{ user: User }> => {
+  await ensurePersistenceConfigured();
+  const cleanEmail = email.trim();
+  const credential = await signInWithEmailAndPassword(auth, cleanEmail, password);
+  authLifecycleStatus = 'authenticated';
+  saveLastProfile(credential.user);
+  crashlytics.setUserId(credential.user.uid);
+  crashlytics.log(`Email Sign-In successful for ${credential.user.email}`);
+  return { user: credential.user };
+};
+
+/**
+ * Real Firebase Email/Password Account Creation (works in Android WebView, Capacitor & Browser).
+ */
+export const emailPasswordRegister = async (
+  email: string,
+  password: string,
+  displayName?: string
+): Promise<{ user: User }> => {
+  await ensurePersistenceConfigured();
+  const cleanEmail = email.trim();
+  const cleanName = (displayName || '').trim() || cleanEmail.split('@')[0] || 'Learner';
+  const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+  if (cleanName) {
+    await updateProfile(credential.user, { displayName: cleanName }).catch(() => {});
+  }
+  authLifecycleStatus = 'authenticated';
+  saveLastProfile({
+    uid: credential.user.uid,
+    displayName: credential.user.displayName || cleanName,
+    email: credential.user.email || cleanEmail,
+    photoURL: credential.user.photoURL,
+  });
+  crashlytics.setUserId(credential.user.uid);
+  crashlytics.log(`Email account created for ${credential.user.email}`);
+  return { user: credential.user };
+};
+
+export const sendPasswordReset = async (email: string): Promise<void> => {
+  const cleanEmail = email.trim();
+  if (!cleanEmail) throw new Error('Enter your email address first.');
+  await sendPasswordResetEmail(auth, cleanEmail);
+};
+
+/**
  * Sign in with Google: uses signInWithPopup first with signInWithRedirect fallback
  */
 export const googleSignIn = async (): Promise<{ user: User; accessToken: string | null } | null> => {
   try {
-    await setPersistence(auth, browserLocalPersistence);
+    await ensurePersistenceConfigured();
     crashlytics.log('Initiating Google Sign-In popup flow');
 
     try {
       const result = await signInWithPopup(auth, provider);
       const credential = GoogleAuthProvider.credentialFromResult(result);
       cachedAccessToken = credential?.accessToken || null;
+      authLifecycleStatus = 'authenticated';
       saveLastProfile(result.user);
       crashlytics.log(`Google Sign-In successful for ${result.user.email}`);
       crashlytics.setUserId(result.user.uid);
@@ -172,6 +386,7 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
       const msg = String(popupError?.message || '');
       const code = String(popupError?.code || '');
       if (
+        isEmbeddedAndroidWebView() ||
         code === 'auth/operation-not-supported-in-this-environment' ||
         msg.includes('disallowed_useragent') ||
         msg.includes('operation-not-supported-in-this-environment')
@@ -184,7 +399,7 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
         throw webViewErr;
       }
 
-      // If popup is blocked or unavailable in iframe/sandbox, fall back to redirect
+      // If popup is blocked or unavailable in browser/iframe, fall back to redirect
       if (
         code === 'auth/popup-blocked' ||
         code === 'auth/cancelled-popup-request' ||
@@ -224,6 +439,8 @@ export const logout = async () => {
   clearLastProfile();
   await signOut(auth).catch(() => {});
   cachedAccessToken = null;
+  authLifecycleStatus = 'unauthenticated';
+  authReadyPromise = null;
 };
 
 /**

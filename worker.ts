@@ -23,6 +23,12 @@ import {
   lookupAdMobSsvTransactionInFirestore,
   FirestoreSsvCommitResult,
 } from './shared/firestoreRestSsv';
+import {
+  dispatchAdPlatformApi,
+  createInitialAdPlatformState,
+  AdPlatformState,
+  AdPlatformCaller,
+} from './shared/adPlatformApi';
 
 const FIREBASE_PROJECT_ID = 'gen-lang-client-0919717194';
 const FIREBASE_JWK_URL =
@@ -53,7 +59,7 @@ export interface WorkerExecutionContext {
 
 export interface WorkerSsvDeps {
   keyLookup?: AdMobPublicKeyLookup;
-  verifyFirebaseBearerToken?: (token: string, projectId: string) => Promise<{ uid: string } | null>;
+  verifyFirebaseBearerToken?: (token: string, projectId: string) => Promise<AdPlatformCaller | null>;
   commitToFirestore?: (
     verified: NonNullable<Awaited<ReturnType<typeof verifyAdMobSsvCallbackUrl>>['payload']>,
     env: WorkerEnv
@@ -65,14 +71,65 @@ export interface WorkerSsvDeps {
   ) => Promise<Record<string, unknown> | null>;
 }
 
+const isolateFallbackAdState = new WeakMap<WorkerEnv, AdPlatformState>();
+
 let cachedFirebaseJwks: { keysByKid: Map<string, JsonWebKey>; expiresAt: number } | null = null;
 
-function jsonResponse(body: Record<string, unknown>, status = 200): Response {
+function isAllowedCorsOrigin(origin: string): boolean {
+  if (!origin) return false;
+  const trimmed = origin.trim();
+  if (
+    trimmed === 'https://joyearn.fatimakiduniya362.workers.dev' ||
+    trimmed === 'https://appassets.androidplatform.net' ||
+    trimmed === 'capacitor://localhost' ||
+    trimmed === 'http://localhost' ||
+    trimmed === 'https://localhost'
+  ) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol === 'https:' && (host.endsWith('.workers.dev') || host.endsWith('.run.app'))) {
+      return true;
+    }
+    if (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      (host === 'localhost' || host === '127.0.0.1')
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function buildSsvCorsHeaders(request: Request): Record<string, string> {
+  const origin = request.headers.get('origin') || '';
+  if (!isAllowedCorsOrigin(origin)) {
+    return { Vary: 'Origin' };
+  }
+  return {
+    'Access-Control-Allow-Origin': origin.trim(),
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin',
+  };
+}
+
+function jsonResponse(
+  body: Record<string, unknown>,
+  status = 200,
+  extraHeaders: Record<string, string> = {}
+): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      ...extraHeaders,
     },
   });
 }
@@ -117,7 +174,7 @@ async function fetchFirebaseJwks(forceRefresh = false): Promise<Map<string, Json
 export async function verifyFirebaseBearerJwt(
   token: string,
   projectId: string
-): Promise<{ uid: string } | null> {
+): Promise<AdPlatformCaller | null> {
   const parts = token.split('.');
   if (parts.length !== 3) return null;
 
@@ -126,6 +183,8 @@ export async function verifyFirebaseBearerJwt(
     aud?: string;
     iss?: string;
     sub?: string;
+    email?: string;
+    email_verified?: boolean;
     exp?: number;
     iat?: number;
   }>(parts[1]);
@@ -173,7 +232,11 @@ export async function verifyFirebaseBearerJwt(
       new Uint8Array(inputBytes).buffer
     );
     if (!valid) return null;
-    return { uid: payload.sub };
+    return {
+      uid: payload.sub,
+      email: typeof payload.email === 'string' ? payload.email : null,
+      emailVerified: Boolean(payload.email_verified),
+    };
   } catch {
     return null;
   }
@@ -192,18 +255,29 @@ export async function handleAdMobWorkerRequest(
 ): Promise<Response> {
   const url = new URL(request.url);
   const projectId = env.FIREBASE_PROJECT_ID || FIREBASE_PROJECT_ID;
+  const corsHeaders = buildSsvCorsHeaders(request);
+
+  if ((url.pathname.startsWith('/api/v1/admob/ssv') || url.pathname.startsWith('/api/v1/ads')) && request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        'Cache-Control': 'no-store',
+        ...corsHeaders,
+      },
+    });
+  }
 
   // 1. Official Google AdMob SSV Callback: GET /api/v1/admob/ssv
   if (url.pathname === '/api/v1/admob/ssv') {
     if (request.method !== 'GET') {
-      return jsonResponse({ verified: false, error: 'Method not allowed. AdMob SSV uses GET.' }, 405);
+      return jsonResponse({ verified: false, error: 'Method not allowed. AdMob SSV uses GET.' }, 405, corsHeaders);
     }
 
     const result = await verifyAdMobSsvCallbackUrl(request.url, {
       keyLookup: deps?.keyLookup,
     });
     if (!result.ok || !result.payload) {
-      return jsonResponse({ verified: false, error: result.error || 'SSV verification failed.' }, result.statusCode);
+      return jsonResponse({ verified: false, error: result.error || 'SSV verification failed.' }, result.statusCode, corsHeaders);
     }
 
     const verified = result.payload;
@@ -268,20 +342,25 @@ export async function handleAdMobWorkerRequest(
         firestoreSynced: fsResult.synced,
         firestoreReason: fsResult.reason || null,
       },
-      200
+      200,
+      corsHeaders
     );
   }
 
   // 2. Public SSV endpoint metadata (non-secret)
   if (url.pathname === '/api/v1/admob/ssv/info' && request.method === 'GET') {
-    return jsonResponse({
-      configured: true,
-      productionCallbackUrl: PRODUCTION_SSV_CALLBACK_URL,
-      verifyPath: '/api/v1/admob/ssv/verify',
-      algorithm: 'ECDSA_P256_SHA256',
-      firestoreConfigured: Boolean(env.FIREBASE_SERVICE_ACCOUNT_JSON),
-      kvConfigured: Boolean(env.ADMOB_SSV_KV),
-    });
+    return jsonResponse(
+      {
+        configured: true,
+        productionCallbackUrl: PRODUCTION_SSV_CALLBACK_URL,
+        verifyPath: '/api/v1/admob/ssv/verify',
+        algorithm: 'ECDSA_P256_SHA256',
+        firestoreConfigured: Boolean(env.FIREBASE_SERVICE_ACCOUNT_JSON),
+        kvConfigured: Boolean(env.ADMOB_SSV_KV),
+      },
+      200,
+      corsHeaders
+    );
   }
 
   // 3. Authenticated SSV status / verification lookup for JoyEarn clients
@@ -296,7 +375,8 @@ export async function handleAdMobWorkerRequest(
     if (!caller) {
       return jsonResponse(
         { verified: false, reason: 'Valid Firebase authentication token required.' },
-        401
+        401,
+        corsHeaders
       );
     }
 
@@ -306,12 +386,12 @@ export async function handleAdMobWorkerRequest(
         const body = (await request.json()) as { transactionId?: string; txId?: string };
         candidateId = String(body?.transactionId || body?.txId || candidateId).trim();
       } catch {
-        return jsonResponse({ verified: false, reason: 'Invalid JSON request body.' }, 400);
+        return jsonResponse({ verified: false, reason: 'Invalid JSON request body.' }, 400, corsHeaders);
       }
     }
 
     if (!candidateId || !TX_ID_REGEX.test(candidateId)) {
-      return jsonResponse({ verified: false, reason: 'Valid txId or transactionId required.' }, 400);
+      return jsonResponse({ verified: false, reason: 'Valid txId or transactionId required.' }, 400, corsHeaders);
     }
 
     // Check KV first if configured
@@ -324,16 +404,20 @@ export async function handleAdMobWorkerRequest(
         try {
           const rec = JSON.parse(raw) as { uid?: string | null; transactionId?: string; verifiedAt?: string; placement?: string; format?: string };
           if (rec.uid && rec.uid !== caller.uid) {
-            return jsonResponse({ verified: false, reason: 'Transaction belongs to another user.' }, 403);
+            return jsonResponse({ verified: false, reason: 'Transaction belongs to another user.' }, 403, corsHeaders);
           }
-          return jsonResponse({
-            verified: true,
-            status: 'verified',
-            transactionId: rec.transactionId || resolvedTxId,
-            placement: rec.placement || 'rewarded_ssv',
-            format: rec.format || 'rewarded',
-            verifiedAt: rec.verifiedAt || null,
-          });
+          return jsonResponse(
+            {
+              verified: true,
+              status: 'verified',
+              transactionId: rec.transactionId || resolvedTxId,
+              placement: rec.placement || 'rewarded_ssv',
+              format: rec.format || 'rewarded',
+              verifiedAt: rec.verifiedAt || null,
+            },
+            200,
+            corsHeaders
+          );
         } catch {
           // Fall through to Firestore check
         }
@@ -358,23 +442,82 @@ export async function handleAdMobWorkerRequest(
     if (fsFields) {
       const recordUid = getFirestoreFieldString(fsFields, 'uid');
       if (recordUid && recordUid !== caller.uid) {
-        return jsonResponse({ verified: false, reason: 'Transaction belongs to another user.' }, 403);
+        return jsonResponse({ verified: false, reason: 'Transaction belongs to another user.' }, 403, corsHeaders);
       }
-      return jsonResponse({
-        verified: true,
-        status: 'verified',
-        transactionId: getFirestoreFieldString(fsFields, 'transactionId') || candidateId,
-        placement: getFirestoreFieldString(fsFields, 'placement') || 'rewarded_ssv',
-        format: getFirestoreFieldString(fsFields, 'format') || 'rewarded',
-        verifiedAt: getFirestoreFieldString(fsFields, 'verifiedAt'),
-      });
+      return jsonResponse(
+        {
+          verified: true,
+          status: 'verified',
+          transactionId: getFirestoreFieldString(fsFields, 'transactionId') || candidateId,
+          placement: getFirestoreFieldString(fsFields, 'placement') || 'rewarded_ssv',
+          format: getFirestoreFieldString(fsFields, 'format') || 'rewarded',
+          verifiedAt: getFirestoreFieldString(fsFields, 'verifiedAt'),
+        },
+        200,
+        corsHeaders
+      );
     }
 
-    return jsonResponse({
-      verified: false,
-      status: 'not_found',
-      reason: 'No verified Google AdMob SSV callback recorded for this transaction yet.',
+    return jsonResponse(
+      {
+        verified: false,
+        status: 'not_found',
+        reason: 'No verified Google AdMob SSV callback recorded for this transaction yet.',
+      },
+      200,
+      corsHeaders
+    );
+  }
+
+  // 3b. Unified Advertising, Direct Sponsorship & 7-Ledger Governance API
+  if (url.pathname.startsWith('/api/v1/ads')) {
+    const authHeader = request.headers.get('authorization') || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const verifier = deps?.verifyFirebaseBearerToken || verifyFirebaseBearerJwt;
+    const caller = bearer ? await verifier(bearer, projectId) : null;
+
+    let body: any = undefined;
+    if (request.method === 'POST' || request.method === 'PUT' || request.method === 'PATCH') {
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: 'Invalid JSON request body.' }, 400, corsHeaders);
+      }
+    }
+
+    const kvAdapter = {
+      async readState(): Promise<AdPlatformState> {
+        if (env.ADMOB_SSV_KV) {
+          try {
+            const raw = await env.ADMOB_SSV_KV.get('ads:platform_state');
+            if (raw) return { ...createInitialAdPlatformState(), ...JSON.parse(raw) };
+          } catch {}
+        }
+        return isolateFallbackAdState.get(env) || createInitialAdPlatformState();
+      },
+      async writeState(nextState: AdPlatformState): Promise<void> {
+        isolateFallbackAdState.set(env, nextState);
+        if (env.ADMOB_SSV_KV) {
+          await env.ADMOB_SSV_KV.put('ads:platform_state', JSON.stringify(nextState));
+        }
+      },
+    };
+
+    const apiResult = await dispatchAdPlatformApi({
+      pathname: url.pathname,
+      method: request.method,
+      body,
+      caller,
+      adapter: kvAdapter,
     });
+    if (apiResult) {
+      return jsonResponse(apiResult.body, apiResult.status, corsHeaders);
+    }
+  }
+
+  // Keep API responses strictly separated from frontend SPA HTML fallback
+  if (url.pathname.startsWith('/api/')) {
+    return jsonResponse({ error: 'API route not found.' }, 404, corsHeaders);
   }
 
   // 4. Delegate static assets (including /app-ads.txt & SPA) to Cloudflare Assets binding
@@ -388,6 +531,18 @@ export async function handleAdMobWorkerRequest(
           'Cache-Control': 'no-cache',
         },
       });
+    }
+    if (url.pathname.startsWith('/assets/')) {
+      const ct = (assetResponse.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('text/html')) {
+        return new Response('Static asset not found.', {
+          status: 404,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
     }
     return assetResponse;
   }

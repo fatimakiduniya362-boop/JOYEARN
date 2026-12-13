@@ -48,7 +48,28 @@ import {
   adminPublishAnnouncement,
   adminToggleCreatorVerification,
   adminUpdateEntertainmentVlog,
+  fetchContentAppealsForOwner,
+  resolveContentAppealForOwner,
+  ContentAppealRecord,
 } from '../services/vlogService';
+import {
+  fetchOwnerSupportTickets,
+  updateSupportTicketForOwner,
+  fetchOwnerUserSafetyReports,
+  resolveOwnerUserSafetyReport,
+} from '../services/userSocialSettingsService';
+import {
+  fetchAllCampaignsForOwner,
+  fetchLedgerEntriesForOwner,
+  fetchModerationReportsForOwner,
+  resolveModerationReportForOwner,
+} from '../services/advertiserPortalService';
+import type {
+  AdModerationReport,
+  DirectAdCampaign,
+  SupportTicketRecord,
+  UserSafetyReportRecord,
+} from '../../shared/adPlatformTypes';
 import {
   FUNNY_ENTERTAINMENT_CATEGORIES,
   mapEntertainmentCategoryToVlogCategory,
@@ -101,6 +122,7 @@ import {
 } from './AdminSettingsComponents';
 import { AdminAdMobAnalyticsPanel } from './AdminAdMobAnalyticsPanel';
 import { AdminPointsResetPanel } from './AdminPointsResetPanel';
+import { OwnerSponsorDashboardPanel } from './OwnerSponsorDashboardPanel';
 import { appSettingsService } from '../services/appSettingsService';
 import {
   getLaunchDateFromFirestore,
@@ -139,7 +161,16 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
   currentUserEmail,
   seniorMode: _seniorMode = false,
 }) => {
-  const [activeAdminTab, setActiveAdminTab] = useState<
+  type OwnerTopSection =
+    | 'overview'
+    | 'advertising'
+    | 'sponsors'
+    | 'moderation'
+    | 'app_management'
+    | 'financial';
+
+  type AdminTabId =
+    | 'owner_overview'
     | 'withdrawals'
     | 'app_settings'
     | 'points_settings'
@@ -154,10 +185,25 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
     | 'learn'
     | 'rotation'
     | 'vlogs'
+    | 'safety_moderation'
+    | 'support_tickets'
     | 'entertainment_cms'
+    | 'ad_sponsor_command'
     | 'enquiries'
-    | 'revenue_target'
-  >('withdrawals');
+    | 'revenue_target';
+
+  const [ownerTopSection, setOwnerTopSection] = useState<OwnerTopSection>('overview');
+  const [activeAdminTab, setActiveAdminTab] = useState<AdminTabId>('owner_overview');
+
+  // Owner Operations State (Support Tickets, User Safety Reports, Content Appeals, Sponsor Summary)
+  const [ownerSupportTickets, setOwnerSupportTickets] = useState<SupportTicketRecord[]>([]);
+  const [ticketReplyDrafts, setTicketReplyDrafts] = useState<Record<string, string>>({});
+  const [ownerUserReports, setOwnerUserReports] = useState<UserSafetyReportRecord[]>([]);
+  const [ownerAppeals, setOwnerAppeals] = useState<ContentAppealRecord[]>([]);
+  const [ownerSponsorCampaigns, setOwnerSponsorCampaigns] = useState<DirectAdCampaign[]>([]);
+  const [ownerAdReports, setOwnerAdReports] = useState<AdModerationReport[]>([]);
+  const [ownerSponsorCashUsd, setOwnerSponsorCashUsd] = useState(0);
+  const [loadingOwnerOps, setLoadingOwnerOps] = useState(false);
 
   // Entertainment CMS State (placed strictly before early return)
   const [cmsVideos, setCmsVideos] = useState<VlogItem[]>([]);
@@ -591,6 +637,29 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
     }
   };
 
+  const loadOwnerOperationsData = async () => {
+    setLoadingOwnerOps(true);
+    try {
+      const owner = currentUserEmail || ADMIN_EMAIL;
+      const [tickets, safetyReps, appeals, cmpList, ledgerRes, adReps] = await Promise.all([
+        fetchOwnerSupportTickets(owner),
+        fetchOwnerUserSafetyReports(owner),
+        fetchContentAppealsForOwner(),
+        fetchAllCampaignsForOwner(owner),
+        fetchLedgerEntriesForOwner(owner),
+        fetchModerationReportsForOwner(owner),
+      ]);
+      setOwnerSupportTickets(tickets);
+      setOwnerUserReports(safetyReps);
+      setOwnerAppeals(appeals);
+      setOwnerSponsorCampaigns(cmpList);
+      setOwnerSponsorCashUsd(ledgerRes.summary.verifiedCashTotalUsd);
+      setOwnerAdReports(adReps);
+    } finally {
+      setLoadingOwnerOps(false);
+    }
+  };
+
   useEffect(() => {
     if (isOpen) {
       fetchWithdrawals();
@@ -601,6 +670,7 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
       fetchAdminVideos();
       fetchAdminVlogs();
       fetchUserSummary();
+      void loadOwnerOperationsData();
     }
   }, [isOpen]);
 
@@ -974,211 +1044,338 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
           </button>
         </div>
 
-        {/* Top Navigation Tabs: Comprehensive Owner Controls */}
-        <div className="flex overflow-x-auto border-b border-slate-800 bg-slate-850 text-xs font-black shrink-0 whitespace-nowrap scrollbar-none">
-          <button
-            onClick={() => {
-              soundService.playClick();
-              setActiveAdminTab('app_settings');
-            }}
-            className={`px-3.5 py-3 text-center transition-all flex items-center justify-center gap-1.5 border-b-2 shrink-0 ${
-              activeAdminTab === 'app_settings'
-                ? 'border-purple-500 text-purple-400 bg-slate-800/90 font-black'
-                : 'border-transparent text-slate-400 hover:text-white'
-            }`}
-          >
-            <Sliders className="w-3.5 h-3.5 text-purple-400" />
-            <span>App Settings</span>
-          </button>
+        {/* 6 CLEAR TOP-LEVEL SECTIONS */}
+        <div className="px-3 py-2 border-b border-slate-800 bg-slate-950/90 shrink-0 space-y-2">
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-[11px] font-black">
+            {([
+              { id: 'overview', label: '1. Overview', defaultTab: 'owner_overview' },
+              { id: 'advertising', label: '2. Advertising', defaultTab: 'revenue_target' },
+              { id: 'sponsors', label: '3. Sponsors', defaultTab: 'ad_sponsor_command' },
+              { id: 'moderation', label: '4. Moderation', defaultTab: 'vlogs' },
+              { id: 'app_management', label: '5. App Mgmt', defaultTab: 'support_tickets' },
+              { id: 'financial', label: '6. Financial', defaultTab: 'withdrawals' },
+            ] as const).map((sec) => {
+              const active = ownerTopSection === sec.id;
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  onClick={() => {
+                    soundService.playClick();
+                    setOwnerTopSection(sec.id);
+                    setActiveAdminTab(sec.defaultTab);
+                    if (sec.defaultTab === 'vlogs') void fetchAdminVlogs();
+                    if (sec.defaultTab === 'support_tickets' || sec.id === 'overview' || sec.id === 'moderation') {
+                      void loadOwnerOperationsData();
+                    }
+                  }}
+                  className={`py-2 px-2 rounded-xl text-center transition-all border ${
+                    active
+                      ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-sm'
+                      : 'bg-slate-800/80 text-slate-300 border-slate-700/80 hover:bg-slate-800'
+                  }`}
+                >
+                  {sec.label}
+                </button>
+              );
+            })}
+          </div>
 
-          <button
-            onClick={() => {
-              soundService.playClick();
-              setActiveAdminTab('points_settings');
-            }}
-            className={`px-3.5 py-3 text-center transition-all flex items-center justify-center gap-1.5 border-b-2 shrink-0 ${
-              activeAdminTab === 'points_settings'
-                ? 'border-amber-500 text-amber-400 bg-slate-800/90 font-black'
-                : 'border-transparent text-slate-400 hover:text-white'
-            }`}
-          >
-            <span>⭐ Points</span>
-          </button>
+          {/* Focused Contextual Sub-Navigation for the Selected Top-Level Section */}
+          <div className="flex overflow-x-auto gap-1.5 text-[11px] font-bold whitespace-nowrap scrollbar-none pb-0.5">
+            {ownerTopSection === 'overview' && (
+              <button
+                type="button"
+                onClick={() => setActiveAdminTab('owner_overview')}
+                className={`px-3 py-1.5 rounded-lg border ${
+                  activeAdminTab === 'owner_overview'
+                    ? 'bg-indigo-600 text-white border-indigo-500'
+                    : 'bg-slate-800 text-slate-300 border-slate-700'
+                }`}
+              >
+                Live Owner Command KPIs
+              </button>
+            )}
 
-          <button
-            onClick={() => {
-              soundService.playClick();
-              setActiveAdminTab('wallet_settings');
-            }}
-            className={`px-3.5 py-3 text-center transition-all flex items-center justify-center gap-1.5 border-b-2 shrink-0 ${
-              activeAdminTab === 'wallet_settings'
-                ? 'border-emerald-500 text-emerald-400 bg-slate-800/90 font-black'
-                : 'border-transparent text-slate-400 hover:text-white'
-            }`}
-          >
-            <span>💳 Wallet</span>
-          </button>
+            {ownerTopSection === 'advertising' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('revenue_target')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'revenue_target'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  📊 AdMob & Frequency Caps
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('ad_sponsor_command')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'ad_sponsor_command'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  👑 Mediation, Telemetry & Controls
+                </button>
+              </>
+            )}
 
-          <button
-            onClick={() => {
-              soundService.playClick();
-              setActiveAdminTab('features');
-            }}
-            className={`px-3.5 py-3 text-center transition-all flex items-center justify-center gap-1.5 border-b-2 shrink-0 ${
-              activeAdminTab === 'features'
-                ? 'border-sky-500 text-sky-400 bg-slate-800/90 font-black'
-                : 'border-transparent text-slate-400 hover:text-white'
-            }`}
-          >
-            <span>🎛️ Feature Switches</span>
-          </button>
+            {ownerTopSection === 'sponsors' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('ad_sponsor_command')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'ad_sponsor_command'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  👑 Brands & Direct Campaigns ({ownerSponsorCampaigns.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('packages')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'packages'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  📦 Sponsor Packages
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('sponsor_requests')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'sponsor_requests'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  📩 Sponsor Requests
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('sponsor_ads')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'sponsor_ads'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  📣 Legacy Sponsors ({sponsorAds.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('enquiries')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'enquiries'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  ✉️ Enquiries ({enquiries.length})
+                </button>
+              </>
+            )}
 
-          <button
-            onClick={() => {
-              soundService.playClick();
-              setActiveAdminTab('app_updates');
-            }}
-            className={`px-3.5 py-3 text-center transition-all flex items-center justify-center gap-1.5 border-b-2 shrink-0 ${
-              activeAdminTab === 'app_updates'
-                ? 'border-emerald-500 text-emerald-400 bg-slate-800/90 font-black'
-                : 'border-transparent text-slate-400 hover:text-white'
-            }`}
-          >
-            <span>🚀 App Updates</span>
-          </button>
+            {ownerTopSection === 'moderation' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void fetchAdminVlogs();
+                    setActiveAdminTab('vlogs');
+                  }}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'vlogs'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  📹 Vlogs Review ({pendingVlogs.length} pending / {reportedVlogs.length} reported)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void loadOwnerOperationsData();
+                    setActiveAdminTab('safety_moderation');
+                  }}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'safety_moderation'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  🛡️ Safety Reports & Appeals ({ownerUserReports.filter((r) => r.status === 'pending_review').length + ownerAppeals.filter((a) => a.status === 'pending').length + ownerAdReports.filter((r) => r.status === 'pending_review').length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void loadEntertainmentCmsData();
+                    setActiveAdminTab('entertainment_cms');
+                  }}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'entertainment_cms'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  🎭 Entertainment CMS & Badges
+                </button>
+              </>
+            )}
 
-          <button
-            onClick={() => {
-              soundService.playClick();
-              setActiveAdminTab('packages');
-            }}
-            className={`px-3.5 py-3 text-center transition-all flex items-center justify-center gap-1.5 border-b-2 shrink-0 ${
-              activeAdminTab === 'packages'
-                ? 'border-purple-500 text-purple-400 bg-slate-800/90 font-black'
-                : 'border-transparent text-slate-400 hover:text-white'
-            }`}
-          >
-            <span>📦 Sponsor Packages</span>
-          </button>
+            {ownerTopSection === 'app_management' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void loadOwnerOperationsData();
+                    setActiveAdminTab('support_tickets');
+                  }}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'support_tickets'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  🎫 Support Tickets ({ownerSupportTickets.filter((t) => t.status === 'open').length} open)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('app_settings')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'app_settings'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  ⚙️ App Settings
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('features')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'features'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  🎛️ Feature Switches
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('app_updates')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'app_updates'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  🚀 App Updates
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('points_settings')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'points_settings'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  ⭐ Points
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('wallet_settings')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'wallet_settings'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  💳 Wallet
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('users')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'users'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  👥 Users
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('videos')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'videos'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  🎬 Videos ({adminVideos.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('learn')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'learn'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  📚 Learn
+                </button>
+              </>
+            )}
 
-          <button
-            onClick={() => {
-              soundService.playClick();
-              setActiveAdminTab('sponsor_requests');
-            }}
-            className={`px-3.5 py-3 text-center transition-all flex items-center justify-center gap-1.5 border-b-2 shrink-0 ${
-              activeAdminTab === 'sponsor_requests'
-                ? 'border-amber-500 text-amber-400 bg-slate-800/90 font-black'
-                : 'border-transparent text-slate-400 hover:text-white'
-            }`}
-          >
-            <span>📩 Sponsor Requests</span>
-          </button>
-
-          <button
-            onClick={() => {
-              soundService.playClick();
-              setActiveAdminTab('sponsor_ads');
-            }}
-            className={`px-3.5 py-3 text-center transition-all flex items-center justify-center gap-1.5 border-b-2 shrink-0 ${
-              activeAdminTab === 'sponsor_ads'
-                ? 'border-amber-500 text-amber-400 bg-slate-800/90 font-black'
-                : 'border-transparent text-slate-400 hover:text-white'
-            }`}
-          >
-            <Megaphone className="w-3.5 h-3.5" />
-            <span>Sponsors ({sponsorAds.length})</span>
-          </button>
-
-          <button
-            onClick={() => {
-              soundService.playClick();
-              setActiveAdminTab('withdrawals');
-            }}
-            className={`px-3.5 py-3 text-center transition-all flex items-center justify-center gap-1.5 border-b-2 shrink-0 ${
-              activeAdminTab === 'withdrawals'
-                ? 'border-amber-500 text-amber-400 bg-slate-800/90 font-black'
-                : 'border-transparent text-slate-400 hover:text-white'
-            }`}
-          >
-            <DollarSign className="w-3.5 h-3.5" />
-            <span>Withdrawals ({requests.length})</span>
-          </button>
-
-          <button
-            onClick={() => {
-              soundService.playClick();
-              setActiveAdminTab('users');
-            }}
-            className={`px-3.5 py-3 text-center transition-all flex items-center justify-center gap-1.5 border-b-2 shrink-0 ${
-              activeAdminTab === 'users'
-                ? 'border-amber-500 text-amber-400 bg-slate-800/90 font-black'
-                : 'border-transparent text-slate-400 hover:text-white'
-            }`}
-          >
-            <span>👥 Users</span>
-          </button>
-
-          <button
-            onClick={() => {
-              soundService.playClick();
-              setActiveAdminTab('videos');
-            }}
-            className={`px-3.5 py-3 text-center transition-all flex items-center justify-center gap-1.5 border-b-2 shrink-0 ${
-              activeAdminTab === 'videos'
-                ? 'border-amber-500 text-amber-400 bg-slate-800/90 font-black'
-                : 'border-transparent text-slate-400 hover:text-white'
-            }`}
-          >
-            <Film className="w-3.5 h-3.5" />
-            <span>Videos ({adminVideos.length})</span>
-          </button>
-
-          <button
-            onClick={() => {
-              soundService.playClick();
-              setActiveAdminTab('learn');
-            }}
-            className={`px-3.5 py-3 text-center transition-all flex items-center justify-center gap-1.5 border-b-2 shrink-0 ${
-              activeAdminTab === 'learn'
-                ? 'border-amber-500 text-amber-400 bg-slate-800/90 font-black'
-                : 'border-transparent text-slate-400 hover:text-white'
-            }`}
-          >
-            <span>📚 Learn</span>
-          </button>
-
-          <button
-            onClick={() => {
-              soundService.playClick();
-              fetchAdminVlogs();
-              setActiveAdminTab('vlogs');
-            }}
-            className={`px-3.5 py-3 text-center transition-all flex items-center justify-center gap-1.5 border-b-2 shrink-0 ${
-              activeAdminTab === 'vlogs'
-                ? 'border-amber-500 text-amber-400 bg-slate-800/90 font-black'
-                : 'border-transparent text-slate-400 hover:text-white'
-            }`}
-          >
-            <Video className="w-3.5 h-3.5" />
-            <span>Vlogs ({pendingVlogs.length})</span>
-          </button>
-
-          <button
-            onClick={() => {
-              soundService.playClick();
-              void loadEntertainmentCmsData();
-              setActiveAdminTab('entertainment_cms');
-            }}
-            className={`px-3.5 py-3 text-center transition-all flex items-center justify-center gap-1.5 border-b-2 shrink-0 ${
-              activeAdminTab === 'entertainment_cms'
-                ? 'border-pink-500 text-pink-400 bg-slate-800/90 font-black'
-                : 'border-transparent text-slate-400 hover:text-white'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5 text-pink-400" />
-            <span>🎭 Entertainment CMS</span>
-          </button>
+            {ownerTopSection === 'financial' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('withdrawals')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'withdrawals'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  💵 Withdrawals Queue ({requests.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('revenue_target')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'revenue_target'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  📈 Business P&amp;L &amp; Net Position
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminTab('ad_sponsor_command')}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'ad_sponsor_command'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  📒 7-Ledger Accounting
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
         {/* MONTHLY POOL & NET REVENUE CONTROLS (Always visible in Admin portal) */}
@@ -3956,6 +4153,423 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
                 </button>
               </div>
             </div>
+          </div>
+        )}
+
+        {activeAdminTab === 'owner_overview' && (
+          <div className="flex-1 overflow-y-auto p-4 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h4 className="font-black text-sm text-white">1. Owner Command Overview</h4>
+                <p className="text-[11px] text-slate-400">
+                  Live Firestore & operational counters — zero fabricated metrics
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  void loadOwnerOperationsData();
+                  void fetchUserSummary();
+                  void fetchAdminVlogs();
+                  void fetchWithdrawals();
+                }}
+                disabled={loadingOwnerOps}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingOwnerOps ? 'animate-spin' : ''}`} />
+                <span>Refresh KPIs</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              <div className="p-3 rounded-2xl bg-slate-800/90 border border-slate-700">
+                <div className="text-[10px] text-slate-400 uppercase font-black">Users Loaded</div>
+                <div className="text-lg font-black text-white mt-0.5 tabular-nums">
+                  {userSummary?.totalUsers ?? 0}
+                </div>
+                <div className="text-[10px] text-emerald-400">
+                  Active today: {realDau}
+                </div>
+              </div>
+              <div className="p-3 rounded-2xl bg-slate-800/90 border border-slate-700">
+                <div className="text-[10px] text-slate-400 uppercase font-black">Curriculum &amp; Vlogs</div>
+                <div className="text-lg font-black text-white mt-0.5 tabular-nums">
+                  {adminVideos.length + pendingVlogs.length}
+                </div>
+                <div className="text-[10px] text-amber-300">
+                  {pendingVlogs.length} pending · {reportedVlogs.length} reported
+                </div>
+              </div>
+              <div className="p-3 rounded-2xl bg-slate-800/90 border border-slate-700">
+                <div className="text-[10px] text-slate-400 uppercase font-black">Active Sponsor Ads</div>
+                <div className="text-lg font-black text-indigo-300 mt-0.5 tabular-nums">
+                  {ownerSponsorCampaigns.filter((c) => c.status === 'active' && c.ownerEnabled).length}
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  {ownerSponsorCampaigns.filter((c) => c.status === 'pending_approval').length} pending approval
+                </div>
+              </div>
+              <div className="p-3 rounded-2xl bg-slate-800/90 border border-emerald-700/60">
+                <div className="text-[10px] text-emerald-300 uppercase font-black">Verified Sponsor Cash</div>
+                <div className="text-lg font-black text-emerald-400 mt-0.5 tabular-nums">
+                  ${ownerSponsorCashUsd.toFixed(2)}
+                </div>
+                <div className="text-[10px] text-slate-400">Manual verified cash only</div>
+              </div>
+              <div className="p-3 rounded-2xl bg-slate-800/90 border border-amber-700/60">
+                <div className="text-[10px] text-amber-300 uppercase font-black">Pending Withdrawals</div>
+                <div className="text-lg font-black text-amber-400 mt-0.5 tabular-nums">
+                  ${financialOverview.pendingWithdrawalsUsd.toFixed(2)}
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  {requests.filter((r) => r.status === 'Pending' || r.status === 'Submitted').length} requests
+                </div>
+              </div>
+              <div className="p-3 rounded-2xl bg-slate-800/90 border border-rose-700/60">
+                <div className="text-[10px] text-rose-300 uppercase font-black">Open Tickets &amp; Safety</div>
+                <div className="text-lg font-black text-rose-400 mt-0.5 tabular-nums">
+                  {ownerSupportTickets.filter((t) => t.status === 'open').length +
+                    ownerUserReports.filter((r) => r.status === 'pending_review').length +
+                    ownerAppeals.filter((a) => a.status === 'pending').length +
+                    ownerAdReports.filter((r) => r.status === 'pending_review').length}
+                </div>
+                <div className="text-[10px] text-slate-400">Tickets + safety + appeals</div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setOwnerTopSection('sponsors');
+                  setActiveAdminTab('ad_sponsor_command');
+                }}
+                className="p-3 rounded-2xl bg-indigo-950/60 border border-indigo-700/60 text-left hover:bg-indigo-900/50"
+              >
+                <div className="font-black text-xs text-indigo-200">3. Sponsor Management →</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  Add/Edit Advertisers, Create Direct CPM/CPC/Fixed Campaigns, Upload Media
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOwnerTopSection('moderation');
+                  setActiveAdminTab('safety_moderation');
+                }}
+                className="p-3 rounded-2xl bg-rose-950/50 border border-rose-700/60 text-left hover:bg-rose-900/40"
+              >
+                <div className="font-black text-xs text-rose-200">4. Content &amp; Safety Moderation →</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  Review reported Reels, user safety reports, ad reports, and creator appeals
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOwnerTopSection('app_management');
+                  setActiveAdminTab('support_tickets');
+                }}
+                className="p-3 rounded-2xl bg-amber-950/50 border border-amber-700/60 text-left hover:bg-amber-900/40"
+              >
+                <div className="font-black text-xs text-amber-200">5. App Management &amp; Support Tickets →</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  Resolve user bug/support tickets, manage app switches, points, videos &amp; updates
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOwnerTopSection('financial');
+                  setActiveAdminTab('withdrawals');
+                }}
+                className="p-3 rounded-2xl bg-emerald-950/50 border border-emerald-700/60 text-left hover:bg-emerald-900/40"
+              >
+                <div className="font-black text-xs text-emerald-200">6. Financial Overview &amp; 7-Ledger →</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  Process payouts, track operating costs, verify sponsor cash &amp; Net Position
+                </div>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {activeAdminTab === 'support_tickets' && (
+          <div className="flex-1 overflow-y-auto p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h4 className="font-black text-sm text-white">User Support &amp; Technical Issue Tickets</h4>
+                <p className="text-[11px] text-slate-400">
+                  Submitted from Settings H &bull; Reply or resolve tickets without editing Firestore manually
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadOwnerOperationsData()}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 text-xs font-bold"
+              >
+                Refresh
+              </button>
+            </div>
+            {ownerSupportTickets.length === 0 ? (
+              <div className="p-6 rounded-2xl border border-dashed border-slate-700 text-center text-xs text-slate-400">
+                No user support tickets submitted yet.
+              </div>
+            ) : (
+              ownerSupportTickets.map((tkt) => (
+                <div
+                  key={tkt.id}
+                  className="p-3.5 rounded-2xl bg-slate-800/90 border border-slate-700 space-y-2 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-black text-white">{tkt.subject}</span>
+                      <span className="ml-2 px-2 py-0.5 rounded-full bg-slate-700 text-[10px] uppercase font-bold">
+                        {tkt.category} · {tkt.status}
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-slate-400">
+                      {tkt.userEmail || tkt.uid} · {tkt.appVersion || ''}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">{tkt.description}</p>
+                  {tkt.ownerReply && (
+                    <div className="p-2 rounded-xl bg-indigo-950/60 border border-indigo-700/50 text-[11px] text-indigo-200">
+                      Owner Reply: {tkt.ownerReply}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    <input
+                      type="text"
+                      value={ticketReplyDrafts[tkt.id] ?? tkt.ownerReply ?? ''}
+                      onChange={(e) =>
+                        setTicketReplyDrafts((prev) => ({ ...prev, [tkt.id]: e.target.value }))
+                      }
+                      placeholder="Write owner response / resolution note..."
+                      className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void updateSupportTicketForOwner(
+                          currentUserEmail || ADMIN_EMAIL,
+                          tkt.id,
+                          'in_review',
+                          ticketReplyDrafts[tkt.id]
+                        ).then(() => loadOwnerOperationsData())
+                      }
+                      className="px-2.5 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-black text-[11px]"
+                    >
+                      In Progress
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void updateSupportTicketForOwner(
+                          currentUserEmail || ADMIN_EMAIL,
+                          tkt.id,
+                          'resolved',
+                          ticketReplyDrafts[tkt.id]
+                        ).then(() => loadOwnerOperationsData())
+                      }
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-black text-[11px]"
+                    >
+                      Resolve
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {activeAdminTab === 'safety_moderation' && (
+          <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+            <div className="flex items-center justify-between">
+              <h4 className="font-black text-sm text-white">Safety Reports, Content Appeals &amp; Reported Ads</h4>
+              <button
+                type="button"
+                onClick={() => void loadOwnerOperationsData()}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 text-xs font-bold"
+              >
+                Refresh
+              </button>
+            </div>
+
+            {/* User & Video Safety Reports */}
+            <div className="space-y-2">
+              <div className="text-[11px] font-black uppercase tracking-wider text-rose-300">
+                User / Video / Comment Safety Reports ({ownerUserReports.length})
+              </div>
+              {ownerUserReports.length === 0 ? (
+                <p className="text-slate-400">No safety reports logged.</p>
+              ) : (
+                ownerUserReports.map((rep) => (
+                  <div
+                    key={rep.id}
+                    className="p-3 rounded-2xl bg-slate-800/90 border border-slate-700 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div>
+                      <div className="font-bold text-white">
+                        [{rep.targetType.toUpperCase()}] {rep.targetName || rep.targetId} ·{' '}
+                        <span className="text-amber-300">{rep.reason}</span>
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        Status: {rep.status} · Reporter: {rep.reporterUid} {rep.details ? `· ${rep.details}` : ''}
+                      </div>
+                    </div>
+                    {rep.status === 'pending_review' && (
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void resolveOwnerUserSafetyReport(
+                              currentUserEmail || ADMIN_EMAIL,
+                              rep.id,
+                              'resolved_action_taken'
+                            ).then(() => loadOwnerOperationsData())
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold text-[11px]"
+                        >
+                          Mark Action Taken
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void resolveOwnerUserSafetyReport(
+                              currentUserEmail || ADMIN_EMAIL,
+                              rep.id,
+                              'dismissed'
+                            ).then(() => loadOwnerOperationsData())
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-slate-700 text-slate-200 font-bold text-[11px]"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Reported Ads */}
+            <div className="space-y-2 pt-2 border-t border-slate-800">
+              <div className="text-[11px] font-black uppercase tracking-wider text-amber-300">
+                Reported Advertisements ({ownerAdReports.length})
+              </div>
+              {ownerAdReports.length === 0 ? (
+                <p className="text-slate-400">No advertisement reports.</p>
+              ) : (
+                ownerAdReports.map((rep) => (
+                  <div
+                    key={rep.id}
+                    className="p-3 rounded-2xl bg-slate-800/90 border border-slate-700 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div>
+                      <div className="font-bold text-white">
+                        {rep.advertiserName} · {rep.reason} ({rep.status})
+                      </div>
+                      <div className="text-[10px] text-slate-400">{rep.details || 'No details'}</div>
+                    </div>
+                    {rep.status === 'pending_review' && (
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void resolveModerationReportForOwner(
+                              currentUserEmail || ADMIN_EMAIL,
+                              rep.id,
+                              'campaign_paused',
+                              rep.campaignId
+                            ).then(() => loadOwnerOperationsData())
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold text-[11px]"
+                        >
+                          Pause Ad
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void resolveModerationReportForOwner(
+                              currentUserEmail || ADMIN_EMAIL,
+                              rep.id,
+                              'resolved_kept'
+                            ).then(() => loadOwnerOperationsData())
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-slate-700 text-slate-200 font-bold text-[11px]"
+                        >
+                          Keep Active
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Content Appeals */}
+            <div className="space-y-2 pt-2 border-t border-slate-800">
+              <div className="text-[11px] font-black uppercase tracking-wider text-indigo-300">
+                Creator Content Appeals ({ownerAppeals.length})
+              </div>
+              {ownerAppeals.length === 0 ? (
+                <p className="text-slate-400">No creator appeals pending.</p>
+              ) : (
+                ownerAppeals.map((apl) => (
+                  <div
+                    key={apl.id}
+                    className="p-3 rounded-2xl bg-slate-800/90 border border-slate-700 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div>
+                      <div className="font-bold text-white">
+                        Vlog {apl.vlogId} · {apl.status}
+                      </div>
+                      <div className="text-[10px] text-slate-400">{apl.reason}</div>
+                    </div>
+                    {apl.status === 'pending' && (
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void resolveContentAppealForOwner(
+                              apl.id,
+                              'approved',
+                              apl.vlogId
+                            ).then(() => loadOwnerOperationsData())
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold text-[11px]"
+                        >
+                          Approve Appeal
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void resolveContentAppealForOwner(
+                              apl.id,
+                              'denied',
+                              apl.vlogId
+                            ).then(() => loadOwnerOperationsData())
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold text-[11px]"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {activeAdminTab === 'ad_sponsor_command' && (
+          <div className="flex-1 overflow-y-auto p-3.5">
+            <OwnerSponsorDashboardPanel
+              ownerEmail={currentUserEmail || ADMIN_EMAIL}
+              emailVerified={isAdmin}
+            />
           </div>
         )}
 

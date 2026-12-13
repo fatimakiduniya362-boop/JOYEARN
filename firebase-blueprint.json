@@ -64,6 +64,7 @@
       "description": "Uploaded user video vlog stored in Cloud Storage with metadata in Firestore.",
       "type": "object",
       "properties": {
+        "id": { "type": "string", "maxLength": 128 },
         "uid": { "type": "string", "maxLength": 128 },
         "creatorName": { "type": "string", "maxLength": 120 },
         "creatorPhotoURL": { "type": "string", "maxLength": 500 },
@@ -72,7 +73,9 @@
         "videoUrl": { "type": "string", "pattern": "^https://.*" },
         "videoId": { "type": "string", "minLength": 11, "maxLength": 11 },
         "storagePath": { "type": "string", "maxLength": 300 },
+        "thumbnail": { "type": "string", "maxLength": 2000 },
         "category": { "type": "string", "enum": ["cooking", "gardening", "home and family", "health", "nature", "learning", "travel", "funny and wholesome", "other"] },
+        "entertainmentCategory": { "type": "string", "maxLength": 64 },
         "status": { "type": "string", "enum": ["approved", "pending", "rejected", "removed"] },
         "visibility": { "type": "string", "enum": ["public", "private", "unlisted"] },
         "commentPrivacy": { "type": "string", "enum": ["public", "private"] },
@@ -83,7 +86,8 @@
         "likeCount": { "type": "integer" },
         "commentCount": { "type": "integer" },
         "viewCount": { "type": "integer" },
-        "totalWatchSeconds": { "type": "number" }
+        "totalWatchSeconds": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "title", "category", "status", "reportCount"]
     },
@@ -197,6 +201,145 @@
         "playStoreUrl": { "type": "string", "pattern": "^https://play\\.google\\.com/.*" }
       },
       "required": ["isActive", "latestVersion", "updatePriority"]
+    },
+    "LiveRoom": {
+      "title": "LiveRoom",
+      "description": "Real-time live broadcast room hosted by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80 },
+        "hostUid": { "type": "string", "maxLength": 128 },
+        "hostName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["live", "ended"] },
+        "viewerCount": { "type": "integer" },
+        "likeCount": { "type": "integer" },
+        "totalGifts": { "type": "integer" },
+        "startedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "hostUid", "hostName", "title", "category", "status", "viewerCount", "likeCount", "totalGifts"]
+    },
+    "LiveRoomMessage": {
+      "title": "LiveRoomMessage",
+      "description": "Chat or gift event posted inside a live room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "user": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "gift": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "user", "text", "createdAt"]
+    },
+    "AdvertiserAccount": {
+      "title": "AdvertiserAccount",
+      "description": "Direct brand/business advertiser profile awaiting or holding owner approval.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "companyName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "contactName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "websiteUrl": { "type": "string", "pattern": "^https://.*" },
+        "status": { "type": "string", "enum": ["pending_approval", "approved", "rejected", "suspended"] }
+      },
+      "required": ["uid", "companyName", "email", "websiteUrl", "status"]
+    },
+    "DirectAdCampaign": {
+      "title": "DirectAdCampaign",
+      "description": "Direct sponsor campaign across Sponsored Reels, Feed Native, Stories, Banners, or Games.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "advertiserUid": { "type": "string", "maxLength": 128 },
+        "companyName": { "type": "string", "maxLength": 120 },
+        "headline": { "type": "string", "maxLength": 120 },
+        "caption": { "type": "string", "maxLength": 500 },
+        "destinationUrl": { "type": "string", "pattern": "^https://.*" },
+        "creativeType": { "type": "string", "enum": ["image", "video"] },
+        "creativeUrl": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending_approval", "approved", "active", "paused", "rejected", "completed", "expired", "cancelled"] },
+        "ownerApproved": { "type": "boolean" },
+        "ownerEnabled": { "type": "boolean" },
+        "verifiedImpressions": { "type": "integer" },
+        "verifiedClicks": { "type": "integer" }
+      },
+      "required": ["id", "advertiserUid", "companyName", "headline", "destinationUrl", "status", "ownerApproved"]
+    },
+    "AdFinancialLedgerEntry": {
+      "title": "AdFinancialLedgerEntry",
+      "description": "Owner-only 7-ledger financial accounting record strictly separating estimates from manually verified cash.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ledgerType": { "type": "string", "enum": ["admob_estimated", "admob_finalized", "other_network", "sponsor_invoice", "sponsor_payment_verified", "outstanding_balance", "refund_adjustment"] },
+        "verificationLabel": { "type": "string", "enum": ["Estimated", "Pending", "Finalized", "Manually Verified"] },
+        "amountUsd": { "type": "number" },
+        "manuallyVerified": { "type": "boolean" },
+        "entryDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" }
+      },
+      "required": ["id", "ledgerType", "verificationLabel", "amountUsd", "manuallyVerified", "entryDate"]
+    },
+    "AdModerationReport": {
+      "title": "AdModerationReport",
+      "description": "User-submitted ad safety report or hide action.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "campaignId": { "type": "string", "maxLength": 128 },
+        "reporterUid": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "enum": ["report", "hide"] },
+        "reason": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["pending_review", "resolved_hidden", "resolved_kept", "campaign_paused"] }
+      },
+      "required": ["id", "campaignId", "reporterUid", "action", "reason", "status"]
+    },
+    "OwnerAuditLog": {
+      "title": "OwnerAuditLog",
+      "description": "Immutable owner governance audit log for approvals, pauses, ledger verification, and config changes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "format": "email" },
+        "action": { "type": "string", "maxLength": 120 },
+        "targetType": { "type": "string", "enum": ["advertiser", "campaign", "ledger", "config", "moderation"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorEmail", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "User-submitted Help & Support and Technical Issue tickets reviewed by the owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "enum": ["technical_issue", "account_security", "wallet_payout", "content_safety", "advertising", "other"] },
+        "subject": { "type": "string", "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 1200 },
+        "status": { "type": "string", "enum": ["open", "in_review", "resolved", "closed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "category", "subject", "description", "status"]
+    },
+    "UserSafetyReport": {
+      "title": "UserSafetyReport",
+      "description": "Safety reports targeting users, vlogs, comments, or advertisements.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["user", "vlog", "comment", "ad"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "reporterUid": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["pending_review", "resolved_action_taken", "dismissed"] }
+      },
+      "required": ["id", "targetType", "targetId", "reporterUid", "reason", "status"]
     }
   },
   "firestore": {
@@ -243,6 +386,42 @@
     "/config/{configDoc}": {
       "schema": { "$ref": "#/entities/AppUpdateConfig" },
       "description": "Public read / admin write app configurations including app_update."
+    },
+    "/live_rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/LiveRoom" },
+      "description": "Live community broadcast rooms synced via Firestore when running on Cloudflare Worker or Android WebView."
+    },
+    "/live_rooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/LiveRoomMessage" },
+      "description": "Live chat messages and cheers inside a live room."
+    },
+    "/advertiser_accounts/{uid}": {
+      "schema": { "$ref": "#/entities/AdvertiserAccount" },
+      "description": "Direct business/brand advertiser profiles."
+    },
+    "/ad_campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/DirectAdCampaign" },
+      "description": "Direct sponsorship campaigns (active approved campaigns readable publicly, lifecycle managed by owner)."
+    },
+    "/ad_financial_ledger/{entryId}": {
+      "schema": { "$ref": "#/entities/AdFinancialLedgerEntry" },
+      "description": "Owner-only 7-ledger financial records."
+    },
+    "/ad_moderation_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/AdModerationReport" },
+      "description": "Ad safety moderation reports."
+    },
+    "/owner_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/OwnerAuditLog" },
+      "description": "Immutable owner governance audit trail."
+    },
+    "/support_tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "User support and technical issue tickets."
+    },
+    "/user_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/UserSafetyReport" },
+      "description": "Safety reports submitted for users, vlogs, comments, or ads."
     }
   }
 }

@@ -6,7 +6,10 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -54,13 +57,20 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
 
     protected static final String APP_ORIGIN =
         "https://joyearn.fatimakiduniya362.workers.dev";
+    private static final String APP_HOST = "joyearn.fatimakiduniya362.workers.dev";
     private static final String BUNDLED_FALLBACK_URL =
         "https://appassets.androidplatform.net/index.html";
+    private static final long STARTUP_WATCHDOG_TIMEOUT_MS = 5500L;
 
     protected WebView webView;
     protected FrameLayout bannerContainer;
     protected FrameLayout nativeAdContainer;
     private boolean fallbackLoaded = false;
+    private boolean appShellLoaded = false;
+    private boolean mainFrameHttpError = false;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    @Nullable
+    private Runnable startupWatchdogRunnable;
 
     private static final String NATIVE_MEDIA_HOST = "appassets.androidplatform.net";
     private static final String NATIVE_MEDIA_PATH_PREFIX = "/__joyearn_native__/";
@@ -289,12 +299,22 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
+        settings.setSupportMultipleWindows(false);
         settings.setLoadWithOverviewMode(true);
         settings.setUseWideViewPort(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setAllowFileAccess(true);
         settings.setAllowFileAccessFromFileURLs(false);
         settings.setAllowUniversalAccessFromFileURLs(false);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            settings.setSafeBrowsingEnabled(true);
+        }
+        try {
+            cookieManager.flush();
+        } catch (Exception ignored) {
+        }
 
         NativeCameraJsBridge cameraBridge = new NativeCameraJsBridge();
         webView.addJavascriptInterface(new AndroidAdMobBridge(this, webView), "AndroidAdMob");
@@ -306,30 +326,34 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request != null ? request.getUrl() : null;
                 if (uri == null) return false;
-                if ("joyearn".equalsIgnoreCase(uri.getScheme())) {
+                String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
+                if ("joyearn".equals(scheme)) {
                     handleDeepLinkUri(uri);
                     return true;
                 }
-                if ("file".equalsIgnoreCase(uri.getScheme())) {
+                if ("javascript".equals(scheme) || "data".equals(scheme) || "vbscript".equals(scheme)) {
+                    return true;
+                }
+                if ("file".equals(scheme)) {
                     return false;
                 }
-                String host = uri.getHost();
-                if (host != null && (host.endsWith(".run.app")
-                    || host.endsWith(".workers.dev")
-                    || host.endsWith(".pages.dev")
-                    || host.endsWith(".web.app")
-                    || host.endsWith(".firebaseapp.com")
-                    || NATIVE_MEDIA_HOST.equalsIgnoreCase(host)
-                    || host.equals("localhost")
-                    || host.equals("127.0.0.1"))) {
+                String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
+                if (isAllowedInAppWebViewHost(host)) {
                     return false;
+                }
+                if (request.isForMainFrame() && !appShellLoaded && isBlockedOrRestrictedLaunchHost(host)) {
+                    loadBundledFallback();
+                    return true;
+                }
+                if (!"https".equals(scheme) && !"http".equals(scheme)) {
+                    return true;
                 }
                 try {
                     CustomTabsIntent customTabsIntent = new CustomTabsIntent.Builder().build();
                     customTabsIntent.launchUrl(JoyEarnWebViewActivity.this, uri);
                     return true;
                 } catch (Exception ignored) {
-                    return false;
+                    return true;
                 }
             }
 
@@ -369,6 +393,9 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
                         if (cleanRel.startsWith("www/")) {
                             cleanRel = cleanRel.substring(4);
                         }
+                        if (cleanRel.contains("..") || cleanRel.contains("\\")) {
+                            return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", null, null);
+                        }
                         try {
                             InputStream is = getAssets().open("www/" + cleanRel);
                             Map<String, String> headers = new HashMap<>();
@@ -398,10 +425,12 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
                     String path = uri.getPath();
                     if (path != null && !path.startsWith("/android_asset/")) {
                         String cleanRel = path.startsWith("/") ? path.substring(1) : path;
-                        try {
-                            InputStream is = getAssets().open("www/" + cleanRel);
-                            return new WebResourceResponse(guessAssetMimeType(cleanRel), "UTF-8", is);
-                        } catch (Exception ignored) {
+                        if (!cleanRel.contains("..") && !cleanRel.contains("\\")) {
+                            try {
+                                InputStream is = getAssets().open("www/" + cleanRel);
+                                return new WebResourceResponse(guessAssetMimeType(cleanRel), "UTF-8", is);
+                            } catch (Exception ignored) {
+                            }
                         }
                     }
                 }
@@ -409,11 +438,52 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                mainFrameHttpError = false;
+                if (url != null && url.startsWith("https://" + NATIVE_MEDIA_HOST)) {
+                    cancelStartupWatchdog();
+                }
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                if (url == null || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (url.startsWith("https://" + NATIVE_MEDIA_HOST)) {
+                    appShellLoaded = true;
+                    cancelStartupWatchdog();
+                    return;
+                }
+                if (mainFrameHttpError) {
+                    loadBundledFallback();
+                    return;
+                }
+                view.evaluateJavascript(
+                    "(function(){var t=document.title||'';var b=(document.body&&document.body.innerText)||'';var r=!!document.getElementById('root');var blocked=/403\\.\\s*That's an error|do not have access to this document/i.test(t+' '+b);return JSON.stringify({hasRoot:r,blocked:blocked});})()",
+                    value -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        boolean isBlocked = value != null && (value.contains("\\\"blocked\\\":true") || value.contains("\\\"hasRoot\\\":false"));
+                        if (isBlocked) {
+                            loadBundledFallback();
+                        } else {
+                            appShellLoaded = true;
+                            cancelStartupWatchdog();
+                        }
+                    }
+                );
+            }
+
+            @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(view, request, error);
-                if (request != null && request.isForMainFrame() && !fallbackLoaded) {
-                    fallbackLoaded = true;
-                    view.loadUrl(BUNDLED_FALLBACK_URL);
+                if (request != null && request.isForMainFrame()) {
+                    mainFrameHttpError = true;
+                    if (!fallbackLoaded) {
+                        loadBundledFallback();
+                    }
                 }
             }
 
@@ -423,10 +493,11 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
                 if (request != null
                     && request.isForMainFrame()
                     && errorResponse != null
-                    && errorResponse.getStatusCode() >= 400
-                    && !fallbackLoaded) {
-                    fallbackLoaded = true;
-                    view.loadUrl(BUNDLED_FALLBACK_URL);
+                    && errorResponse.getStatusCode() >= 400) {
+                    mainFrameHttpError = true;
+                    if (!fallbackLoaded) {
+                        loadBundledFallback();
+                    }
                 }
             }
         });
@@ -441,15 +512,9 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         Uri data = getIntent() != null ? getIntent().getData() : null;
         if (data != null && "joyearn".equalsIgnoreCase(data.getScheme())) {
             handleDeepLinkUri(data);
-            webView.loadUrl(getInitialAppUrl());
+            loadInitialLaunchUrl(getInitialAppUrl());
         } else {
-            String launchUrl = data != null ? data.toString() : getInitialAppUrl();
-            if (!JoyEarnAdsController.getInstance().isNetworkAvailable(getApplicationContext())) {
-                fallbackLoaded = true;
-                webView.loadUrl(BUNDLED_FALLBACK_URL);
-            } else {
-                webView.loadUrl(launchUrl);
-            }
+            loadInitialLaunchUrl(sanitizeLaunchUrlForApp(data));
         }
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -465,6 +530,82 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         });
     }
 
+    private void loadInitialLaunchUrl(@NonNull String launchUrl) {
+        if (!JoyEarnAdsController.getInstance().isNetworkAvailable(getApplicationContext())) {
+            loadBundledFallback();
+            return;
+        }
+        scheduleStartupWatchdog();
+        webView.loadUrl(launchUrl);
+    }
+
+    private void scheduleStartupWatchdog() {
+        cancelStartupWatchdog();
+        startupWatchdogRunnable = () -> {
+            if (!appShellLoaded && !fallbackLoaded && !isFinishing() && !isDestroyed() && webView != null) {
+                loadBundledFallback();
+            }
+        };
+        mainHandler.postDelayed(startupWatchdogRunnable, STARTUP_WATCHDOG_TIMEOUT_MS);
+    }
+
+    private void cancelStartupWatchdog() {
+        if (startupWatchdogRunnable != null) {
+            mainHandler.removeCallbacks(startupWatchdogRunnable);
+            startupWatchdogRunnable = null;
+        }
+    }
+
+    protected void loadBundledFallback() {
+        cancelStartupWatchdog();
+        if (fallbackLoaded || webView == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        fallbackLoaded = true;
+        mainHandler.post(() -> {
+            if (webView != null && !isFinishing() && !isDestroyed()) {
+                webView.loadUrl(BUNDLED_FALLBACK_URL);
+            }
+        });
+    }
+
+    @NonNull
+    public static String sanitizeLaunchUrlForApp(@Nullable Uri data) {
+        if (data == null) {
+            return APP_ORIGIN;
+        }
+        String scheme = data.getScheme();
+        String host = data.getHost();
+        if ("https".equalsIgnoreCase(scheme) && host != null && APP_HOST.equalsIgnoreCase(host.trim())) {
+            String path = data.getEncodedPath();
+            if (path != null && path.startsWith("/api/")) {
+                return APP_ORIGIN;
+            }
+            return data.toString();
+        }
+        return APP_ORIGIN;
+    }
+
+    private static boolean isAllowedInAppWebViewHost(@NonNull String host) {
+        if (host.isEmpty()) return false;
+        return APP_HOST.equals(host)
+            || host.endsWith(".workers.dev")
+            || host.endsWith(".pages.dev")
+            || host.endsWith(".web.app")
+            || host.endsWith(".firebaseapp.com")
+            || NATIVE_MEDIA_HOST.equals(host)
+            || host.equals("localhost")
+            || host.equals("127.0.0.1");
+    }
+
+    private static boolean isBlockedOrRestrictedLaunchHost(@NonNull String host) {
+        if (host.isEmpty()) return false;
+        return host.endsWith(".run.app")
+            || host.equals("drive.google.com")
+            || host.equals("docs.google.com")
+            || host.equals("accounts.google.com");
+    }
+
     protected String getInitialAppUrl() {
         return APP_ORIGIN;
     }
@@ -474,10 +615,19 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "application/javascript";
         if (lower.endsWith(".css")) return "text/css";
         if (lower.endsWith(".html")) return "text/html";
-        if (lower.endsWith(".json") || lower.endsWith(".webmanifest")) return "application/json";
+        if (lower.endsWith(".webmanifest")) return "application/manifest+json";
+        if (lower.endsWith(".json")) return "application/json";
         if (lower.endsWith(".svg")) return "image/svg+xml";
         if (lower.endsWith(".png")) return "image/png";
         if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".ico")) return "image/x-icon";
+        if (lower.endsWith(".woff2")) return "font/woff2";
+        if (lower.endsWith(".woff")) return "font/woff";
+        if (lower.endsWith(".ttf")) return "font/ttf";
+        if (lower.endsWith(".mp4")) return "video/mp4";
+        if (lower.endsWith(".webm")) return "video/webm";
+        if (lower.endsWith(".mp3")) return "audio/mpeg";
         if (lower.endsWith(".wasm")) return "application/wasm";
         if (lower.endsWith(".txt")) return "text/plain";
         return "application/octet-stream";
@@ -584,6 +734,10 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
 
     @Override
     protected void onPause() {
+        try {
+            CookieManager.getInstance().flush();
+        } catch (Exception ignored) {
+        }
         JoyEarnAdsController.getInstance().pauseBanners();
         if (webView != null) {
             webView.onPause();
@@ -593,6 +747,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
 
     @Override
     protected void onDestroy() {
+        cancelStartupWatchdog();
         if (pendingPermissionRequest != null) {
             try {
                 pendingPermissionRequest.deny();

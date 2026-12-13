@@ -12,6 +12,12 @@ export const DEFAULT_ADS_CONFIG = {
   MAX_REWARDED_ADS_PER_DAY: 50, // Generous daily limit for voluntary user-initiated Rewarded Ads
   APP_OPEN_COOLDOWN_SECONDS: 300, // 5-minute cooldown between App Open Ads across resumes
   NATIVE_AD_EVERY_N_ITEMS: 4,
+  SPONSORED_REEL_EVERY_N_ITEMS: 5,
+  STORY_AD_EVERY_N_ITEMS: 4,
+  BANNER_COOLDOWN_SECONDS: 30,
+  GAME_INTERSTITIAL_COOLDOWN_SECONDS: 60,
+  MAX_SPONSORED_REELS_PER_SESSION: 4,
+  MAX_SPONSORED_REELS_PER_DAY: 12,
   DEFAULT_ECPM: 1.5,
   DEFAULT_DAILY_REVENUE_TARGET: 100,
   DEFAULT_ADS_PER_USER_DAY: 12,
@@ -33,6 +39,22 @@ export interface DynamicAdsConfig {
   maxRewardedAdsPerDay: number;
   appOpenCooldownSeconds: number;
   nativeAdEveryNItems: number;
+  sponsoredReelEveryNItems?: number;
+  storyAdEveryNItems?: number;
+  bannerCooldownSeconds?: number;
+  gameInterstitialCooldownSeconds?: number;
+  maxSponsoredReelsPerSession?: number;
+  maxSponsoredReelsPerDay?: number;
+  reelsSponsoredEnabled?: boolean;
+  feedNativeEnabled?: boolean;
+  storiesSponsoredEnabled?: boolean;
+  bannersEnabled?: boolean;
+  gamesInterstitialsEnabled?: boolean;
+  rewardedPerksEnabled?: boolean;
+  childDirectedTreatment?: boolean;
+  nonPersonalizedAdsOnly?: boolean;
+  mediationEnabled?: boolean;
+  adManagerReady?: boolean;
   dailyRevenueTargetUSD: number;
   averageECPMUSD: number;
   averageAdsPerUserDay: number;
@@ -50,6 +72,22 @@ function buildDefaultDynamicConfig(): DynamicAdsConfig {
     maxRewardedAdsPerDay: DEFAULT_ADS_CONFIG.MAX_REWARDED_ADS_PER_DAY,
     appOpenCooldownSeconds: DEFAULT_ADS_CONFIG.APP_OPEN_COOLDOWN_SECONDS,
     nativeAdEveryNItems: DEFAULT_ADS_CONFIG.NATIVE_AD_EVERY_N_ITEMS,
+    sponsoredReelEveryNItems: DEFAULT_ADS_CONFIG.SPONSORED_REEL_EVERY_N_ITEMS,
+    storyAdEveryNItems: DEFAULT_ADS_CONFIG.STORY_AD_EVERY_N_ITEMS,
+    bannerCooldownSeconds: DEFAULT_ADS_CONFIG.BANNER_COOLDOWN_SECONDS,
+    gameInterstitialCooldownSeconds: DEFAULT_ADS_CONFIG.GAME_INTERSTITIAL_COOLDOWN_SECONDS,
+    maxSponsoredReelsPerSession: DEFAULT_ADS_CONFIG.MAX_SPONSORED_REELS_PER_SESSION,
+    maxSponsoredReelsPerDay: DEFAULT_ADS_CONFIG.MAX_SPONSORED_REELS_PER_DAY,
+    reelsSponsoredEnabled: true,
+    feedNativeEnabled: true,
+    storiesSponsoredEnabled: true,
+    bannersEnabled: true,
+    gamesInterstitialsEnabled: true,
+    rewardedPerksEnabled: true,
+    childDirectedTreatment: false,
+    nonPersonalizedAdsOnly: false,
+    mediationEnabled: true,
+    adManagerReady: true,
     dailyRevenueTargetUSD: DEFAULT_ADS_CONFIG.DEFAULT_DAILY_REVENUE_TARGET,
     averageECPMUSD: DEFAULT_ADS_CONFIG.DEFAULT_ECPM,
     averageAdsPerUserDay: DEFAULT_ADS_CONFIG.DEFAULT_ADS_PER_USER_DAY,
@@ -91,6 +129,40 @@ export function getDynamicAdsConfig(): DynamicAdsConfig {
         nativeAdEveryNItems: isMigrated
           ? (Number(parsed.nativeAdEveryNItems) || DEFAULT_ADS_CONFIG.NATIVE_AD_EVERY_N_ITEMS)
           : DEFAULT_ADS_CONFIG.NATIVE_AD_EVERY_N_ITEMS,
+        sponsoredReelEveryNItems:
+          typeof parsed.sponsoredReelEveryNItems === 'number' && parsed.sponsoredReelEveryNItems >= 2
+            ? parsed.sponsoredReelEveryNItems
+            : DEFAULT_ADS_CONFIG.SPONSORED_REEL_EVERY_N_ITEMS,
+        storyAdEveryNItems:
+          typeof parsed.storyAdEveryNItems === 'number' && parsed.storyAdEveryNItems >= 2
+            ? parsed.storyAdEveryNItems
+            : DEFAULT_ADS_CONFIG.STORY_AD_EVERY_N_ITEMS,
+        bannerCooldownSeconds:
+          typeof parsed.bannerCooldownSeconds === 'number' && parsed.bannerCooldownSeconds >= 0
+            ? parsed.bannerCooldownSeconds
+            : DEFAULT_ADS_CONFIG.BANNER_COOLDOWN_SECONDS,
+        gameInterstitialCooldownSeconds:
+          typeof parsed.gameInterstitialCooldownSeconds === 'number' && parsed.gameInterstitialCooldownSeconds >= 10
+            ? parsed.gameInterstitialCooldownSeconds
+            : DEFAULT_ADS_CONFIG.GAME_INTERSTITIAL_COOLDOWN_SECONDS,
+        maxSponsoredReelsPerSession:
+          typeof parsed.maxSponsoredReelsPerSession === 'number' && parsed.maxSponsoredReelsPerSession >= 0
+            ? parsed.maxSponsoredReelsPerSession
+            : DEFAULT_ADS_CONFIG.MAX_SPONSORED_REELS_PER_SESSION,
+        maxSponsoredReelsPerDay:
+          typeof parsed.maxSponsoredReelsPerDay === 'number' && parsed.maxSponsoredReelsPerDay >= 0
+            ? parsed.maxSponsoredReelsPerDay
+            : DEFAULT_ADS_CONFIG.MAX_SPONSORED_REELS_PER_DAY,
+        reelsSponsoredEnabled: typeof parsed.reelsSponsoredEnabled === 'boolean' ? parsed.reelsSponsoredEnabled : true,
+        feedNativeEnabled: typeof parsed.feedNativeEnabled === 'boolean' ? parsed.feedNativeEnabled : true,
+        storiesSponsoredEnabled: typeof parsed.storiesSponsoredEnabled === 'boolean' ? parsed.storiesSponsoredEnabled : true,
+        bannersEnabled: typeof parsed.bannersEnabled === 'boolean' ? parsed.bannersEnabled : true,
+        gamesInterstitialsEnabled: typeof parsed.gamesInterstitialsEnabled === 'boolean' ? parsed.gamesInterstitialsEnabled : true,
+        rewardedPerksEnabled: typeof parsed.rewardedPerksEnabled === 'boolean' ? parsed.rewardedPerksEnabled : true,
+        childDirectedTreatment: typeof parsed.childDirectedTreatment === 'boolean' ? parsed.childDirectedTreatment : false,
+        nonPersonalizedAdsOnly: typeof parsed.nonPersonalizedAdsOnly === 'boolean' ? parsed.nonPersonalizedAdsOnly : false,
+        mediationEnabled: typeof parsed.mediationEnabled === 'boolean' ? parsed.mediationEnabled : true,
+        adManagerReady: typeof parsed.adManagerReady === 'boolean' ? parsed.adManagerReady : true,
         dailyRevenueTargetUSD: Number(parsed.dailyRevenueTargetUSD) || DEFAULT_ADS_CONFIG.DEFAULT_DAILY_REVENUE_TARGET,
         averageECPMUSD: Number(parsed.averageECPMUSD) || DEFAULT_ADS_CONFIG.DEFAULT_ECPM,
         averageAdsPerUserDay: Number(parsed.averageAdsPerUserDay) || DEFAULT_ADS_CONFIG.DEFAULT_ADS_PER_USER_DAY,

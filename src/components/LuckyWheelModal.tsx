@@ -40,6 +40,7 @@ interface LuckyWheelModalProps {
   hasSpunToday: boolean;
   onSpinCompleted: () => void;
   onTriggerJackpotConfetti?: () => void;
+  userUid?: string | null;
 }
 
 export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
@@ -49,7 +50,8 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
   seniorMode,
   hasSpunToday,
   onSpinCompleted,
-  onTriggerJackpotConfetti
+  onTriggerJackpotConfetti,
+  userUid = null,
 }) => {
   const [isSpinning, setIsSpinning] = useState(false);
   const [rotation, setRotation] = useState(0);
@@ -450,6 +452,7 @@ export const LuckyWheelModal: React.FC<LuckyWheelModalProps> = ({
           format="rewarded"
           placement="lucky_wheel_extra_spin"
           seniorMode={seniorMode}
+          userUid={userUid}
         />
       </div>
     </div>

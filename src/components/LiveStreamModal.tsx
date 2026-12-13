@@ -22,6 +22,7 @@ import { AppUser } from '../types';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';
 import { submitContentReport } from '../services/firestoreService';
+import { ensureAuthenticatedFirebaseUser } from '../services/googleAuth';
 import { blockCreator } from '../services/vlogService';
 import { FUNNY_ENTERTAINMENT_CATEGORIES } from '../data/entertainmentCategories';
 import {
@@ -32,6 +33,7 @@ import {
   LiveConnectionState,
   LiveRoomInfo,
   startLiveStreamRoom,
+  stopMediaStreamSafely,
 } from '../services/liveStreamService';
 
 interface LiveStreamModalProps {
@@ -95,7 +97,12 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
   const [micMuted, setMicMuted] = useState(false);
   const [camOff, setCamOff] = useState(false);
 
+  const hostStreamRef = useRef<MediaStream | null>(null);
   const hostVideoRef = useRef<HTMLVideoElement | null>(null);
+  const isMountedRef = useRef(true);
+  const isOpenRef = useRef(isOpen);
+  const activeRoomIdRef = useRef<string | null>(null);
+  const isHostRef = useRef(false);
   const wsHandleRef = useRef<{
     sendChat: (text: string) => boolean;
     sendGift: (giftLabel: string) => boolean;
@@ -103,31 +110,39 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
     disconnect: () => void;
   } | null>(null);
 
+  isOpenRef.current = isOpen;
+
   const { light, success, warning } = useHaptics();
 
   const stopHostMedia = () => {
-    if (hostStream) {
-      hostStream.getTracks().forEach((t) => {
-        try {
-          t.stop();
-        } catch {}
-      });
-      setHostStream(null);
-    }
+    const activeStream = hostStreamRef.current || hostStream;
+    stopMediaStreamSafely(activeStream);
+    hostStreamRef.current = null;
     if (hostVideoRef.current) {
       try {
         hostVideoRef.current.srcObject = null;
       } catch {}
+    }
+    if (isMountedRef.current) {
+      setHostStream(null);
+      setMicMuted(false);
+      setCamOff(false);
     }
   };
 
   const leaveActiveRoom = async (endIfHosting: boolean) => {
     wsHandleRef.current?.disconnect();
     wsHandleRef.current = null;
-    if (endIfHosting && isHost && activeRoom?.id) {
-      await endLiveStreamRoom(activeRoom.id).catch(() => false);
-    }
+    const roomIdToEnd = activeRoomIdRef.current || activeRoom?.id || null;
+    const wasHosting = isHostRef.current || isHost;
+    activeRoomIdRef.current = null;
+    isHostRef.current = false;
+    // Stop camera/mic hardware immediately before awaiting network calls
     stopHostMedia();
+    if (endIfHosting && wasHosting && roomIdToEnd) {
+      await endLiveStreamRoom(roomIdToEnd).catch(() => false);
+    }
+    if (!isMountedRef.current) return;
     setActiveRoom(null);
     setIsHost(false);
     setWsState('idle');
@@ -139,16 +154,21 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
   };
 
   const loadRooms = async () => {
+    if (!isMountedRef.current) return;
     setLoadingRooms(true);
     try {
       const list = await fetchActiveLiveRooms();
+      if (!isMountedRef.current) return;
       setRooms(list.filter((r) => !blockedHostUids.has(r.hostUid)));
     } finally {
-      setLoadingRooms(false);
+      if (isMountedRef.current) {
+        setLoadingRooms(false);
+      }
     }
   };
 
   useEffect(() => {
+    isOpenRef.current = isOpen;
     if (!isOpen) {
       void leaveActiveRoom(true);
       setShowGoLiveForm(false);
@@ -168,10 +188,19 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
   }, [hostStream, viewMode]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       wsHandleRef.current?.disconnect();
       wsHandleRef.current = null;
+      const roomIdToEnd = activeRoomIdRef.current;
+      const wasHosting = isHostRef.current;
+      activeRoomIdRef.current = null;
+      isHostRef.current = false;
       stopHostMedia();
+      if (wasHosting && roomIdToEnd) {
+        void endLiveStreamRoom(roomIdToEnd).catch(() => false);
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -196,6 +225,12 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
 
   const joinRoom = async (room: LiveRoomInfo, hosting: boolean) => {
     wsHandleRef.current?.disconnect();
+    if (!isMountedRef.current || !isOpenRef.current) {
+      stopHostMedia();
+      return;
+    }
+    activeRoomIdRef.current = room.id;
+    isHostRef.current = hosting;
     setActiveRoom(room);
     setIsHost(hosting);
     setViewMode('room');
@@ -244,8 +279,9 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
   const handleStartLiveBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
     if (startingRoom) return;
-    if (!currentUser?.uid || currentUser.uid === 'guest') {
-      setFilterWarning('Sign in with Google to host a live room.');
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'host a live room');
+    if (!authCheck.ok || !authCheck.user) {
+      setFilterWarning(authCheck.error || 'Please sign in to your JoyEarn account to host a live room.');
       onOpenAuth?.();
       return;
     }
@@ -263,18 +299,32 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
     setStartingRoom(true);
     setFilterWarning(null);
     setCameraStatusMsg(null);
+    let joinedHostedRoom = false;
     try {
       // Request local host camera/mic preview when supported; gracefully fall back to audio/studio banner if denied
       if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
         try {
           const media = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+          if (!isMountedRef.current || !isOpenRef.current) {
+            stopMediaStreamSafely(media);
+            return;
+          }
+          hostStreamRef.current = media;
           setHostStream(media);
         } catch {
+          if (!isMountedRef.current || !isOpenRef.current) return;
           setCameraStatusMsg('Camera preview unavailable — hosting audio/chat room.');
         }
       }
 
       const created = await startLiveStreamRoom(cleanTitle, hostCategory);
+      if (!isMountedRef.current || !isOpenRef.current) {
+        stopHostMedia();
+        if (created.ok && created.room?.id) {
+          void endLiveStreamRoom(created.room.id).catch(() => false);
+        }
+        return;
+      }
       if (!created.ok || !created.room) {
         stopHostMedia();
         setFilterWarning(
@@ -287,9 +337,19 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
       success();
       setShowGoLiveForm(false);
       setHostTitle('');
+      joinedHostedRoom = true;
       await joinRoom(created.room, true);
+    } catch {
+      if (!joinedHostedRoom) {
+        stopHostMedia();
+      }
+      if (isMountedRef.current) {
+        setFilterWarning('Unable to start live broadcast right now. Please try again.');
+      }
     } finally {
-      setStartingRoom(false);
+      if (isMountedRef.current) {
+        setStartingRoom(false);
+      }
     }
   };
 
@@ -336,14 +396,20 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
       return;
     }
 
-    if (wsState !== 'connected' || !wsHandleRef.current?.sendChat(clean)) {
-      setFilterWarning('Live chat server is disconnected. Chat requires an active live session.');
-      window.setTimeout(() => setFilterWarning(null), 3500);
-      return;
-    }
-
-    setCommentText('');
-    soundService.playClick();
+    void ensureAuthenticatedFirebaseUser(currentUser?.uid, 'chat in live rooms').then((authCheck) => {
+      if (!authCheck.ok || !authCheck.user) {
+        setFilterWarning(authCheck.error || 'Please sign in to your JoyEarn account to chat.');
+        onOpenAuth?.();
+        return;
+      }
+      if (wsState !== 'connected' || !wsHandleRef.current?.sendChat(clean)) {
+        setFilterWarning('Live chat server is disconnected. Chat requires an active live session.');
+        window.setTimeout(() => setFilterWarning(null), 3500);
+        return;
+      }
+      setCommentText('');
+      soundService.playClick();
+    });
   };
 
   const handleReportComment = async (comment: LiveChatMessage) => {
@@ -436,7 +502,7 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
                     {seniorMode ? 'لائیو تفریحی کمرے' : 'JoyEarn Live Studio'}
                   </h2>
                   <p className="text-[11px] text-purple-200/80">
-                    Real-time WebSocket rooms • Zero simulated viewers
+                    Real-time Live Rooms • Zero simulated viewers
                   </p>
                 </div>
               </div>
@@ -702,23 +768,35 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
                   <span>{activeRoom?.title}</span>
                 </div>
 
-                {isHost && hostStream && (
-                  <div className="flex items-center justify-center gap-2">
+                {isHost && (
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {hostStream && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleToggleMic}
+                          className="px-3 py-1.5 rounded-full bg-black/60 border border-white/15 text-xs font-bold flex items-center gap-1"
+                        >
+                          {micMuted ? <MicOff className="w-3.5 h-3.5 text-rose-400" /> : <Mic className="w-3.5 h-3.5 text-emerald-400" />}
+                          <span>{micMuted ? 'Unmute' : 'Mic On'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleToggleCam}
+                          className="px-3 py-1.5 rounded-full bg-black/60 border border-white/15 text-xs font-bold flex items-center gap-1"
+                        >
+                          {camOff ? <VideoOff className="w-3.5 h-3.5 text-rose-400" /> : <Video className="w-3.5 h-3.5 text-emerald-400" />}
+                          <span>{camOff ? 'Cam Off' : 'Cam On'}</span>
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
-                      onClick={handleToggleMic}
-                      className="px-3 py-1.5 rounded-full bg-black/60 border border-white/15 text-xs font-bold flex items-center gap-1"
+                      onClick={() => void leaveActiveRoom(true)}
+                      className="px-3 py-1.5 rounded-full bg-rose-600/90 hover:bg-rose-600 border border-rose-400/40 text-xs font-black text-white flex items-center gap-1"
                     >
-                      {micMuted ? <MicOff className="w-3.5 h-3.5 text-rose-400" /> : <Mic className="w-3.5 h-3.5 text-emerald-400" />}
-                      <span>{micMuted ? 'Unmute' : 'Mic On'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleToggleCam}
-                      className="px-3 py-1.5 rounded-full bg-black/60 border border-white/15 text-xs font-bold flex items-center gap-1"
-                    >
-                      {camOff ? <VideoOff className="w-3.5 h-3.5 text-rose-400" /> : <Video className="w-3.5 h-3.5 text-emerald-400" />}
-                      <span>{camOff ? 'Cam Off' : 'Cam On'}</span>
+                      <X className="w-3.5 h-3.5" />
+                      <span>{seniorMode ? 'براڈکاسٹ بند کریں' : 'End Live'}</span>
                     </button>
                   </div>
                 )}

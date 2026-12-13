@@ -27,11 +27,17 @@ import {
   VlogItem,
   blockCreator,
   getCreatorChannelProfile,
+  getFollowedCreators,
   isFollowingCreator,
   reportVlog,
   toggleFollowCreator,
   updateCreatorChannelProfile,
 } from '../services/vlogService';
+import {
+  getLocalUserSocialSettings,
+  submitUserSafetyReport,
+  toggleRestrictUser,
+} from '../services/userSocialSettingsService';
 import { playlistService } from '../services/playlistService';
 import { soundService } from '../services/soundService';
 
@@ -81,9 +87,17 @@ export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
   const [savingProfile, setSavingProfile] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
+  const [isRestricted, setIsRestricted] = useState<boolean>(() =>
+    getLocalUserSocialSettings(currentUser?.uid).restrictedUids.includes(creatorUid)
+  );
+  const [listMode, setListMode] = useState<'followers' | 'following' | null>(null);
 
   const isOwnChannel = Boolean(
-    currentUser?.uid && currentUser.uid !== 'guest' && currentUser.uid === creatorUid
+    currentUser?.uid &&
+      currentUser.uid !== 'guest' &&
+      currentUser.uid !== 'local' &&
+      !currentUser.uid.startsWith('joy_') &&
+      currentUser.uid === creatorUid
   );
 
   useEffect(() => {
@@ -127,9 +141,18 @@ export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
   if (!isOpen) return null;
 
   const playlists = playlistService.getPlaylists();
+  const followedList = getFollowedCreators(isOwnChannel ? currentUser?.uid : creatorUid);
 
   const handleToggleFollow = () => {
     soundService.playClick();
+    const creatorPrivacy = getLocalUserSocialSettings(creatorUid);
+    if (!following && creatorPrivacy.whoCanFollow === 'nobody') {
+      setErrorMsg('This creator has disabled new followers in their privacy settings.');
+      return;
+    }
+    if (!following && creatorPrivacy.whoCanFollow === 'approval_required') {
+      setNoticeMsg('Follow request recorded for creator approval.');
+    }
     const res = toggleFollowCreator(creatorUid, currentUser?.uid);
     setFollowing(res.following);
     setChannel((prev) =>
@@ -144,6 +167,19 @@ export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
         : prev
     );
     onFollowChanged?.();
+  };
+
+  const handleToggleRestrict = async () => {
+    if (isOwnChannel) return;
+    soundService.playClick();
+    const nextRestricted = !isRestricted;
+    await toggleRestrictUser(currentUser?.uid, creatorUid, nextRestricted);
+    setIsRestricted(nextRestricted);
+    setNoticeMsg(
+      nextRestricted
+        ? `${displayChannel.channelName} restricted. Their clips and comments are hidden from your feed.`
+        : `Unrestricted ${displayChannel.channelName}.`
+    );
   };
 
   const handleSaveChannel = async (e: React.FormEvent) => {
@@ -221,8 +257,17 @@ export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
     soundService.playClick();
     const targetVideoId = videos[0]?.id;
     if (targetVideoId) {
-      await reportVlog(targetVideoId, 'inappropriate clothing or content', `Creator profile safety report (${creatorUid})`);
+      await reportVlog(targetVideoId, 'inappropriate clothing or content', currentUser?.uid || `Creator profile safety report (${creatorUid})`);
     }
+    await submitUserSafetyReport({
+      targetType: 'user',
+      targetId: creatorUid,
+      targetUid: creatorUid,
+      targetName: displayChannel.channelName,
+      reporterUid: currentUser?.uid || 'guest',
+      reason: 'Creator profile safety report',
+      details: `Reported from CreatorChannelModal (@${displayChannel.handle})`,
+    });
     setNoticeMsg('Creator safety report submitted for moderation review.');
   };
 
@@ -373,6 +418,20 @@ export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
                   <motion.button
                     type="button"
                     whileTap={shouldReduceMotion ? undefined : { scale: 0.9 }}
+                    onClick={() => void handleToggleRestrict()}
+                    title={isRestricted ? 'Unrestrict creator' : 'Restrict creator'}
+                    aria-label={isRestricted ? 'Unrestrict creator' : 'Restrict creator'}
+                    className={`min-w-[38px] min-h-[38px] rounded-full flex items-center justify-center ${
+                      isRestricted
+                        ? 'bg-purple-600 text-white'
+                        : 'bg-slate-100 hover:bg-purple-50 text-slate-600 hover:text-purple-600'
+                    }`}
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                  </motion.button>
+                  <motion.button
+                    type="button"
+                    whileTap={shouldReduceMotion ? undefined : { scale: 0.9 }}
                     onClick={handleBlock}
                     title="Block this creator"
                     aria-label="Block creator"
@@ -391,47 +450,106 @@ export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
             </p>
           )}
 
-          {/* Honest Stats Bar */}
+          {/* Honest Stats Bar (Followers & Following clickable) */}
           <motion.div
             initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.22, delay: 0.06 }}
             className="grid grid-cols-4 gap-1.5 mt-3 bg-pink-50/70 border border-pink-100 rounded-2xl p-2.5 text-center"
           >
-            <div>
+            <button
+              type="button"
+              onClick={() => setListMode((prev) => (prev === 'followers' ? null : 'followers'))}
+              className="rounded-xl hover:bg-pink-100/60 py-1 transition-colors"
+            >
               <p className="text-xs font-black text-slate-900 tabular-nums flex items-center justify-center gap-1">
                 <Users className="w-3.5 h-3.5 text-[#ec0078]" />
                 <AnimatedNumber value={displayChannel.followersCount} reducedMotion={shouldReduceMotion} />
               </p>
               <p className="text-[10px] font-semibold text-slate-500">Followers</p>
-            </div>
-            <div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setListMode((prev) => (prev === 'following' ? null : 'following'))}
+              className="rounded-xl hover:bg-pink-100/60 py-1 transition-colors"
+            >
+              <p className="text-xs font-black text-slate-900 tabular-nums flex items-center justify-center gap-1">
+                <UserCheck className="w-3.5 h-3.5 text-[#ec0078]" />
+                <AnimatedNumber
+                  value={Math.max(displayChannel.followingCount || 0, isOwnChannel ? followedList.length : 0)}
+                  reducedMotion={shouldReduceMotion}
+                />
+              </p>
+              <p className="text-[10px] font-semibold text-slate-500">Following</p>
+            </button>
+            <div className="py-1">
               <p className="text-xs font-black text-slate-900 tabular-nums flex items-center justify-center gap-1">
                 <Heart className="w-3.5 h-3.5 text-[#ec0078]" />
                 <AnimatedNumber value={totalLikes} reducedMotion={shouldReduceMotion} />
               </p>
               <p className="text-[10px] font-semibold text-slate-500">Total Likes</p>
             </div>
-            <div>
+            <div className="py-1">
               <p className="text-xs font-black text-slate-900 tabular-nums flex items-center justify-center gap-1">
                 <Eye className="w-3.5 h-3.5 text-[#ec0078]" />
                 <AnimatedNumber value={displayChannel.totalViews} reducedMotion={shouldReduceMotion} />
               </p>
               <p className="text-[10px] font-semibold text-slate-500">Views</p>
             </div>
-            <div>
-              <p className="text-xs font-black text-slate-900 tabular-nums flex items-center justify-center gap-1">
-                <Calendar className="w-3.5 h-3.5 text-[#ec0078]" />
-                <span>
-                  {new Date(displayChannel.joinedAt || Date.now()).toLocaleDateString(undefined, {
-                    month: 'short',
-                    year: '2-digit',
-                  })}
-                </span>
-              </p>
-              <p className="text-[10px] font-semibold text-slate-500">Joined</p>
-            </div>
           </motion.div>
+
+          {listMode && (
+            <div className="mt-2.5 rounded-2xl border border-pink-200 bg-white p-3 space-y-2 text-left">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-black text-slate-900 capitalize">
+                  {listMode === 'followers' ? 'Followers' : 'Following'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setListMode(null)}
+                  className="text-[11px] font-bold text-[#ec0078]"
+                >
+                  Close
+                </button>
+              </div>
+              {listMode === 'following' ? (
+                followedList.length === 0 ? (
+                  <p className="text-[11px] text-slate-500">
+                    No followed creators synced on this profile yet.
+                  </p>
+                ) : (
+                  <div className="max-h-32 overflow-y-auto space-y-1">
+                    {followedList.map((fUid) => (
+                      <div
+                        key={fUid}
+                        className="flex items-center justify-between text-xs bg-pink-50/70 rounded-xl px-2.5 py-1.5"
+                      >
+                        <span className="font-bold text-slate-800 truncate">{fUid}</span>
+                        <span className="text-[10px] font-semibold text-[#ec0078]">Following</span>
+                      </div>
+                    ))}
+                  </div>
+                )
+              ) : (
+                <p className="text-[11px] text-slate-600">
+                  {displayChannel.followersCount === 0
+                    ? 'No verified followers yet.'
+                    : `${displayChannel.followersCount} ${displayChannel.followersCount === 1 ? 'person follows' : 'people follow'} @${displayChannel.handle}.`}
+                </p>
+              )}
+            </div>
+          )}
+
+          <p className="mt-1.5 text-[10px] text-slate-400 flex items-center justify-end gap-1">
+            <Calendar className="w-3 h-3" />
+            <span>
+              Joined{' '}
+              {new Date(displayChannel.joinedAt || Date.now()).toLocaleDateString(undefined, {
+                month: 'short',
+                year: 'numeric',
+              })}
+            </span>
+          </p>
 
           <AnimatePresence>
             {noticeMsg && (

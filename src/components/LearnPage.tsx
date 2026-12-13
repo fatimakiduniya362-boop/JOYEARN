@@ -1330,7 +1330,16 @@ export const LearnPage: React.FC<LearnPageProps> = ({
         perkLabel={seniorMode ? '1 اسٹڈی کوئز ہنٹ (غیر نقدی)' : '1 Study Quiz Hint (Non-Cash)'}
         format="rewarded_interstitial"
         placement="learn_page_bonus_hint"
-        userUid={userUid}
+        userUid={
+          currentUser?.uid &&
+          currentUser.uid !== 'local' &&
+          currentUser.uid !== 'guest' &&
+          !currentUser.uid.startsWith('joy_')
+            ? currentUser.uid
+            : userUid && userUid !== 'local' && userUid !== 'guest' && !userUid.startsWith('joy_')
+            ? userUid
+            : adMobManager.getActiveUserUid() || undefined
+        }
         seniorMode={seniorMode}
       />
 
@@ -1363,7 +1372,16 @@ export const LearnPage: React.FC<LearnPageProps> = ({
         perkLabel={seniorMode ? '1 سوال ہنٹ پرک (غیر نقدی)' : '1 Quiz Answer Hint (Non-Cash)'}
         format="rewarded"
         placement="learn_page_question_hint"
-        userUid={userUid}
+        userUid={
+          currentUser?.uid &&
+          currentUser.uid !== 'local' &&
+          currentUser.uid !== 'guest' &&
+          !currentUser.uid.startsWith('joy_')
+            ? currentUser.uid
+            : userUid && userUid !== 'local' && userUid !== 'guest' && !userUid.startsWith('joy_')
+            ? userUid
+            : adMobManager.getActiveUserUid() || undefined
+        }
         seniorMode={seniorMode}
       />
     </div>

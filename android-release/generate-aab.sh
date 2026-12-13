@@ -1,34 +1,40 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
 echo "===================================================="
-echo "📦 Generating Google Play Store .AAB for JoyEarn"
+echo "JoyEarn Signed Android Release Builder (.AAB + .APK)"
 echo "===================================================="
 
-cd "$(dirname "$0")"
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+ANDROID_DIR="${ROOT_DIR}/android-studio-project"
+LOCAL_PROPS="${ANDROID_DIR}/local.properties"
 
-# Check if bubblewrap is installed
-if ! command -v bubblewrap &> /dev/null; then
-  echo "📥 Installing @bubblewrap/cli globally..."
-  npm install -g @bubblewrap/cli
+if [ ! -f "${LOCAL_PROPS}" ]; then
+  echo "ERROR: Missing ${LOCAL_PROPS}."
+  echo "Copy android-studio-project/local.properties.example to android-studio-project/local.properties,"
+  echo "set sdk.dir, production AdMob IDs, and point RELEASE_STORE_FILE to your EXISTING Play Store upload keystore."
+  exit 1
 fi
 
-# Ensure keystore exists or generate release upload key
-KEYSTORE_FILE="./android.keystore"
-if [ ! -f "$KEYSTORE_FILE" ]; then
-  echo "🔑 Generating upload keystore (android.keystore)..."
-  keytool -genkeypair -v -keystore android.keystore -alias joyearn-release \
-    -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=JoyEarn Release, OU=Mobile, O=JoyEarn, L=Mountain View, ST=California, C=US" \
-    -storepass joyearn2026! -keypass joyearn2026!
-  echo "✅ Keystore created successfully."
+if ! grep -Eq '^(RELEASE_STORE_FILE|KEYSTORE_FILE)=' "${LOCAL_PROPS}" && [ -z "${RELEASE_STORE_FILE:-}" ]; then
+  echo "ERROR: RELEASE_STORE_FILE is not configured. Never generate a replacement signing key for a live Play Store app."
+  exit 1
 fi
 
-echo "🚀 Building Android App Bundle (.aab)..."
-bubblewrap build --manifest=twa-manifest.json
+if ! command -v gradle >/dev/null 2>&1; then
+  echo "ERROR: Gradle CLI is not installed in this environment. Open android-studio-project/ in Android Studio (JDK 17 + SDK 34) and run Build > Generate Signed Bundle / APK."
+  exit 1
+fi
+
+cd "${ROOT_DIR}"
+npm run build
+npm run build:android-assets
+
+cd "${ANDROID_DIR}"
+gradle :app:bundleRelease :app:assembleRelease "$@"
 
 echo "===================================================="
-echo "🎉 SUCCESS: app-release-bundle.aab is ready!"
-echo "Location: $(pwd)/app-release-bundle.aab"
-echo "Upload to Google Play Console: Production / Internal Testing"
+echo "Build outputs:"
+echo "  AAB: ${ANDROID_DIR}/app/build/outputs/bundle/release/app-release.aab"
+echo "  APK: ${ANDROID_DIR}/app/build/outputs/apk/release/app-release.apk"
 echo "===================================================="

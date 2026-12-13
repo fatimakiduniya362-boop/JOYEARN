@@ -40,7 +40,11 @@ import { CommunitySafetyModal } from './CommunitySafetyModal';
 import { VideoEditorModal } from './VideoEditorModal';
 import { generateVideoThumbnail } from '../services/videoStorageService';
 import { adMobManager } from '../services/adMobService';
-import { saveStudioDraft } from '../services/vlogStudioService';
+import { ensureAuthenticatedFirebaseUser, waitForAuthReady } from '../services/googleAuth';
+import { ChunkedUploadController } from '../services/platformApiService';
+import { checkVlogContentSafety } from '../services/vlogService';
+import { deleteStudioDraft, saveStudioDraft } from '../services/vlogStudioService';
+import { checkVlogContentSafety } from '../services/vlogService';
 import {
   VoiceFilterId,
   VOICE_FILTER_PRESETS,
@@ -99,6 +103,7 @@ interface CameraStudioModalProps {
   onSetProfilePhoto?: (photoDataUrl: string) => void;
   currentUser?: AppUser | null;
   initialMode?: 'photo' | 'video';
+  onRequireAuth?: () => void;
   onPublishVlog?: (
     vlog: {
       title: string;
@@ -109,13 +114,27 @@ interface CameraStudioModalProps {
       duration: string;
       thumbnailUrl?: string;
       videoBlob?: Blob;
+      vlogId?: string;
+      existingUploadedVideoUrl?: string;
+      existingStoragePath?: string;
       commentPrivacy?: 'public' | 'private';
       visibility?: 'public' | 'private' | 'unlisted';
       hashtags?: string[];
       captionsText?: string;
+      uploadController?: ChunkedUploadController;
+      onUploadStatusChange?: (
+        status: 'uploading' | 'paused' | 'processing' | 'ready' | 'cancelled' | 'error'
+      ) => void;
     },
     onProgress?: (percent: number) => void
-  ) => Promise<{ success: boolean; error?: string }> | void;
+  ) => Promise<{
+    success: boolean;
+    error?: string;
+    authRequired?: boolean;
+    vlogId?: string;
+    uploadedVideoUrl?: string;
+    storagePath?: string;
+  }> | void;
 }
 
 export interface StickerOption {
@@ -144,6 +163,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   onSetProfilePhoto,
   currentUser,
   initialMode = 'video',
+  onRequireAuth,
   onPublishVlog,
 }) => {
   const { light, success, warning, heavy, selection } = useHaptics();
@@ -229,16 +249,39 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   const [commentPrivacy, setCommentPrivacy] = useState<'public' | 'private'>('public');
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
   const [isPublishing, setIsPublishing] = useState(false);
+  const [isUploadPaused, setIsUploadPaused] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<
+    'idle' | 'uploading' | 'paused' | 'processing' | 'ready' | 'cancelled' | 'error'
+  >('idle');
   const [uploadProgress, setUploadProgress] = useState(0);
   const [publishError, setPublishError] = useState<string | null>(null);
+  const [activeDraftId, setActiveDraftId] = useState<string | undefined>(undefined);
+  const [activeDraftBlobKey, setActiveDraftBlobKey] = useState<string | undefined>(undefined);
+  const uploadControllerRef = useRef<ChunkedUploadController | null>(null);
+  const publishLockRef = useRef(false);
+  const retryVlogIdRef = useRef<string | undefined>(undefined);
+  const uploadedMediaCacheRef = useRef<{
+    vlogId: string;
+    videoUrl: string;
+    storagePath?: string;
+  } | null>(null);
 
   useEffect(() => {
     if (isOpen) {
+      void waitForAuthReady();
       setMode(initialMode);
       setShowUploadForm(false);
       setPublishError(null);
       setUploadProgress(0);
       setIsPublishing(false);
+      setIsUploadPaused(false);
+      setUploadStatus('idle');
+      setActiveDraftId(undefined);
+      setActiveDraftBlobKey(undefined);
+      publishLockRef.current = false;
+      uploadControllerRef.current = null;
+      retryVlogIdRef.current = undefined;
+      uploadedMediaCacheRef.current = null;
     }
   }, [isOpen, initialMode]);
 
@@ -1645,6 +1688,10 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         revokeRecordedUrl();
         const videoUrl = URL.createObjectURL(finalBlob);
         recordedUrlRef.current = videoUrl;
+        retryVlogIdRef.current = undefined;
+        uploadedMediaCacheRef.current = null;
+        setActiveDraftId(undefined);
+        setActiveDraftBlobKey(undefined);
         setRecordedBlob(finalBlob);
         setRecordedVideoUrl(videoUrl);
         setPlaybackError(null);
@@ -1805,19 +1852,97 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     setFeedbackNotice('Profile Avatar updated successfully! 🌟');
   };
 
+  const handleTogglePauseUpload = () => {
+    const ctrl = uploadControllerRef.current;
+    if (!ctrl || !isPublishing) return;
+    soundService.playClick();
+    if (ctrl.isPaused()) {
+      ctrl.resume();
+      setIsUploadPaused(false);
+      setUploadStatus('uploading');
+    } else {
+      ctrl.pause();
+      setIsUploadPaused(true);
+      setUploadStatus('paused');
+    }
+  };
+
+  const handleCancelActiveUpload = async () => {
+    const ctrl = uploadControllerRef.current;
+    if (!ctrl) return;
+    soundService.playClick();
+    await ctrl.cancel();
+    publishLockRef.current = false;
+    setIsPublishing(false);
+    setIsUploadPaused(false);
+    setUploadStatus('cancelled');
+    setUploadProgress(0);
+    setPublishError('Upload cancelled.');
+  };
+
   // Publish recorded/edited video cleanly with Title + Description
   const handlePublishVideoToFeed = async () => {
-    if (!recordedVideoUrl || isPublishing) return;
+    if (!recordedVideoUrl || isPublishing || publishLockRef.current) return;
+    const cleanTitle = videoTitle.trim() || 'My JoyEarn Video';
+    const cleanDesc = videoDescription.trim() || cleanTitle;
+    const safety = checkVlogContentSafety(cleanTitle, cleanDesc);
+    if (!safety.isSafe) {
+      setPublishError(
+        safety.flaggedReason || 'Video details violate Family-Safe Community Guidelines.'
+      );
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setPublishError('You appear to be offline. Connect to the internet and tap Retry.');
+      return;
+    }
+
+    publishLockRef.current = true;
+    const ctrl = new ChunkedUploadController();
+    uploadControllerRef.current = ctrl;
     setPublishError(null);
     setIsPublishing(true);
+    setIsUploadPaused(false);
+    setUploadStatus('uploading');
     setUploadProgress(2);
     adMobManager.setWorkflowBusy('upload', true);
 
-    const cleanTitle = videoTitle.trim() || 'My JoyEarn Video';
-    const cleanDesc = videoDescription.trim() || cleanTitle;
     const secs = recordingSecondsRef.current || recordingSeconds;
 
+    const safety = checkVlogContentSafety(cleanTitle, cleanDesc);
+    if (!safety.isSafe) {
+      publishLockRef.current = false;
+      setIsPublishing(false);
+      setUploadStatus('error');
+      setPublishError(
+        safety.flaggedReason || 'Video metadata violates our Clean Content Policy.'
+      );
+      return;
+    }
+
     try {
+      const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid);
+      if (!authCheck.ok || !authCheck.user) {
+        setPublishError(
+          authCheck.error || 'Please sign in to your JoyEarn account before publishing your video.'
+        );
+        setIsPublishing(false);
+        setUploadStatus('error');
+        publishLockRef.current = false;
+        onRequireAuth?.();
+        return;
+      }
+
+      if (!retryVlogIdRef.current) {
+        retryVlogIdRef.current = `vlog_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      }
+      const vlogIdForAttempt = retryVlogIdRef.current;
+      const cachedUpload =
+        uploadedMediaCacheRef.current?.vlogId === vlogIdForAttempt
+          ? uploadedMediaCacheRef.current
+          : null;
+
       const result = await onPublishVlog?.(
         {
           title: cleanTitle,
@@ -1827,25 +1952,55 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
           duration: secs > 0 ? `${secs}s` : 'Recorded',
           thumbnailUrl: recordedThumbnailUrl || undefined,
           videoBlob: recordedBlob || undefined,
+          vlogId: vlogIdForAttempt,
+          existingUploadedVideoUrl: cachedUpload?.videoUrl,
+          existingStoragePath: cachedUpload?.storagePath,
           commentPrivacy,
           visibility: 'public',
+          uploadController: ctrl,
+          onUploadStatusChange: (st) => {
+            setUploadStatus(st);
+            setIsUploadPaused(st === 'paused');
+          },
         },
         (pct) => setUploadProgress(pct)
       );
 
       if (result && !result.success) {
+        if (result.uploadedVideoUrl && result.vlogId) {
+          uploadedMediaCacheRef.current = {
+            vlogId: result.vlogId,
+            videoUrl: result.uploadedVideoUrl,
+            storagePath: result.storagePath,
+          };
+        }
         setPublishError(
           result.error || 'Could not publish video. Please check your connection and try again.'
         );
         setIsPublishing(false);
+        setUploadStatus('error');
+        publishLockRef.current = false;
+        if (result.authRequired) {
+          onRequireAuth?.();
+        }
         return;
       }
 
+      if (activeDraftId) {
+        void deleteStudioDraft(authCheck.user.uid, activeDraftId).catch(() => {});
+      }
+
+      retryVlogIdRef.current = undefined;
+      uploadedMediaCacheRef.current = null;
+      setActiveDraftId(undefined);
+      setActiveDraftBlobKey(undefined);
       soundService.playFanfare();
       success();
       setUploadProgress(100);
+      setUploadStatus('ready');
       setFeedbackNotice('Your vlog has been uploaded successfully.');
       setTimeout(() => {
+        publishLockRef.current = false;
         setIsPublishing(false);
         setShowUploadForm(false);
         revokeRecordedUrl();
@@ -1861,19 +2016,25 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     } catch (err: any) {
       setPublishError(err?.message || 'Upload failed. Please try again.');
       setIsPublishing(false);
+      setUploadStatus('error');
+      publishLockRef.current = false;
     } finally {
       adMobManager.setWorkflowBusy('upload', false);
     }
   };
 
   const handleSaveRecordedDraft = async () => {
-    if (!currentUser?.uid || currentUser.uid === 'guest') {
-      setPublishError('Sign in with Google to save studio drafts.');
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid);
+    if (!authCheck.ok || !authCheck.user) {
+      setPublishError(authCheck.error || 'Sign in with Google or Email to save studio drafts.');
+      onRequireAuth?.();
       return;
     }
     soundService.playClick();
-    await saveStudioDraft({
-      uid: currentUser.uid,
+    setPublishError(null);
+    const saved = await saveStudioDraft({
+      id: activeDraftId,
+      uid: authCheck.user.uid,
       title: videoTitle.trim() || 'Recorded Camera Draft',
       description: videoDescription.trim(),
       hashtags: [],
@@ -1883,8 +2044,19 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
       commentPrivacy,
       thumbnailUrl: recordedThumbnailUrl || undefined,
       duration: recordingSeconds > 0 ? `${recordingSeconds}s` : undefined,
+      videoBlob: recordedBlob,
+      videoBlobKey: activeDraftBlobKey,
+      pendingUploadVlogId: retryVlogIdRef.current,
     });
-    setFeedbackNotice('Draft saved to Creator Studio!');
+    setActiveDraftId(saved.id);
+    if (saved.videoBlobKey) {
+      setActiveDraftBlobKey(saved.videoBlobKey);
+    }
+    setFeedbackNotice(
+      saved.videoBlobKey
+        ? 'Draft & recorded video saved persistently to Creator Studio!'
+        : 'Draft saved to Creator Studio!'
+    );
   };
 
   const formatTimer = (sec: number) => {
@@ -2977,6 +3149,10 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                     onClick={() => {
                       soundService.playClick();
                       revokeRecordedUrl();
+                      retryVlogIdRef.current = undefined;
+                      uploadedMediaCacheRef.current = null;
+                      setActiveDraftId(undefined);
+                      setActiveDraftBlobKey(undefined);
                       setShowUploadForm(false);
                       setRecordedVideoUrl(null);
                       setRecordedBlob(null);
@@ -3085,9 +3261,15 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                 </div>
 
                 {isPublishing && (
-                  <div className="space-y-1.5 bg-slate-900/90 border border-pink-500/40 rounded-xl p-2.5">
+                  <div className="space-y-2 bg-slate-900/90 border border-pink-500/40 rounded-xl p-2.5">
                     <div className="flex items-center justify-between text-xs font-bold text-pink-300">
-                      <span>Uploading video...</span>
+                      <span>
+                        {isUploadPaused
+                          ? 'Upload paused'
+                          : uploadStatus === 'processing'
+                          ? 'Publishing vlog...'
+                          : 'Uploading video...'}
+                      </span>
                       <span className="tabular-nums">{uploadProgress}%</span>
                     </div>
                     <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
@@ -3095,6 +3277,24 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                         className="h-full bg-gradient-to-r from-[#ec0078] to-pink-400 transition-all duration-200"
                         style={{ width: `${Math.max(4, uploadProgress)}%` }}
                       />
+                    </div>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={handleTogglePauseUpload}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-200 flex items-center gap-1"
+                      >
+                        {isUploadPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+                        <span>{isUploadPaused ? 'Resume' : 'Pause'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCancelActiveUpload}
+                        className="px-2.5 py-1 rounded-lg bg-rose-950/70 border border-rose-500/40 text-[11px] font-bold text-rose-300 flex items-center gap-1"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>Cancel</span>
+                      </button>
                     </div>
                   </div>
                 )}
@@ -3113,6 +3313,10 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                     onClick={() => {
                       soundService.playClick();
                       revokeRecordedUrl();
+                      retryVlogIdRef.current = undefined;
+                      uploadedMediaCacheRef.current = null;
+                      setActiveDraftId(undefined);
+                      setActiveDraftBlobKey(undefined);
                       setShowUploadForm(false);
                       setRecordedVideoUrl(null);
                       setRecordedBlob(null);

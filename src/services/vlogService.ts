@@ -24,6 +24,8 @@ import { ref as storageRef, uploadBytesResumable, getDownloadURL, deleteObject }
 import { safeLog } from '../utils/safeLogger';
 import { validateSelectedMediaFile } from './cameraPermissionService';
 import { getLocalDateKey } from './learningStreakService';
+import { FAMILY_SAFE_PROHIBITED_TERMS, screenFamilySafeContent } from '../../shared/adPlatformValidation';
+import { FAMILY_SAFE_PROHIBITED_TERMS, screenFamilySafeContent } from '../../shared/adPlatformValidation';
 
 export type VlogCategory =
   | 'cooking'
@@ -48,7 +50,18 @@ export const VLOG_CATEGORIES: { id: VlogCategory; label: string; icon: string }[
   { id: 'other', label: 'Other Educational', icon: '✨' },
 ];
 
-import { apiFetch, ChunkedUploadController, uploadThumbnailToServer } from './platformApiService';
+import {
+  apiFetch,
+  ChunkedUploadController,
+  isStaticOrWorkerOrigin,
+  uploadThumbnailToServer,
+} from './platformApiService';
+import {
+  auth,
+  ensureAuthenticatedFirebaseUser,
+  getFreshFirebaseIdToken,
+  isLegacyLocalProfileUid,
+} from './googleAuth';
 import { saveVideoBlob, getVideoBlobUrl, generateVideoThumbnail } from './videoStorageService';
 
 function withVlogFirestoreTimeout<T>(promise: Promise<T>, label: string, ms = 2500): Promise<T> {
@@ -102,29 +115,31 @@ export interface VlogItem {
   audioTrack?: string;
 }
 
-// Strict Banned Keywords for all-ages community protection
-export const STRICT_PROHIBITED_KEYWORDS = [
-  'nude', 'naked', 'sex', 'sexy', 'erotic', 'porn', 'nsfw', 'adult', 'breast', 'dick', 'pussy',
-  'kill', 'murder', 'blood', 'gore', 'suicide', 'death', 'weapon', 'gun', 'violent', 'terror',
-  'hate', 'racist', 'gamble', 'casino', 'betting', 'prank', 'tobacco', 'smoke', 'vape', 'alcohol',
-  'beer', 'wine', 'drugs', 'weed', 'cocaine', 'curse', 'swear', 'fuck', 'shit', 'bitch', 'ass', 'bastard', 'cunt'
-];
+// Strict Banned Keywords for all-ages community protection (single shared source of truth)
+export const STRICT_PROHIBITED_KEYWORDS: string[] = [...FAMILY_SAFE_PROHIBITED_TERMS];
 
 export interface VlogSafetyCheckResult {
   isSafe: boolean;
   flaggedReason?: string;
 }
 
-export function checkVlogContentSafety(title: string, description: string): VlogSafetyCheckResult {
-  const fullText = `${title || ''} ${description || ''}`.toLowerCase();
-  for (const word of STRICT_PROHIBITED_KEYWORDS) {
-    const regex = new RegExp(`\\b${word}\\b`, 'i');
-    if (regex.test(fullText)) {
-      return {
-        isSafe: false,
-        flaggedReason: `Content contains prohibited keyword: "${word}". All Community Vlogs must be 100% family-friendly and free from adult, vulgar, abusive, or inappropriate material.`,
-      };
-    }
+export function checkVlogContentSafety(
+  title: string,
+  description: string,
+  extra?: { hashtags?: string[]; captionsText?: string; audioTrack?: string }
+): VlogSafetyCheckResult {
+  const screened = screenFamilySafeContent([
+    title,
+    description,
+    ...(extra?.hashtags || []),
+    extra?.captionsText,
+    extra?.audioTrack,
+  ]);
+  if (!screened.isSafe) {
+    return {
+      isSafe: false,
+      flaggedReason: `Content contains prohibited keyword: "${screened.matchedTerm}". All Community Vlogs must be 100% family-friendly and free from adult, vulgar, abusive, or inappropriate material.`,
+    };
   }
   return { isSafe: true };
 }
@@ -649,7 +664,8 @@ export async function getPlayableVlogUrl(vlog: VlogItem): Promise<string> {
 
 /**
  * Uploads a recorded or gallery-selected video Blob/File to Firebase Cloud Storage
- * and returns its public HTTPS download URL. Reports real upload progress (0..100).
+ * and returns its public HTTPS download URL. Reports real upload progress (0..100)
+ * and wires Pause / Resume / Cancel directly to the Firebase UploadTask.
  */
 function buildVlogStoragePath(uid: string, vlogId: string, mimeType?: string): string {
   const mime = (mimeType || 'video/mp4').toLowerCase();
@@ -657,11 +673,96 @@ function buildVlogStoragePath(uid: string, vlogId: string, mimeType?: string): s
   return `public_vlogs/${uid}/${vlogId}.${ext}`;
 }
 
+export function formatUploadFailureMessage(err: any): string {
+  const code = String(err?.code || '').toLowerCase();
+  const raw = String(err?.message || '');
+  const lower = raw.toLowerCase();
+
+  if (code === 'storage/canceled' || lower.includes('cancelled') || lower.includes('canceled')) {
+    return 'Upload cancelled.';
+  }
+  if (
+    code === 'storage/unauthorized' ||
+    code === 'storage/unauthenticated' ||
+    code === 'unauthenticated'
+  ) {
+    return 'Session authentication expired or missing. Please sign in again and tap Retry Upload.';
+  }
+  if (code === 'permission-denied') {
+    return 'Cloud save permission check failed. Please verify your signed-in account and tap Retry Upload.';
+  }
+  if (code === 'storage/quota-exceeded' || code === 'resource-exhausted') {
+    return 'Cloud storage is temporarily busy. Please try again in a few minutes.';
+  }
+  if (
+    code === 'storage/retry-limit-exceeded' ||
+    code === 'unavailable' ||
+    lower.includes('network') ||
+    lower.includes('offline')
+  ) {
+    return 'Network interrupted during upload. Check your internet connection and tap Retry Upload.';
+  }
+  return raw || 'Video upload failed. Please check your connection and tap Retry Upload.';
+}
+
+async function dataUrlToBlob(dataUrl: string): Promise<Blob | null> {
+  try {
+    const parts = dataUrl.split(',');
+    if (parts.length !== 2) return null;
+    const mimeMatch = parts[0].match(/data:([^;]+);base64/);
+    const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+    const binary = atob(parts[1]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  } catch {
+    return null;
+  }
+}
+
+export async function uploadThumbnailToCloudStorage(
+  dataUrl: string,
+  uid: string,
+  vlogId: string
+): Promise<string | null> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) return null;
+  const storage = getFirebaseStorage();
+  if (!storage) return null;
+  const blob = await dataUrlToBlob(dataUrl);
+  if (!blob || blob.size === 0 || blob.size > 3 * 1024 * 1024) return null;
+
+  const ext = blob.type.includes('png') ? 'png' : blob.type.includes('webp') ? 'webp' : 'jpg';
+  const fileRef = storageRef(storage, `thumbnails/${uid}/${vlogId}.${ext}`);
+  return new Promise<string | null>((resolve) => {
+    const task = uploadBytesResumable(fileRef, blob, {
+      contentType: blob.type || 'image/jpeg',
+      cacheControl: 'public, max-age=31536000',
+    });
+    task.on(
+      'state_changed',
+      undefined,
+      () => resolve(null),
+      async () => {
+        try {
+          const url = await getDownloadURL(task.snapshot.ref);
+          resolve(url);
+        } catch {
+          resolve(null);
+        }
+      }
+    );
+  });
+}
+
 export async function uploadVideoToCloudStorage(
   videoBlob: Blob,
   uid: string,
   vlogId: string,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  uploadController?: ChunkedUploadController,
+  onStatusChange?: (status: 'uploading' | 'paused' | 'processing' | 'ready' | 'cancelled' | 'error') => void
 ): Promise<string> {
   const storage = getFirebaseStorage();
   if (!storage) {
@@ -677,23 +778,38 @@ export async function uploadVideoToCloudStorage(
       cacheControl: 'public, max-age=31536000',
     });
 
+    uploadController?.attachFirebaseTask(uploadTask, onStatusChange);
+    onStatusChange?.('uploading');
+
     uploadTask.on(
       'state_changed',
       (snapshot) => {
+        if (snapshot.state === 'paused') {
+          onStatusChange?.('paused');
+        } else if (snapshot.state === 'running') {
+          onStatusChange?.('uploading');
+        }
         if (snapshot.totalBytes > 0 && onProgress) {
-          const pct = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
+          const pct = Math.max(1, Math.min(98, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 98)));
           onProgress(pct);
         }
       },
       (error) => {
+        if (String(error?.code || '').includes('canceled') || uploadController?.isCancelled()) {
+          onStatusChange?.('cancelled');
+        } else {
+          onStatusChange?.('error');
+        }
         reject(error);
       },
       async () => {
         try {
+          onStatusChange?.('processing');
           const url = await getDownloadURL(uploadTask.snapshot.ref);
           if (onProgress) onProgress(100);
           resolve(url);
         } catch (err) {
+          onStatusChange?.('error');
           reject(err);
         }
       }
@@ -703,9 +819,10 @@ export async function uploadVideoToCloudStorage(
 
 /**
  * SUBMIT VLOG:
- * - For recorded camera vlogs and gallery video uploads: uploads real video to Firebase Cloud Storage,
- *   then writes the real download URL, uploader info, caption, and timestamp to Firestore `/vlogs/{vlogId}`.
- * - Never marks a video as published until BOTH Cloud Storage upload and Firestore write succeed.
+ * - Awaits Firebase Auth initialization & verifies an authenticated UID before any upload.
+ * - Routes production / Cloudflare Worker / Capacitor traffic directly to Firebase Cloud Storage
+ *   and Firestore without masking errors behind non-existent Worker endpoints.
+ * - Supports idempotent retries (reusing `vlogId` + `existingUploadedVideoUrl`).
  * - Enforces community safety guidelines and daily submission limits.
  */
 export async function submitVlog(data: {
@@ -718,6 +835,10 @@ export async function submitVlog(data: {
   entertainmentCategory?: string;
   hashtags?: string[];
   captionsText?: string;
+  audioTrack?: string;
+  vlogId?: string;
+  existingUploadedVideoUrl?: string;
+  existingStoragePath?: string;
   videoId?: string;
   videoType?: 'youtube' | 'upload' | 'recorded';
   nativeMediaId?: string;
@@ -732,22 +853,54 @@ export async function submitVlog(data: {
   uploadController?: ChunkedUploadController;
   onUploadProgress?: (percent: number) => void;
   onUploadStatusChange?: (status: 'uploading' | 'paused' | 'processing' | 'ready' | 'cancelled' | 'error') => void;
-}): Promise<{ success: boolean; vlog?: VlogItem; error?: string }> {
-  if (!data.uid || data.uid === 'guest') {
+}): Promise<{
+  success: boolean;
+  vlog?: VlogItem;
+  error?: string;
+  authRequired?: boolean;
+  vlogId?: string;
+  uploadedVideoUrl?: string;
+  storagePath?: string;
+}> {
+  if (isLegacyLocalProfileUid(data.uid)) {
     return {
       success: false,
-      error: 'Please sign in with your Google account before publishing a video.',
+      authRequired: true,
+      error: 'Please sign in to your JoyEarn account before publishing a video.',
     };
   }
 
-  if (getSubmissionsCountToday(data.uid) >= 5) {
+  let effectiveUid = data.uid;
+  const isRealBrowserOrigin =
+    typeof document !== 'undefined' &&
+    typeof window !== 'undefined' &&
+    Boolean(window.location?.origin) &&
+    window.location.origin !== 'null';
+
+  if (isRealBrowserOrigin) {
+    const authCheck = await ensureAuthenticatedFirebaseUser(data.uid);
+    if (!authCheck.ok || !authCheck.user) {
+      return {
+        success: false,
+        authRequired: true,
+        error: authCheck.error || 'Please sign in to perform this action.',
+      };
+    }
+    effectiveUid = authCheck.user.uid;
+  }
+
+  if (getSubmissionsCountToday(effectiveUid) >= 5) {
     return {
       success: false,
       error: 'Daily limit reached: You can publish up to 5 videos per day. Please return tomorrow!',
     };
   }
 
-  const safety = checkVlogContentSafety(data.title, data.description);
+  const safety = checkVlogContentSafety(data.title, data.description, {
+    hashtags: data.hashtags,
+    captionsText: data.captionsText,
+    audioTrack: data.audioTrack,
+  });
   if (!safety.isSafe) {
     return {
       success: false,
@@ -759,6 +912,7 @@ export async function submitVlog(data: {
   const hasYouTube = cleanVideoId.length === 11;
   const hasNativeVideo = Boolean(
     data.videoBlob ||
+      data.existingUploadedVideoUrl ||
       data.nativeMediaId ||
       (data.videoUrl && (data.videoUrl.startsWith('https://') || data.videoUrl.startsWith('/api/v1/media/')))
   );
@@ -773,17 +927,19 @@ export async function submitVlog(data: {
   const cleanTitle = data.title.trim().slice(0, 120) || 'Community Vlog';
   const cleanDesc = (data.description || '').trim().slice(0, 400);
   const cleanCreator = data.creatorName.trim().slice(0, 80) || 'JoyEarn Creator';
-  const vlogId = `vlog_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const vlogId = data.vlogId || `vlog_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const mediaId = data.nativeMediaId || (data.videoBlob ? `native_${vlogId}` : undefined);
 
   let cloudVideoUrl: string | undefined =
-    data.videoUrl && (data.videoUrl.startsWith('https://') || data.videoUrl.startsWith('/api/v1/media/'))
+    data.existingUploadedVideoUrl && data.existingUploadedVideoUrl.startsWith('https://')
+      ? data.existingUploadedVideoUrl
+      : data.videoUrl && (data.videoUrl.startsWith('https://') || data.videoUrl.startsWith('/api/v1/media/'))
       ? data.videoUrl
       : undefined;
-  let uploadedStoragePath: string | null = null;
+  let uploadedStoragePath: string | null = data.existingStoragePath || null;
   let serverMediaId: string | undefined;
 
-  if (data.videoBlob) {
+  if (data.videoBlob && !cloudVideoUrl) {
     const fileForValidation =
       data.videoBlob instanceof File
         ? data.videoBlob
@@ -794,6 +950,7 @@ export async function submitVlog(data: {
     if (!mediaCheck.valid) {
       return {
         success: false,
+        vlogId,
         error: mediaCheck.error || 'Invalid or unsupported video file.',
       };
     }
@@ -801,7 +958,8 @@ export async function submitVlog(data: {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
-        error: 'You are currently offline. Please connect to the internet to upload and publish your video.',
+        vlogId,
+        error: 'You are currently offline. Please connect to the internet and tap Retry Upload.',
       };
     }
 
@@ -811,54 +969,92 @@ export async function submitVlog(data: {
       mimeType: data.videoBlob.type || 'video/mp4',
     });
 
-    // Prefer resumable chunked Express backend when controller is active or Cloud Storage unavailable
-    let chunkUploadErr: any = null;
-    try {
-      const controller = data.uploadController || new ChunkedUploadController();
-      const serverUpload = await controller.uploadBlob(
-        data.videoBlob,
-        fileForValidation.name,
-        {
-          onProgress: (pct) => data.onUploadProgress?.(pct),
-          onStatusChange: (st) => data.onUploadStatusChange?.(st),
+    const staticOrigin = isStaticOrWorkerOrigin();
+    let storageErr: any = null;
+
+    // 1. Primary path: Firebase Cloud Storage resumable upload (with 1 auto token-refresh retry)
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        if (attempt === 1) {
+          await getFreshFirebaseIdToken(true);
+        } else if (isRealBrowserOrigin && auth?.currentUser) {
+          await getFreshFirebaseIdToken(false);
         }
-      );
-      const origin = typeof window !== 'undefined' ? window.location?.origin || '' : '';
-      cloudVideoUrl =
-        serverUpload.videoUrl.startsWith('/') && origin.startsWith('https://')
-          ? `${origin}${serverUpload.videoUrl}`
-          : serverUpload.videoUrl;
-      serverMediaId = serverUpload.mediaId;
-      safeLog('Upload', 'info', 'video_server_chunk_uploaded', { vlogId });
-    } catch (err: any) {
-      chunkUploadErr = err;
-      if (String(err?.message || '').toLowerCase().includes('cancelled')) {
-        return { success: false, error: 'Upload cancelled.' };
+
+        cloudVideoUrl = await uploadVideoToCloudStorage(
+          data.videoBlob,
+          effectiveUid,
+          vlogId,
+          data.onUploadProgress,
+          data.uploadController,
+          data.onUploadStatusChange
+        );
+        uploadedStoragePath = buildVlogStoragePath(effectiveUid, vlogId, data.videoBlob.type);
+        data.onUploadStatusChange?.('processing');
+        safeLog('Upload', 'info', 'video_storage_uploaded', { vlogId });
+        storageErr = null;
+        break;
+      } catch (err: any) {
+        storageErr = err;
+        const code = String(err?.code || '');
+        if (
+          code === 'storage/canceled' ||
+          String(err?.message || '').toLowerCase().includes('cancelled') ||
+          data.uploadController?.isCancelled()
+        ) {
+          return { success: false, vlogId, error: 'Upload cancelled.' };
+        }
+        const canRetryAuth =
+          attempt === 0 &&
+          (code === 'storage/unauthorized' || code === 'storage/unauthenticated') &&
+          Boolean(auth?.currentUser);
+        if (!canRetryAuth) break;
       }
     }
 
-    if (!cloudVideoUrl) {
+    // 2. Fallback to Express chunked upload ONLY on non-static/non-Worker origins when Storage failed
+    if (!cloudVideoUrl && !staticOrigin) {
       try {
-        cloudVideoUrl = await uploadVideoToCloudStorage(
-          data.videoBlob,
-          data.uid,
-          vlogId,
-          data.onUploadProgress
-        );
-        uploadedStoragePath = buildVlogStoragePath(data.uid, vlogId, data.videoBlob.type);
-        data.onUploadStatusChange?.('ready');
-        safeLog('Upload', 'info', 'video_storage_uploaded', { vlogId });
-      } catch (uploadErr: any) {
-        const code = uploadErr?.code || '';
-        safeLog('Upload', 'error', 'video_storage_upload_failed', { vlogId, code });
+        const controller = data.uploadController || new ChunkedUploadController();
+        const serverUpload = await controller.uploadBlob(data.videoBlob, fileForValidation.name, {
+          onProgress: (pct) => data.onUploadProgress?.(pct),
+          onStatusChange: (st) => data.onUploadStatusChange?.(st),
+        });
+        const origin = typeof window !== 'undefined' ? window.location?.origin || '' : '';
+        cloudVideoUrl =
+          serverUpload.videoUrl.startsWith('/') && origin.startsWith('https://')
+            ? `${origin}${serverUpload.videoUrl}`
+            : serverUpload.videoUrl;
+        serverMediaId = serverUpload.mediaId;
+        safeLog('Upload', 'info', 'video_server_chunk_uploaded', { vlogId });
+      } catch (chunkErr: any) {
+        if (
+          String(chunkErr?.message || '').toLowerCase().includes('cancelled') ||
+          data.uploadController?.isCancelled()
+        ) {
+          return { success: false, vlogId, error: 'Upload cancelled.' };
+        }
+        // Surface the authentic primary Storage error rather than masking it with Express 401/404
+        const primaryError = storageErr || chunkErr;
+        const primaryCode = String(primaryError?.code || '');
+        safeLog('Upload', 'error', 'video_upload_failed', { vlogId, code: primaryCode });
         return {
           success: false,
-          error:
-            chunkUploadErr?.message ||
-            uploadErr?.message ||
-            'Video upload failed. Please check your connection and try again.',
+          vlogId,
+          authRequired:
+            primaryCode === 'storage/unauthorized' || primaryCode === 'storage/unauthenticated',
+          error: formatUploadFailureMessage(primaryError),
         };
       }
+    } else if (!cloudVideoUrl && storageErr) {
+      const code = String(storageErr?.code || '');
+      safeLog('Upload', 'error', 'video_storage_upload_failed', { vlogId, code });
+      return {
+        success: false,
+        vlogId,
+        authRequired: code === 'storage/unauthorized' || code === 'storage/unauthenticated',
+        error: formatUploadFailureMessage(storageErr),
+      };
     }
 
     if (mediaId) {
@@ -866,6 +1062,9 @@ export async function submitVlog(data: {
         await saveVideoBlob(mediaId, data.videoBlob, data.videoBlob.type);
       } catch {}
     }
+  } else if (cloudVideoUrl) {
+    data.onUploadProgress?.(98);
+    data.onUploadStatusChange?.('processing');
   }
 
   let thumbnail = data.thumbnailUrl || '';
@@ -875,8 +1074,16 @@ export async function submitVlog(data: {
     } catch {}
   }
   if (thumbnail && thumbnail.startsWith('data:image/')) {
-    const serverThumb = await uploadThumbnailToServer(thumbnail).catch(() => null);
-    if (serverThumb) thumbnail = serverThumb;
+    if (!isStaticOrWorkerOrigin()) {
+      const serverThumb = await uploadThumbnailToServer(thumbnail).catch(() => null);
+      if (serverThumb) thumbnail = serverThumb;
+    }
+    if (thumbnail.startsWith('data:image/')) {
+      const storageThumb = await uploadThumbnailToCloudStorage(thumbnail, effectiveUid, vlogId).catch(
+        () => null
+      );
+      if (storageThumb) thumbnail = storageThumb;
+    }
   }
   if (!thumbnail) {
     if (hasYouTube) {
@@ -902,7 +1109,7 @@ export async function submitVlog(data: {
 
   const newVlog: VlogItem = {
     id: vlogId,
-    uid: data.uid,
+    uid: effectiveUid,
     creatorName: cleanCreator,
     creatorPhotoURL: data.creatorPhotoURL || '',
     title: cleanTitle,
@@ -933,89 +1140,132 @@ export async function submitVlog(data: {
     createdAt: new Date().toISOString(),
   };
 
-  // Persist to Express backend API + Firestore dual-sync cleanly
   let persistedRemote = false;
-  const serverPost = await apiFetch<{ vlog: VlogItem }>('/api/v1/vlogs', {
-    method: 'POST',
-    requireAuth: true,
-    body: JSON.stringify(newVlog),
-  });
-  if (serverPost.ok && serverPost.data?.vlog) {
-    persistedRemote = true;
+  if (!isStaticOrWorkerOrigin()) {
+    const serverPost = await apiFetch<{ vlog: VlogItem }>('/api/v1/vlogs', {
+      method: 'POST',
+      requireAuth: true,
+      body: JSON.stringify(newVlog),
+    });
+    if (serverPost.ok && serverPost.data?.vlog) {
+      persistedRemote = true;
+    }
   }
 
   const db = getFirestoreDB();
   if (db) {
-    try {
-      const docRef = doc(db, 'vlogs', vlogId);
-      const firestorePayload: Record<string, any> = {
-        id: newVlog.id,
-        uid: newVlog.uid,
-        creatorName: newVlog.creatorName,
-        creatorPhotoURL: newVlog.creatorPhotoURL || '',
-        title: newVlog.title,
-        description: newVlog.description,
-        category: newVlog.category,
-        hashtags: cleanHashtags,
-        videoType: newVlog.videoType,
-        thumbnail: newVlog.thumbnail,
-        status: newVlog.status,
-        visibility: newVlog.visibility,
-        commentPrivacy: newVlog.commentPrivacy,
-        processingStatus: 'ready',
-        reportCount: 0,
-        likeCount: 0,
-        commentCount: 0,
-        isShort: Boolean(newVlog.isShort),
-        createdAt: newVlog.createdAt,
-        createdAtServer: serverTimestamp(),
-      };
-      if (cloudVideoUrl && cloudVideoUrl.startsWith('https://')) {
-        firestorePayload.videoUrl = cloudVideoUrl;
-      }
-      if (hasYouTube) firestorePayload.videoId = cleanVideoId;
-      if (newVlog.duration) firestorePayload.duration = newVlog.duration;
-      if (typeof newVlog.fileSizeMb === 'number') firestorePayload.fileSizeMb = newVlog.fileSizeMb;
-      if (newVlog.captionsText) firestorePayload.captionsText = newVlog.captionsText;
+    const docRef = doc(db, 'vlogs', vlogId);
+    const firestorePayload: Record<string, any> = {
+      id: newVlog.id,
+      uid: newVlog.uid,
+      creatorName: newVlog.creatorName,
+      creatorPhotoURL: newVlog.creatorPhotoURL || '',
+      title: newVlog.title,
+      description: newVlog.description,
+      category: newVlog.category,
+      hashtags: cleanHashtags,
+      videoType: newVlog.videoType,
+      thumbnail: newVlog.thumbnail,
+      status: newVlog.status,
+      visibility: newVlog.visibility,
+      commentPrivacy: newVlog.commentPrivacy,
+      processingStatus: 'ready',
+      reportCount: 0,
+      likeCount: 0,
+      commentCount: 0,
+      isShort: Boolean(newVlog.isShort),
+      createdAt: newVlog.createdAt,
+      createdAtServer: serverTimestamp(),
+    };
+    if (cloudVideoUrl && cloudVideoUrl.startsWith('https://')) {
+      firestorePayload.videoUrl = cloudVideoUrl;
+    }
+    if (uploadedStoragePath) {
+      firestorePayload.storagePath = uploadedStoragePath;
+    }
+    if (newVlog.entertainmentCategory) {
+      firestorePayload.entertainmentCategory = newVlog.entertainmentCategory;
+    }
+    if (hasYouTube) firestorePayload.videoId = cleanVideoId;
+    if (newVlog.duration) firestorePayload.duration = newVlog.duration;
+    if (typeof newVlog.fileSizeMb === 'number') firestorePayload.fileSizeMb = newVlog.fileSizeMb;
+    if (newVlog.captionsText) firestorePayload.captionsText = newVlog.captionsText;
 
-      if (firestorePayload.videoUrl || firestorePayload.videoId) {
-        await setDoc(docRef, firestorePayload);
-        persistedRemote = true;
+    if (firestorePayload.videoUrl || firestorePayload.videoId) {
+      let lastFsErr: any = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          if (attempt === 1) {
+            await getFreshFirebaseIdToken(true);
+          }
+          await setDoc(docRef, firestorePayload);
+          persistedRemote = true;
+          lastFsErr = null;
+          break;
+        } catch (err: any) {
+          lastFsErr = err;
+          const code = String(err?.code || '');
+          const retryable =
+            attempt === 0 &&
+            (code === 'permission-denied' || code === 'unauthenticated') &&
+            Boolean(auth?.currentUser);
+          if (!retryable) break;
+        }
       }
-    } catch (err: any) {
-      if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
-      if (!persistedRemote) {
-        if (uploadedStoragePath) {
+
+      if (!persistedRemote && lastFsErr) {
+        if (isQuotaOrResourceExhausted(lastFsErr)) notifyServerBusy();
+        const errCode = String(lastFsErr?.code || '');
+        const isAuthPermErr = errCode === 'permission-denied' || errCode === 'unauthenticated';
+        if (isAuthPermErr && uploadedStoragePath) {
           const storage = getFirebaseStorage();
           if (storage) {
             await deleteObject(storageRef(storage, uploadedStoragePath)).catch(() => {});
           }
+          uploadedStoragePath = null;
+          cloudVideoUrl = undefined;
         }
         return {
           success: false,
-          error: `Could not save video to community feed: ${err?.message || 'Firestore write failed.'}`,
+          vlogId,
+          uploadedVideoUrl: cloudVideoUrl,
+          storagePath: uploadedStoragePath || undefined,
+          authRequired: isAuthPermErr,
+          error: formatUploadFailureMessage(lastFsErr),
         };
       }
     }
   } else if (!persistedRemote) {
     return {
       success: false,
-      error: 'Database is not available. Please check your connection and try again.',
+      vlogId,
+      uploadedVideoUrl: cloudVideoUrl,
+      storagePath: uploadedStoragePath || undefined,
+      error: 'Database is not available. Please check your connection and tap Retry Upload.',
     };
   }
 
-  const mirror = getLocalMirrorVlogs();
+  data.onUploadProgress?.(100);
+  data.onUploadStatusChange?.('ready');
+
+  const mirror = getLocalMirrorVlogs().filter((v) => v.id !== newVlog.id);
   mirror.unshift(newVlog);
   saveLocalMirrorVlogs(mirror);
 
-  incrementSubmissionsCountToday(data.uid);
+  incrementSubmissionsCountToday(effectiveUid);
 
   if (typeof window !== 'undefined') {
     localStorage.removeItem(FEED_CACHE_KEY);
     localStorage.removeItem(FEED_CACHE_TIME_KEY);
   }
 
-  return { success: true, vlog: newVlog };
+  return {
+    success: true,
+    vlog: newVlog,
+    vlogId: newVlog.id,
+    uploadedVideoUrl: cloudVideoUrl,
+    storagePath: uploadedStoragePath || undefined,
+  };
 }
 
 function updateLocalMirrorLikeCount(vlogId: string, likeCount: number): void {
@@ -1307,15 +1557,17 @@ export async function fetchApprovedVlogsPage(options?: {
     }
   }
 
-  // Also merge Express backend public vlogs cleanly
+  // Also merge Express backend public vlogs cleanly when hosted on Express
   if (!cursorCreatedAt) {
-    const serverFeed = await apiFetch<{ vlogs: VlogItem[] }>(`/api/v1/vlogs?limit=${pageSize}`);
-    if (serverFeed.ok && Array.isArray(serverFeed.data?.vlogs)) {
-      const existingIds = new Set(fetched.map((v) => v.id));
-      const serverEligible = serverFeed.data.vlogs
-        .map((s) => normalizeVlogDoc(s, s.id))
-        .filter((s) => isPublicFeedEligible(s, blocked) && !existingIds.has(s.id));
-      fetched = [...serverEligible, ...fetched];
+    if (!isStaticOrWorkerOrigin()) {
+      const serverFeed = await apiFetch<{ vlogs: VlogItem[] }>(`/api/v1/vlogs?limit=${pageSize}`);
+      if (serverFeed.ok && Array.isArray(serverFeed.data?.vlogs)) {
+        const existingIds = new Set(fetched.map((v) => v.id));
+        const serverEligible = serverFeed.data.vlogs
+          .map((s) => normalizeVlogDoc(s, s.id))
+          .filter((s) => isPublicFeedEligible(s, blocked) && !existingIds.has(s.id));
+        fetched = [...serverEligible, ...fetched];
+      }
     }
 
     const existingIds = new Set(fetched.map((v) => v.id));
@@ -2482,8 +2734,16 @@ export async function updateOwnerVlogDetails(params: {
     return { success: false, error: 'Please sign in to edit your video.' };
   }
 
-  if (updates.title || updates.description) {
-    const safety = checkVlogContentSafety(updates.title || '', updates.description || '');
+  if (
+    updates.title ||
+    updates.description ||
+    updates.hashtags ||
+    updates.captionsText
+  ) {
+    const safety = checkVlogContentSafety(updates.title || '', updates.description || '', {
+      hashtags: updates.hashtags,
+      captionsText: updates.captionsText,
+    });
     if (!safety.isSafe) return { success: false, error: safety.flaggedReason };
   }
 
@@ -2816,6 +3076,95 @@ export function unblockCreator(creatorUid: string): string[] {
   return next;
 }
 
+const HIDDEN_VIDEOS_KEY = 'joyearn_hidden_videos_v1';
+
+export function getHiddenVideoIds(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(HIDDEN_VIDEOS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function hideVideoForUser(vlogId: string): string[] {
+  if (typeof window === 'undefined' || !vlogId) return [];
+  const existing = getHiddenVideoIds();
+  if (existing.includes(vlogId)) return existing;
+  const next = [vlogId, ...existing].slice(0, 300);
+  try {
+    localStorage.setItem(HIDDEN_VIDEOS_KEY, JSON.stringify(next));
+  } catch {}
+  return next;
+}
+
+export function unhideVideoForUser(vlogId: string): string[] {
+  if (typeof window === 'undefined' || !vlogId) return [];
+  const next = getHiddenVideoIds().filter((id) => id !== vlogId);
+  try {
+    localStorage.setItem(HIDDEN_VIDEOS_KEY, JSON.stringify(next));
+  } catch {}
+  return next;
+}
+
+export async function fetchContentAppealsForOwner(): Promise<ContentAppealRecord[]> {
+  const byId = new Map<string, ContentAppealRecord>();
+  const db = getFirestoreDB();
+  if (db) {
+    try {
+      const snap = await getDocs(collection(db, 'content_appeals'));
+      snap.forEach((d) => {
+        const item = d.data() as ContentAppealRecord;
+        if (item?.id) byId.set(item.id, item);
+      });
+    } catch {}
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      const local: ContentAppealRecord[] = JSON.parse(localStorage.getItem(CONTENT_APPEALS_KEY) || '[]');
+      for (const a of local) {
+        if (a?.id && !byId.has(a.id)) byId.set(a.id, a);
+      }
+    } catch {}
+  }
+  return Array.from(byId.values()).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+}
+
+export async function resolveContentAppealForOwner(
+  appealId: string,
+  status: 'approved' | 'denied',
+  vlogId?: string
+): Promise<{ ok: boolean }> {
+  const db = getFirestoreDB();
+  if (db) {
+    try {
+      await updateDoc(doc(db, 'content_appeals', appealId), {
+        status,
+        reviewedAt: new Date().toISOString(),
+      });
+      if (status === 'approved' && vlogId) {
+        await updateDoc(doc(db, 'vlogs', vlogId), {
+          status: 'approved',
+          flaggedForReview: false,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {});
+      }
+    } catch {}
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      const local: ContentAppealRecord[] = JSON.parse(localStorage.getItem(CONTENT_APPEALS_KEY) || '[]');
+      localStorage.setItem(
+        CONTENT_APPEALS_KEY,
+        JSON.stringify(local.map((a) => (a.id === appealId ? { ...a, status } : a)))
+      );
+    } catch {}
+  }
+  return { ok: true };
+}
+
 const LOCAL_COMMENT_LIKES_KEY = 'joyearn_comment_likes_local';
 const LOCAL_ANNOUNCEMENTS_KEY = 'joyearn_platform_announcements';
 
@@ -2958,6 +3307,164 @@ export async function adminUpdateEntertainmentVlog(
   return res.ok || idx >= 0;
 }
 
+const INVALID_MEDIA_VALUES = new Set([
+  '',
+  'null',
+  'undefined',
+  'none',
+  'na',
+  'n/a',
+  'about:blank',
+  'about:srcdoc',
+  '#',
+]);
 
+/**
+ * Validates whether a video media URL is non-empty, well-formed, and directly playable
+ * (HTTPS, local media API endpoint, blob object URL, or localhost dev stream).
+ */
+export function isValidPlayableMediaUrl(url?: string | null): boolean {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed || INVALID_MEDIA_VALUES.has(trimmed.toLowerCase())) {
+    return false;
+  }
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith('javascript:') ||
+    lower.startsWith('data:text/') ||
+    lower.startsWith('data:image/') ||
+    lower.includes('/embed/') ||
+    lower.includes('youtube.com/watch') ||
+    lower.includes('youtu.be/')
+  ) {
+    return false;
+  }
+  if (lower.startsWith('blob:') || lower.startsWith('/api/v1/media/')) {
+    return trimmed.length > 10;
+  }
+  if (lower.startsWith('https://') || lower.startsWith('http://localhost') || lower.startsWith('http://127.0.0.1')) {
+    try {
+      const parsed = new URL(trimmed);
+      return Boolean(parsed.hostname) && parsed.pathname.length > 0;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
 
+/**
+ * Validates an optional YouTube video ID without mistaking placeholder text for an embed ID.
+ */
+export function isValidYouTubeVideoId(videoId?: string | null): boolean {
+  if (typeof videoId !== 'string') return false;
+  const trimmed = videoId.trim();
+  if (!trimmed || INVALID_MEDIA_VALUES.has(trimmed.toLowerCase())) return false;
+  return /^[a-zA-Z0-9_-]{6,20}$/.test(trimmed);
+}
 
+/**
+ * Determines if a vlog item has valid metadata and an actual playable video source
+ * (never mutates database records — render-time safety validation only).
+ */
+export function hasRenderableVideoSource(
+  vlog: Partial<VlogItem> | null | undefined,
+  options: { requireDirectStream?: boolean } = {}
+): boolean {
+  if (!vlog || typeof vlog !== 'object') return false;
+  if (!vlog.id || typeof vlog.title !== 'string' || !vlog.title.trim()) return false;
+  if (vlog.status && vlog.status !== 'approved') return false;
+  if (vlog.visibility === 'private' || vlog.visibility === 'unlisted') return false;
+  if (vlog.processingStatus === 'failed' || vlog.processingStatus === 'uploading') return false;
+
+  const hasDirectUrl = isValidPlayableMediaUrl(vlog.videoUrl);
+  const hasNativeMedia =
+    (typeof vlog.nativeMediaId === 'string' && vlog.nativeMediaId.trim().length > 0) ||
+    (typeof vlog.mediaId === 'string' && vlog.mediaId.trim().length > 0);
+  const hasDirectStream = hasDirectUrl || hasNativeMedia;
+
+  if (options.requireDirectStream) {
+    return hasDirectStream;
+  }
+
+  return hasDirectStream || isValidYouTubeVideoId(vlog.videoId);
+}
+
+/**
+ * Filters blank, broken, runtime-failed, or unplayable video entries before feed/Reels rendering.
+ * Never alters or deletes underlying Firestore/storage records.
+ */
+export function filterValidFeedVideos(
+  videos: VlogItem[],
+  options: {
+    requireDirectStream?: boolean;
+    failedIds?: Record<string, boolean>;
+    dedupeUrls?: boolean;
+  } = {}
+): VlogItem[] {
+  if (!Array.isArray(videos) || videos.length === 0) return [];
+  const seenIds = new Set<string>();
+  const seenUrls = new Set<string>();
+  const result: VlogItem[] = [];
+
+  for (const item of videos) {
+    if (!item || !item.id || seenIds.has(item.id)) continue;
+    if (options.failedIds?.[item.id]) continue;
+    if (!hasRenderableVideoSource(item, { requireDirectStream: options.requireDirectStream })) {
+      continue;
+    }
+    const normalizedUrl = typeof item.videoUrl === 'string' ? item.videoUrl.trim() : '';
+    if (options.dedupeUrls && normalizedUrl) {
+      if (seenUrls.has(normalizedUrl)) continue;
+      seenUrls.add(normalizedUrl);
+    }
+    seenIds.add(item.id);
+    result.push(item);
+  }
+  return result;
+}
+
+/**
+ * Inspects an HTMLVideoElement to verify whether an actual audio track is present.
+ * Returns true if confirmed audible, false if confirmed silent, or null if undecodable/unknown yet.
+ */
+export function detectVideoHasAudio(videoEl: HTMLVideoElement | null): boolean | null {
+  if (!videoEl) return null;
+  const anyEl = videoEl as HTMLVideoElement & {
+    mozHasAudio?: boolean;
+    webkitAudioDecodedByteCount?: number;
+    audioTracks?: { length: number };
+  };
+
+  if (typeof anyEl.mozHasAudio === 'boolean') {
+    return anyEl.mozHasAudio;
+  }
+  if (anyEl.audioTracks && typeof anyEl.audioTracks.length === 'number') {
+    return anyEl.audioTracks.length > 0;
+  }
+  if (typeof anyEl.webkitAudioDecodedByteCount === 'number') {
+    if (anyEl.webkitAudioDecodedByteCount > 0) return true;
+    if (videoEl.currentTime > 0.75) return false;
+  }
+  return null;
+}
+
+let sessionAudioGestureUnlocked = false;
+let audioGestureListenersBound = false;
+
+export function markAudioGestureUnlocked(): void {
+  sessionAudioGestureUnlocked = true;
+}
+
+export function hasAudioGestureUnlocked(): boolean {
+  if (!audioGestureListenersBound && typeof window !== 'undefined') {
+    audioGestureListenersBound = true;
+    const unlock = () => {
+      sessionAudioGestureUnlocked = true;
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true, once: true });
+    window.addEventListener('keydown', unlock, { passive: true, once: true });
+  }
+  return sessionAudioGestureUnlocked;
+}

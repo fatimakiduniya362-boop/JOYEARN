@@ -59,6 +59,7 @@ interface LearnModalProps {
   onCompleteQuiz?: (quizId: string) => void;
   onDailyQuizCompleted?: () => void;
   streakDays?: number;
+  userUid?: string;
 }
 
 export const DIFFICULTY_CONFIGS: DifficultyConfig[] = [
@@ -119,6 +120,7 @@ export const LearnModal: React.FC<LearnModalProps> = ({
   onCompleteQuiz,
   onDailyQuizCompleted,
   streakDays = 5,
+  userUid,
 }) => {
   const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyLevel>('Beginner');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
@@ -1335,6 +1337,7 @@ export const LearnModal: React.FC<LearnModalProps> = ({
         perkLabel={seniorMode ? '1 اسٹڈی کوئز ہنٹ (غیر نقدی)' : '1 Study Quiz Hint (Non-Cash)'}
         format="rewarded_interstitial"
         placement="learn_modal_bonus_hint"
+        userUid={userUid || adMobManager.getActiveUserUid() || undefined}
         seniorMode={seniorMode}
       />
 
@@ -1367,6 +1370,7 @@ export const LearnModal: React.FC<LearnModalProps> = ({
         perkLabel={seniorMode ? '1 سوال ہنٹ پرک (غیر نقدی)' : '1 Quiz Answer Hint (Non-Cash)'}
         format="rewarded"
         placement="learn_modal_question_hint"
+        userUid={userUid || adMobManager.getActiveUserUid() || undefined}
         seniorMode={seniorMode}
       />
 

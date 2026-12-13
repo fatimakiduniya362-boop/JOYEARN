@@ -281,7 +281,31 @@ async function runAdMobSsvTests() {
     const appAdsBody = await appAdsRes.text();
     assert.ok(appAdsBody.includes('google.com, pub-6394573678638730, DIRECT, f08c47fec0942fa0'));
 
-    console.log('✓ 3. Cloudflare Worker SSV callback, KV replay lock & app-ads.txt routing verified');
+    // CORS preflight & allowlisted Android fallback / Cloud Run origin headers
+    const preflightAllowed = await handleAdMobWorkerRequest(
+      new Request(`${workerBase}/api/v1/admob/ssv/verify`, {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://appassets.androidplatform.net' },
+      }),
+      {}
+    );
+    assert.equal(preflightAllowed.status, 204);
+    assert.equal(
+      preflightAllowed.headers.get('access-control-allow-origin'),
+      'https://appassets.androidplatform.net'
+    );
+
+    const preflightDisallowed = await handleAdMobWorkerRequest(
+      new Request(`${workerBase}/api/v1/admob/ssv/verify`, {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://untrusted-site.example' },
+      }),
+      {}
+    );
+    assert.equal(preflightDisallowed.status, 204);
+    assert.equal(preflightDisallowed.headers.get('access-control-allow-origin'), null);
+
+    console.log('✓ 3. Cloudflare Worker SSV callback, KV replay lock, CORS preflight & app-ads.txt routing verified');
   }
 
   // 3b. Cloudflare Worker verification lookup WITHOUT KV (relies purely on Firestore lookup with ownerUid)
@@ -292,6 +316,7 @@ async function runAdMobSsvTests() {
         headers: {
           'Content-Type': 'application/json',
           Authorization: 'Bearer valid_firebase_token_alpha',
+          Origin: 'https://joyearn-preview.run.app',
         },
         body: JSON.stringify({ txId: customNonce }),
       }),
@@ -315,6 +340,7 @@ async function runAdMobSsvTests() {
     );
     const noKvJson = await noKvVerifyRes.json();
     assert.equal(noKvVerifyRes.status, 200);
+    assert.equal(noKvVerifyRes.headers.get('access-control-allow-origin'), 'https://joyearn-preview.run.app');
     assert.equal(noKvJson.verified, true);
     assert.equal(noKvJson.transactionId, txId);
 
@@ -325,7 +351,7 @@ async function runAdMobSsvTests() {
     assert.equal(liveKeyReject.statusCode, 403);
     assert.equal(liveKeyReject.error, 'Invalid AdMob SSV ECDSA signature.');
 
-    console.log('✓ 3b. Non-KV Firestore nonce lookup & live Google gstatic verifier-keys.json SPKI import verified');
+    console.log('✓ 3b. Non-KV Firestore nonce lookup, CORS allowlist & live Google gstatic verifier-keys.json SPKI import verified');
   }
 
   // 4. Security hygiene & zero-config frontend SSV endpoint resolution
@@ -340,6 +366,13 @@ async function runAdMobSsvTests() {
         adMobManager.resolveSsvVerifyEndpoint(),
         'https://joyearn.fatimakiduniya362.workers.dev/api/v1/admob/ssv/verify'
       );
+      (globalThis as any).window = {
+        location: { origin: 'https://appassets.androidplatform.net', protocol: 'https:', hostname: 'appassets.androidplatform.net' },
+      };
+      assert.equal(
+        adMobManager.resolveSsvVerifyEndpoint(),
+        'https://joyearn.fatimakiduniya362.workers.dev/api/v1/admob/ssv/verify'
+      );
     } finally {
       (globalThis as any).window = prevWindow;
     }
@@ -348,7 +381,7 @@ async function runAdMobSsvTests() {
     assert.ok(!envExample.includes('VITE_FIREBASE_SERVICE_ACCOUNT'), 'Never expose service account JSON in VITE_ vars');
     assert.ok(envExample.includes('FIREBASE_SERVICE_ACCOUNT_JSON='), 'Document server-only FIREBASE_SERVICE_ACCOUNT_JSON');
 
-    console.log('✓ 4. Zero-prompt same-origin SSV resolution & secret isolation verified');
+    console.log('✓ 4. Zero-prompt same-origin / Android WebView SSV resolution & secret isolation verified');
   }
 
   console.log('\n✅ ALL ADMOB SSV CRYPTOGRAPHIC & END-TO-END TESTS PASSED.');

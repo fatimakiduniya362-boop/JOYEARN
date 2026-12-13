@@ -27,12 +27,14 @@ interface SponsorAdvertiseModalProps {
   onClose: () => void;
   currentUser: AppUser | null;
   seniorMode?: boolean;
+  onOpenAdvertiserPortal?: () => void;
 }
 
 export const SponsorAdvertiseModal: React.FC<SponsorAdvertiseModalProps> = ({
   isOpen,
   onClose,
   currentUser,
+  onOpenAdvertiserPortal,
 }) => {
   const { light, success, warning } = useHaptics();
   const formRef = useRef<HTMLDivElement>(null);
@@ -169,6 +171,29 @@ export const SponsorAdvertiseModal: React.FC<SponsorAdvertiseModalProps> = ({
               Sponsors pay the app owner directly (joyearnlearner@gmail.com), and the ad starts only after payment is confirmed by the owner. Ad placement, price and payment are agreed directly with the owner outside the app. The app does not process any sponsor payments. Gambling, adult, scam, loan, fake-earning and misleading ads are not allowed.
             </p>
           </div>
+
+          {onOpenAdvertiserPortal && (
+            <div className="p-3.5 rounded-2xl bg-gradient-to-r from-fuchsia-600/15 via-pink-600/15 to-amber-500/15 border border-fuchsia-400/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div>
+                <p className="text-xs font-black text-slate-900 dark:text-white">
+                  Self-Serve Campaign &amp; Sponsored Reels Builder
+                </p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                  Register your brand profile, upload 9:16 Reels or Native creatives with live preview, and track campaign metrics.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  soundService.playClick();
+                  onOpenAdvertiserPortal();
+                }}
+                className="shrink-0 px-3.5 py-2 rounded-xl bg-gradient-to-r from-fuchsia-600 to-pink-600 text-white text-xs font-black shadow-sm tap-bounce"
+              >
+                Open Advertiser Portal →
+              </button>
+            </div>
+          )}
 
           {/* Email Us Button */}
           <div className="bg-slate-50 dark:bg-slate-800/80 p-3 rounded-2xl border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row items-center justify-between gap-2.5">

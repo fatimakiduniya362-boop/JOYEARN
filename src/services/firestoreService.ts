@@ -30,7 +30,7 @@ import {
 } from 'firebase/firestore';
 import { getStorage, FirebaseStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { firebaseApp, auth } from './googleAuth';
+import { firebaseApp, auth, waitForAuthReady } from './googleAuth';
 import { WithdrawalRequest, WithdrawalStatus } from '../types';
 import { getConfiguredPointsPerDollar, WELCOME_BONUS_POINTS } from '../config/paymentConfig';
 import { calculatePayoutFee } from './monthlyPoolService';
@@ -192,11 +192,15 @@ export function getConfiguredDatabaseId(): string | undefined {
   return undefined;
 }
 
-function isAuthenticatedFirestoreUser(userId?: string | null): boolean {
-  if (!userId || userId === 'guest' || userId === 'device_user') {
+async function ensureAuthenticatedFirestoreUser(userId?: string | null): Promise<boolean> {
+  if (!userId || userId === 'guest' || userId === 'device_user' || userId === 'local') {
     return false;
   }
-  return auth.currentUser?.uid === userId;
+  if (auth.currentUser?.uid === userId) {
+    return true;
+  }
+  const user = await waitForAuthReady().catch(() => auth.currentUser);
+  return user?.uid === userId;
 }
 
 export function getFirestoreDB(): Firestore | null {
@@ -419,7 +423,7 @@ export async function flushOfflineWriteQueue(): Promise<{ synced: number; remain
         if (ok) synced++;
         else remaining.push(item);
       } else if (item.type === 'recordTask' && item.payload?.userId && item.payload?.taskId) {
-        if (!isAuthenticatedFirestoreUser(item.payload.userId)) {
+        if (!(await ensureAuthenticatedFirestoreUser(item.payload.userId))) {
           if (item.payload.userId !== 'guest' && item.payload.userId !== 'device_user') {
             remaining.push(item);
           }
@@ -435,7 +439,7 @@ export async function flushOfflineWriteQueue(): Promise<{ synced: number; remain
         });
         synced++;
       } else if (item.type === 'recordDailySummary' && item.payload?.userId && item.payload?.dateStr) {
-        if (!isAuthenticatedFirestoreUser(item.payload.userId)) {
+        if (!(await ensureAuthenticatedFirestoreUser(item.payload.userId))) {
           if (item.payload.userId !== 'guest' && item.payload.userId !== 'device_user') {
             remaining.push(item);
           }
@@ -1548,7 +1552,7 @@ export async function recordTaskCompletionInFirestore(
     return true;
   }
 
-  if (!canPerformFirestoreWrite(userId) || !isAuthenticatedFirestoreUser(userId)) {
+  if (!canPerformFirestoreWrite(userId) || !(await ensureAuthenticatedFirestoreUser(userId))) {
     queueWriteLocally({ type: 'recordTask', payload: { userId, taskId, dateStr }, timestamp: Date.now() });
     return true;
   }
@@ -1732,7 +1736,7 @@ export async function recordDailySummaryInFirestore(
     return true;
   }
 
-  if (!canPerformFirestoreWrite(userId) || !isAuthenticatedFirestoreUser(userId)) {
+  if (!canPerformFirestoreWrite(userId) || !(await ensureAuthenticatedFirestoreUser(userId))) {
     queueWriteLocally({
       type: 'recordDailySummary',
       payload: { userId, dateStr, completedTasks, is100Percent, points },
@@ -1842,8 +1846,8 @@ export async function loadUserMonthlySummaries(
     };
   }
 
-  // If user is guest or Firebase Auth session isn't active for this uid yet, return local cache honestly
-  const canReadUserSummaries = isAuthenticatedFirestoreUser(userId);
+  // Wait for Firebase Auth session restoration before reading cloud summaries
+  const canReadUserSummaries = await ensureAuthenticatedFirestoreUser(userId);
   const db = getFirestoreDB();
 
   if (db) {

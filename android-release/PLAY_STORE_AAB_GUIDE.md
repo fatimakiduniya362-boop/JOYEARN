@@ -1,36 +1,22 @@
 # 🚀 JoyEarn Google Play Store Production Release Guide (.AAB)
 
 **Package Name:** `com.joyearn.rewards.learning`  
-**Version Code:** `2`  
-**Version Name:** `1.2.0`  
+**Version Code:** `3`  
+**Version Name:** `1.2.1`  
 **Target SDK:** `34` (Android 14)  
 **Min SDK:** `21` (Android 5.0 Lollipop)  
 **Architecture:** Full 64-bit & 32-bit universal support (via Google Play Dynamic Feature & Asset Delivery)  
-**Output Bundle Path:** `android-release/app-release-bundle.aab`  
-**Live PWA URL:** `https://ais-pre-yu4imjtkrbbrtd3hcg63dd-498458785197.asia-east1.run.app`  
+**Output Bundle Path:** `android-studio-project/app/build/outputs/bundle/release/app-release.aab`  
+**Live Production URL:** `https://joyearn.fatimakiduniya362.workers.dev`  
 
 ---
 
-## 🛠️ Option 1: 1-Click Instant .AAB Generation (No Android SDK Required)
+## 🛠️ Option 1: Compile Signed Release `.aab` via Android Studio / Gradle (Recommended)
 
-If you don't have the Android SDK or Java installed locally, you can generate your signed `.aab` in 1 minute using Google & Microsoft's official **PWABuilder**:
-
-1. Go to **[PWABuilder.com](https://www.pwabuilder.com)**.
-2. Enter your live app URL:
-   `https://ais-pre-yu4imjtkrbbrtd3hcg63dd-498458785197.asia-east1.run.app`
-3. Click **Start**. The builder will inspect the manifest, service worker, and icons (all 100% green/ready).
-4. Click **Package for Stores** → Select **Android**.
-5. In Options:
-   - **Package ID:** `com.joyearn.rewards.learning`
-   - **App name:** `JoyEarn: Global Rewards & Learning`
-   - **Launcher name:** `JoyEarn`
-   - **Target SDK:** `34`
-   - **Play Billing:** Enabled
-6. Click **Generate Package**.
-7. Download the `.zip` archive. Inside you will find:
-   - `app-release-bundle.aab` (Signed Android App Bundle ready to upload to Google Play Console!)
-   - `assetlinks.json` (Pre-configured Digital Asset Links)
-   - `signing.keystore`
+1. Open `android-studio-project/` in **Android Studio** with JDK 17 and Android SDK 34.
+2. Run `npm run build && npm run build:android-assets` so `android-studio-project/app/src/main/assets/www/` has the latest offline/fallback bundle.
+3. Configure your Play Store upload keystore in `android-studio-project/local.properties` or use **Build → Generate Signed Bundle / APK**.
+4. Production host: `https://joyearn.fatimakiduniya362.workers.dev` (public Cloudflare Worker, no AI Studio preview gateway).
 
 ---
 

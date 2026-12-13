@@ -20,6 +20,7 @@ import {
   unblockCreator,
 } from '../services/vlogService';
 import { soundService } from '../services/soundService';
+import { ensureAuthenticatedFirebaseUser } from '../services/googleAuth';
 
 export const SAFE_MODE_AGE_KEY = 'joyearn_safe_mode_age_13_plus';
 
@@ -113,7 +114,9 @@ export const SafetyModerationModal: React.FC<SafetyModerationModalProps> = ({
 
   const handleSubmitCopyright = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentUser?.uid || currentUser.uid === 'guest') {
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'submit a copyright claim');
+    if (!authCheck.ok || !authCheck.user) {
+      setErrorMsg(authCheck.error || 'Please sign in to your JoyEarn account to submit a claim.');
       onRequireAuth?.();
       return;
     }
@@ -123,8 +126,8 @@ export const SafetyModerationModal: React.FC<SafetyModerationModalProps> = ({
     try {
       const res = await submitCopyrightComplaint({
         vlogId: crVlogId.trim() || 'unspecified_video',
-        claimantUid: currentUser.uid,
-        claimantName: currentUser.displayName || 'JoyEarn User',
+        claimantUid: authCheck.user.uid,
+        claimantName: currentUser?.displayName || authCheck.user.displayName || 'JoyEarn User',
         originalWorkDescription: crDesc,
         referenceUrl: crRefUrl.trim() || undefined,
       });
@@ -142,7 +145,9 @@ export const SafetyModerationModal: React.FC<SafetyModerationModalProps> = ({
 
   const handleSubmitAppeal = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentUser?.uid || currentUser.uid === 'guest') {
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'submit an appeal');
+    if (!authCheck.ok || !authCheck.user) {
+      setErrorMsg(authCheck.error || 'Please sign in to your JoyEarn account to submit an appeal.');
       onRequireAuth?.();
       return;
     }
@@ -152,8 +157,8 @@ export const SafetyModerationModal: React.FC<SafetyModerationModalProps> = ({
     try {
       const res = await submitContentAppeal({
         vlogId: apVlogId.trim(),
-        creatorUid: currentUser.uid,
-        creatorName: currentUser.displayName || 'JoyEarn Creator',
+        creatorUid: authCheck.user.uid,
+        creatorName: currentUser?.displayName || authCheck.user.displayName || 'JoyEarn Creator',
         reason: apReason,
       });
       if (!res.success || !res.appeal) {

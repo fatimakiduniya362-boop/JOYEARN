@@ -530,7 +530,8 @@ async function runEntertainmentPlatformTests() {
 
     const bottomNavSource = fs.readFileSync(path.join(root, 'src', 'components', 'AndroidBottomNav.tsx'), 'utf8');
     assert.ok(bottomNavSource.includes('grid-cols-5'), 'AndroidBottomNav must keep strictly 5 tabs');
-    assert.ok(bottomNavSource.includes("label: 'Home'"));
+    assert.ok(bottomNavSource.includes("label: 'Reels'"));
+    assert.equal(bottomNavSource.includes("label: 'Home'"), false);
     assert.ok(bottomNavSource.includes("label: 'Vlogs'"));
     assert.ok(bottomNavSource.includes("label: 'Games'"));
     assert.ok(bottomNavSource.includes("label: 'Tasks'"));

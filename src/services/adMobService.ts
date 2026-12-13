@@ -79,7 +79,23 @@ const TEST_IDS = {
   REWARDED_INTERSTITIAL_UNIT_ID: 'ca-app-pub-3940256099942544/5354046379',
   APP_OPEN_UNIT_ID: 'ca-app-pub-3940256099942544/9257395921',
   NATIVE_UNIT_ID: 'ca-app-pub-3940256099942544/2247696110',
-};
+} as const;
+
+const PROD_IDS = {
+  ADMOB_APP_ID: 'ca-app-pub-6394573678638730~2311915982',
+  BANNER_HOME_UNIT_ID: 'ca-app-pub-6394573678638730/2583378727',
+  NATIVE_UNIT_ID: 'ca-app-pub-6394573678638730/2994442261',
+  INTERSTITIAL_UNIT_ID: 'ca-app-pub-6394573678638730/7406340892',
+  REWARDED_UNIT_ID: 'ca-app-pub-6394573678638730/6751734774',
+  REWARDED_INTERSTITIAL_UNIT_ID: 'ca-app-pub-6394573678638730/5474759236',
+  APP_OPEN_UNIT_ID: 'ca-app-pub-6394573678638730/6348857202',
+} as const;
+
+export function resolveDefaultAdMobIds(isProdBuild: boolean) {
+  return isProdBuild ? PROD_IDS : TEST_IDS;
+}
+
+const DEFAULT_IDS = resolveDefaultAdMobIds(Boolean(env.PROD));
 
 export const JOYEARN_ADMOB_PUBLISHER_ID = 'pub-6394573678638730';
 export const PRODUCTION_APP_ADS_URL = 'https://joyearn.fatimakiduniya362.workers.dev/app-ads.txt';
@@ -87,18 +103,18 @@ export const PRODUCTION_ADMOB_SSV_CALLBACK_URL = 'https://joyearn.fatimakiduniya
 export const PRODUCTION_ADMOB_SSV_VERIFY_ENDPOINT = 'https://joyearn.fatimakiduniya362.workers.dev/api/v1/admob/ssv/verify';
 
 export const ADMOB_CONFIG = {
-  ADMOB_APP_ID: env.VITE_ADMOB_APP_ID || TEST_IDS.ADMOB_APP_ID,
+  ADMOB_APP_ID: env.VITE_ADMOB_APP_ID || DEFAULT_IDS.ADMOB_APP_ID,
   PUBLISHER_ID: env.VITE_ADMOB_PUBLISHER_ID || 'ca-pub-6394573678638730',
-  BANNER_HOME_UNIT_ID: env.VITE_ADMOB_BANNER_UNIT_ID || TEST_IDS.BANNER_HOME_UNIT_ID,
-  INTERSTITIAL_UNIT_ID: env.VITE_ADMOB_INTERSTITIAL_UNIT_ID || TEST_IDS.INTERSTITIAL_UNIT_ID,
-  REWARDED_UNIT_ID: env.VITE_ADMOB_REWARDED_UNIT_ID || TEST_IDS.REWARDED_UNIT_ID,
+  BANNER_HOME_UNIT_ID: env.VITE_ADMOB_BANNER_UNIT_ID || DEFAULT_IDS.BANNER_HOME_UNIT_ID,
+  INTERSTITIAL_UNIT_ID: env.VITE_ADMOB_INTERSTITIAL_UNIT_ID || DEFAULT_IDS.INTERSTITIAL_UNIT_ID,
+  REWARDED_UNIT_ID: env.VITE_ADMOB_REWARDED_UNIT_ID || DEFAULT_IDS.REWARDED_UNIT_ID,
   REWARDED_INTERSTITIAL_UNIT_ID:
-    env.VITE_ADMOB_REWARDED_INTERSTITIAL_UNIT_ID || TEST_IDS.REWARDED_INTERSTITIAL_UNIT_ID,
-  APP_OPEN_UNIT_ID: env.VITE_ADMOB_APP_OPEN_UNIT_ID || TEST_IDS.APP_OPEN_UNIT_ID,
-  NATIVE_UNIT_ID: env.VITE_ADMOB_NATIVE_UNIT_ID || TEST_IDS.NATIVE_UNIT_ID,
-  INTERSTITIAL_QUIZ_UNIT_ID: env.VITE_ADMOB_INTERSTITIAL_UNIT_ID || TEST_IDS.INTERSTITIAL_UNIT_ID,
-  REWARDED_BENEFIT_UNIT_ID: env.VITE_ADMOB_REWARDED_UNIT_ID || TEST_IDS.REWARDED_UNIT_ID,
-  REWARDED_POINTS_UNIT_ID: env.VITE_ADMOB_REWARDED_UNIT_ID || TEST_IDS.REWARDED_UNIT_ID,
+    env.VITE_ADMOB_REWARDED_INTERSTITIAL_UNIT_ID || DEFAULT_IDS.REWARDED_INTERSTITIAL_UNIT_ID,
+  APP_OPEN_UNIT_ID: env.VITE_ADMOB_APP_OPEN_UNIT_ID || DEFAULT_IDS.APP_OPEN_UNIT_ID,
+  NATIVE_UNIT_ID: env.VITE_ADMOB_NATIVE_UNIT_ID || DEFAULT_IDS.NATIVE_UNIT_ID,
+  INTERSTITIAL_QUIZ_UNIT_ID: env.VITE_ADMOB_INTERSTITIAL_UNIT_ID || DEFAULT_IDS.INTERSTITIAL_UNIT_ID,
+  REWARDED_BENEFIT_UNIT_ID: env.VITE_ADMOB_REWARDED_UNIT_ID || DEFAULT_IDS.REWARDED_UNIT_ID,
+  REWARDED_POINTS_UNIT_ID: env.VITE_ADMOB_REWARDED_UNIT_ID || DEFAULT_IDS.REWARDED_UNIT_ID,
 };
 
 export const ALL_AD_FORMATS: AdFormat[] = [
@@ -657,6 +673,7 @@ class AdMobManager {
   private nativeCanRequestAds: boolean | undefined = undefined;
   private nativeMediationAdaptersReady: number = 0;
   private nativeMediationAdapterCount: number = 0;
+  private activeUserUid: string | null = null;
 
   public registerVerificationPersistence(handler: VerificationPersistenceHandler): void {
     this.verificationPersistenceHandler = handler;
@@ -697,10 +714,20 @@ class AdMobManager {
     }
   }
 
-  public setActiveUserUid(uid?: string | null): void {
-    const cleanUid = typeof uid === 'string' && uid.trim() && uid !== 'local' && uid !== 'guest'
+  private sanitizeUid(uid?: string | null): string {
+    return typeof uid === 'string' &&
+      uid.trim() &&
+      uid !== 'local' &&
+      uid !== 'guest' &&
+      uid !== 'device_user' &&
+      !uid.startsWith('joy_')
       ? uid.trim()
       : '';
+  }
+
+  public setActiveUserUid(uid?: string | null): void {
+    const cleanUid = this.sanitizeUid(uid);
+    this.activeUserUid = cleanUid || null;
     const bridge = this.getNativeAndroidBridge();
     if (bridge && typeof bridge.setActiveUserUid === 'function') {
       try {
@@ -709,15 +736,30 @@ class AdMobManager {
     }
   }
 
+  public getActiveUserUid(): string | null {
+    return this.activeUserUid;
+  }
+
   public resolveSsvVerifyEndpoint(): string {
     const configured = String(env.VITE_ADMOB_SSV_VERIFY_ENDPOINT || '').trim();
     if (configured) return configured;
     if (
       typeof window !== 'undefined' &&
-      typeof window.location?.origin === 'string' &&
-      /^https?:\/\//i.test(window.location.origin)
+      typeof window.location?.origin === 'string'
     ) {
-      return `${window.location.origin}/api/v1/admob/ssv/verify`;
+      const origin = window.location.origin;
+      const protocol = (window.location.protocol || '').toLowerCase();
+      const host = (window.location.hostname || '').toLowerCase();
+      if (
+        host === 'appassets.androidplatform.net' ||
+        protocol === 'capacitor:' ||
+        protocol === 'file:'
+      ) {
+        return PRODUCTION_ADMOB_SSV_VERIFY_ENDPOINT;
+      }
+      if (/^https?:\/\//i.test(origin)) {
+        return `${origin}/api/v1/admob/ssv/verify`;
+      }
     }
     return '';
   }
@@ -1462,18 +1504,21 @@ class AdMobManager {
       } catch {}
     }
 
+    const rawUid = meta?.userUid && meta.userUid !== 'local' && meta.userUid !== 'guest' && meta.userUid !== 'device_user'
+      ? meta.userUid
+      : this.activeUserUid;
+
     if (
-      meta?.userUid &&
-      meta.userUid !== 'local' &&
+      rawUid &&
       this.verificationPersistenceHandler
     ) {
       void this.verificationPersistenceHandler({
-        userId: meta.userUid,
+        userId: rawUid,
         txId: nonce,
-        format: meta.format || 'rewarded',
-        placement: meta.placement || 'in_app_perk',
-        perkType: meta.perkType || 'in_app_hint',
-        perkAmount: meta.perkAmount ?? 1,
+        format: meta?.format || 'rewarded',
+        placement: meta?.placement || 'in_app_perk',
+        perkType: meta?.perkType || 'in_app_hint',
+        perkAmount: meta?.perkAmount ?? 1,
       }).catch(() => {});
     }
 
@@ -1507,6 +1552,10 @@ class AdMobManager {
         details: 'Fetch API unavailable in runtime.',
       };
     }
+    const cleanPayloadUid =
+      payload.userUid && payload.userUid !== 'local' && payload.userUid !== 'guest' && payload.userUid !== 'device_user'
+        ? payload.userUid
+        : this.activeUserUid;
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (payload.authToken && payload.authToken.trim()) {
@@ -1518,7 +1567,7 @@ class AdMobManager {
         body: JSON.stringify({
           txId: payload.txId,
           transactionId: payload.transactionId,
-          userUid: payload.userUid,
+          userUid: cleanPayloadUid,
           placement: payload.placement,
           format: payload.format,
         }),
@@ -2018,8 +2067,23 @@ class AdMobManager {
         };
 
         try {
+          const effectiveUid = this.sanitizeUid(options?.userUid) || this.activeUserUid;
+          if (effectiveUid) {
+            this.setActiveUserUid(effectiveUid);
+          }
           if (format === 'rewarded_interstitial') {
-            androidBridge.showRewardedInterstitialAd(placement, callbackId);
+            if (typeof androidBridge.showRewardedInterstitialAdWithNonce === 'function') {
+              androidBridge.showRewardedInterstitialAdWithNonce(placement, callbackId, adNonce);
+            } else {
+              androidBridge.showRewardedInterstitialAd(placement, callbackId);
+            }
+          } else if (typeof androidBridge.showRewardedAdWithNonce === 'function') {
+            androidBridge.showRewardedAdWithNonce(
+              ADMOB_CONFIG.REWARDED_UNIT_ID,
+              placement,
+              callbackId,
+              adNonce
+            );
           } else {
             androidBridge.showRewardedAd(ADMOB_CONFIG.REWARDED_UNIT_ID, placement, callbackId);
           }
@@ -2183,6 +2247,17 @@ class AdMobManager {
       } catch {}
     }
     this.preloadAllFormats();
+    return false;
+  }
+
+  public openNativePrivacyOptions(): boolean {
+    const androidBridge = this.getNativeAndroidBridge();
+    if (androidBridge && typeof androidBridge.openPrivacyOptions === 'function') {
+      try {
+        androidBridge.openPrivacyOptions();
+        return true;
+      } catch {}
+    }
     return false;
   }
 
@@ -2583,9 +2658,15 @@ class AdMobManager {
     return this.getTodayRewardedCount() < dailyRewardedLimit;
   }
 
-  public canShowInterstitial(userEmail?: string | null): boolean {
+  public canShowInterstitial(
+    userEmail?: string | null,
+    options?: { isGameTransition?: boolean }
+  ): boolean {
     const config = this.getConfig();
     if (!config.adsEnabled || !config.adAfterFeature) return false;
+    if (options?.isGameTransition && config.gamesInterstitialsEnabled === false) {
+      return false;
+    }
 
     if (this.isOwnerAdExempt(userEmail)) {
       return false;
@@ -2594,14 +2675,17 @@ class AdMobManager {
     if (this.isAdShowing || this.isWorkflowBusy()) return false;
 
     const now = Date.now();
+    const effectiveCooldownSec = options?.isGameTransition
+      ? Math.max(config.interstitialCooldownSeconds, config.gameInterstitialCooldownSeconds ?? 60)
+      : config.interstitialCooldownSeconds;
     const elapsedInterstitialSeconds = (now - this.lastInterstitialTimestamp) / 1000;
-    if (elapsedInterstitialSeconds < config.interstitialCooldownSeconds) {
+    if (elapsedInterstitialSeconds < effectiveCooldownSec) {
       return false;
     }
 
     // Short anti-stacking gap only when cooldown > 0 (never blocks for 5m because of a Rewarded Ad)
-    if (config.interstitialCooldownSeconds > 0 && this.lastFullscreenTimestamp > 0) {
-      const antiStackSec = Math.min(ANTI_STACK_GAP_MS / 1000, config.interstitialCooldownSeconds);
+    if (effectiveCooldownSec > 0 && this.lastFullscreenTimestamp > 0) {
+      const antiStackSec = Math.min(ANTI_STACK_GAP_MS / 1000, effectiveCooldownSec);
       if ((now - this.lastFullscreenTimestamp) / 1000 < antiStackSec) {
         return false;
       }
@@ -2612,6 +2696,28 @@ class AdMobManager {
     }
 
     return true;
+  }
+
+  public applyPrivacyPreferences(prefs: {
+    childDirectedTreatment: boolean;
+    nonPersonalizedAdsOnly: boolean;
+  }): void {
+    this.updateConfig({
+      childDirectedTreatment: Boolean(prefs.childDirectedTreatment),
+      nonPersonalizedAdsOnly: Boolean(prefs.nonPersonalizedAdsOnly),
+    });
+    if (prefs.childDirectedTreatment || prefs.nonPersonalizedAdsOnly) {
+      this.setConsentStatus('non_personalized');
+    }
+    const bridge = this.getNativeAndroidBridge();
+    if (bridge && typeof bridge.setPrivacyPreferences === 'function') {
+      try {
+        bridge.setPrivacyPreferences(
+          Boolean(prefs.childDirectedTreatment),
+          Boolean(prefs.nonPersonalizedAdsOnly)
+        );
+      } catch {}
+    }
   }
 
   public canShowAppOpenAd(userEmail?: string | null): boolean {

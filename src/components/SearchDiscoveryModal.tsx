@@ -12,7 +12,7 @@ import {
   Heart,
   BadgeCheck,
 } from 'lucide-react';
-import { VlogItem } from '../services/vlogService';
+import { VlogItem, filterValidFeedVideos } from '../services/vlogService';
 import {
   FUNNY_ENTERTAINMENT_CATEGORIES,
   FunnyEntertainmentCategory,
@@ -56,11 +56,16 @@ export const SearchDiscoveryModal: React.FC<SearchDiscoveryModalProps> = ({
     }
   });
 
-  const trendingHashtags = useMemo(() => extractTrendingHashtags(videos, 10), [videos]);
+  const validVideos = useMemo(
+    () => filterValidFeedVideos(videos, { requireDirectStream: true }),
+    [videos]
+  );
+
+  const trendingHashtags = useMemo(() => extractTrendingHashtags(validVideos, 10), [validVideos]);
 
   const results = useMemo(
-    () => searchEntertainmentCatalog(videos, query, selectedCategory),
-    [videos, query, selectedCategory]
+    () => searchEntertainmentCatalog(validVideos, query, selectedCategory),
+    [validVideos, query, selectedCategory]
   );
 
   const commitRecentSearch = (term: string) => {

@@ -15,6 +15,13 @@ import {
   lookupAdMobSsvTransactionInFirestore,
   FirestoreSsvConfig,
 } from './shared/firestoreRestSsv';
+import {
+  dispatchAdPlatformApi,
+  createInitialAdPlatformState,
+  AdPlatformState,
+} from './shared/adPlatformApi';
+import { screenFamilySafeContent } from './shared/adPlatformValidation';
+import { screenFamilySafeContent } from './shared/adPlatformValidation';
 
 export interface VerifiedCaller {
   uid: string;
@@ -30,19 +37,7 @@ const FIREBASE_PROJECT_ID = 'gen-lang-client-0919717194';
 const ADMIN_EMAIL = 'joyearnlearner@gmail.com';
 const MAX_VIDEO_UPLOAD_BYTES = 150 * 1024 * 1024; // 150 MB
 const MAX_THUMB_UPLOAD_BYTES = 3 * 1024 * 1024; // 3 MB
-
-const SESSION_SIGNING_SECRET =
-  process.env.JOYEARN_SESSION_SECRET && process.env.JOYEARN_SESSION_SECRET.length >= 16
-    ? process.env.JOYEARN_SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
-
-const STRICT_PROHIBITED_KEYWORDS = [
-  'nude', 'naked', 'sex', 'sexy', 'erotic', 'porn', 'nsfw', 'adult', 'breast', 'dick', 'pussy',
-  'kill', 'murder', 'blood', 'gore', 'suicide', 'death', 'weapon', 'gun', 'violent', 'terror',
-  'hate', 'racist', 'gamble', 'casino', 'betting', 'tobacco', 'smoke', 'vape', 'alcohol',
-  'beer', 'wine', 'drugs', 'weed', 'cocaine', 'curse', 'swear', 'fuck', 'shit', 'bitch', 'bastard', 'cunt',
-];
-
+const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{3,80}$/;
 const VALID_CATEGORIES = new Set([
   'cooking',
   'gardening',
@@ -55,18 +50,18 @@ const VALID_CATEGORIES = new Set([
   'other',
 ]);
 
-const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{3,120}$/;
+const SESSION_SIGNING_SECRET =
+  process.env.JOYEARN_SESSION_SECRET && process.env.JOYEARN_SESSION_SECRET.length >= 16
+    ? process.env.JOYEARN_SESSION_SECRET
+    : crypto.randomBytes(32).toString('hex');
 
-function isContentSafe(text: string): { isSafe: boolean; reason?: string } {
-  const lower = (text || '').toLowerCase();
-  for (const word of STRICT_PROHIBITED_KEYWORDS) {
-    const regex = new RegExp(`\\b${word}\\b`, 'i');
-    if (regex.test(lower)) {
-      return {
-        isSafe: false,
-        reason: `Content contains prohibited keyword "${word}". JoyEarn is strictly family-friendly.`,
-      };
-    }
+function isContentSafe(text: string | Array<string | undefined | null>): { isSafe: boolean; reason?: string } {
+  const screened = screenFamilySafeContent(text);
+  if (!screened.isSafe) {
+    return {
+      isSafe: false,
+      reason: screened.reason || 'Content violates JoyEarn family-safe guidelines.',
+    };
   }
   return { isSafe: true };
 }
@@ -1153,7 +1148,14 @@ export async function createJoyEarnServer(options?: {
     const description = String(body.description || '').trim().slice(0, 400);
     if (!title) return res.status(400).json({ error: 'Video title is required.' });
 
-    const safety = isContentSafe(`${title} ${description}`);
+    const rawTags = Array.isArray(body.hashtags) ? body.hashtags.map((x: unknown) => String(x || '')) : [];
+    const safety = isContentSafe([
+      title,
+      description,
+      ...rawTags,
+      typeof body.captionsText === 'string' ? body.captionsText : '',
+      typeof body.audioTrack === 'string' ? body.audioTrack : '',
+    ]);
     if (!safety.isSafe) return res.status(400).json({ error: safety.reason });
 
     const category = VALID_CATEGORIES.has(String(body.category)) ? String(body.category) : 'other';
@@ -1237,7 +1239,9 @@ export async function createJoyEarnServer(options?: {
     const body = req.body || {};
     const nextTitle = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : existing.title;
     const nextDesc = typeof body.description === 'string' ? body.description.trim().slice(0, 400) : existing.description;
-    const safety = isContentSafe(`${nextTitle} ${nextDesc}`);
+    const rawTags = Array.isArray(body.hashtags) ? body.hashtags.map((x: unknown) => String(x || '')) : (existing.hashtags || []);
+    const nextCaptions = typeof body.captionsText === 'string' ? body.captionsText : existing.captionsText;
+    const safety = isContentSafe([nextTitle, nextDesc, ...rawTags, nextCaptions]);
     if (!safety.isSafe) return res.status(400).json({ error: safety.reason });
 
     const updated: ServerVlogRecord = {
@@ -2241,6 +2245,40 @@ export async function createJoyEarnServer(options?: {
     });
   });
 
+  // Unified Advertising, Direct Sponsorship & 7-Ledger Governance API
+  const adPlatformAdapter = {
+    async readState(): Promise<AdPlatformState> {
+      return store.readCollection<AdPlatformState>('ad_platform', createInitialAdPlatformState());
+    },
+    async writeState(nextState: AdPlatformState): Promise<void> {
+      store.writeCollection('ad_platform', nextState);
+    },
+  };
+
+  app.all('/api/v1/ads*', apiRateLimiter(240, 60_000), async (req, res, next) => {
+    try {
+      const caller = await resolveCaller(req);
+      const result = await dispatchAdPlatformApi({
+        pathname: req.path,
+        method: req.method,
+        body: req.body,
+        caller: caller
+          ? { uid: caller.uid, email: caller.email, emailVerified: caller.emailVerified }
+          : null,
+        adapter: adPlatformAdapter,
+      });
+      if (!result) return next();
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Advertising API error.' });
+    }
+  });
+
+  // Keep unmatched /api/* routes strictly separated from SPA HTML fallback
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API route not found.' });
+  });
+
   // Mount Vite middleware in dev OR serve dist/ in production
   const attachVite = options?.attachVite ?? true;
   if (attachVite) {
@@ -2259,12 +2297,53 @@ export async function createJoyEarnServer(options?: {
           middlewareMode: true,
           hmr: false,
           ws: false,
+          allowedHosts: true,
           watch: process.env.DISABLE_HMR === 'true' ? null : undefined,
         },
         appType: 'spa',
       });
       app.use(async (req, res, next) => {
-        if (req.url?.split('?')[0] === '/@vite/client') {
+        const reqPath = (req.url || '/').split('?')[0];
+
+        // Neutralize any stale PWA service worker cached on the preview origin
+        if (reqPath === '/sw.js' || /^\/workbox-[^/]+\.js$/.test(reqPath)) {
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          res.status(200).send(
+            "self.addEventListener('install',()=>self.skipWaiting());" +
+              "self.addEventListener('activate',async()=>{try{const ks=await caches.keys();await Promise.all(ks.map(k=>caches.delete(k)));}catch{}try{await self.registration.unregister();}catch{}try{const cs=await self.clients.matchAll({type:'window'});cs.forEach(c=>c.navigate(c.url));}catch{}});"
+          );
+          return;
+        }
+        if (reqPath === '/registerSW.js') {
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          res.status(200).send(
+            "if('serviceWorker'in navigator){navigator.serviceWorker.getRegistrations().then(rs=>Promise.all(rs.map(r=>r.unregister()))).catch(()=>{});}"
+          );
+          return;
+        }
+
+        // Prevent stale /assets/* hashed chunk URLs from falling back to 200 text/html in dev
+        if (reqPath.startsWith('/assets/')) {
+          const relAsset = reqPath.replace(/^\/+/, '');
+          const publicCandidate = path.resolve(process.cwd(), 'public', relAsset);
+          const srcCandidate = path.resolve(process.cwd(), 'src', relAsset);
+          const inPublic =
+            publicCandidate.startsWith(path.resolve(process.cwd(), 'public') + path.sep) &&
+            fs.existsSync(publicCandidate);
+          const inSrc =
+            srcCandidate.startsWith(path.resolve(process.cwd(), 'src') + path.sep) &&
+            fs.existsSync(srcCandidate);
+          if (!inPublic && !inSrc) {
+            res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.status(404).send('Static asset not found.');
+            return;
+          }
+        }
+
+        if (reqPath === '/@vite/client') {
           try {
             const transformed = await vite.transformRequest('/@vite/client');
             if (transformed?.code) {

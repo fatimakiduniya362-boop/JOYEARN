@@ -1,0 +1,269 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+// Mock minimal browser globals BEFORE importing services
+const memoryStorage = new Map<string, string>();
+const mockLocalStorage = {
+  getItem: (k: string) => memoryStorage.get(k) ?? null,
+  setItem: (k: string, v: string) => {
+    memoryStorage.set(k, String(v));
+  },
+  removeItem: (k: string) => {
+    memoryStorage.delete(k);
+  },
+  clear: () => memoryStorage.clear(),
+};
+
+if (typeof (globalThis as any).window === 'undefined') {
+  (globalThis as any).window = globalThis;
+}
+if (typeof (globalThis as any).localStorage === 'undefined') {
+  (globalThis as any).localStorage = mockLocalStorage;
+}
+if (typeof (globalThis as any).navigator === 'undefined') {
+  (globalThis as any).navigator = { onLine: true, language: 'en-US', userAgent: 'node-test' };
+}
+
+import {
+  isLegacyLocalProfileUid,
+  ensureAuthenticatedFirebaseUser,
+} from '../src/services/googleAuth';
+import {
+  ChunkedUploadController,
+  isStaticOrWorkerOrigin,
+} from '../src/services/platformApiService';
+import {
+  formatUploadFailureMessage,
+  submitVlog,
+} from '../src/services/vlogService';
+import {
+  saveStudioDraft,
+  listLocalDrafts,
+  listStudioDrafts,
+  deleteStudioDraft,
+} from '../src/services/vlogStudioService';
+
+async function runRepairVerificationSuite() {
+  console.log('Running JoyEarn Vlog Auth, Cloud Storage Upload & Draft Repair Suite...');
+  const root = process.cwd();
+  memoryStorage.clear();
+
+  // -------------------------------------------------------------------------
+  // TEST 1: Legacy local-only UID detection & auth rejection
+  // -------------------------------------------------------------------------
+  {
+    assert.equal(isLegacyLocalProfileUid(undefined), true);
+    assert.equal(isLegacyLocalProfileUid(null), true);
+    assert.equal(isLegacyLocalProfileUid(''), true);
+    assert.equal(isLegacyLocalProfileUid('guest'), true);
+    assert.equal(isLegacyLocalProfileUid('local'), true);
+    assert.equal(isLegacyLocalProfileUid('joy_1760000000_abc'), true);
+    assert.equal(isLegacyLocalProfileUid('firebaseRealUid928174abc'), false);
+
+    const unauthCheck = await ensureAuthenticatedFirebaseUser('joy_legacy_999');
+    assert.equal(unauthCheck.ok, false);
+    assert.equal(unauthCheck.reason, 'legacy_local_only');
+    assert.ok(unauthCheck.error?.toLowerCase().includes('sign in'));
+    console.log('PASS: Test 1 Legacy/guest/local UID rejection & auth check verified');
+  }
+
+  // -------------------------------------------------------------------------
+  // TEST 2: Static / Cloudflare Worker / Android WebView origin detection
+  // -------------------------------------------------------------------------
+  {
+    const win = globalThis.window as any;
+    const prevLocation = win.location;
+
+    try {
+      win.location = {
+        hostname: 'joyearn.fatimakiduniya362.workers.dev',
+        protocol: 'https:',
+        origin: 'https://joyearn.fatimakiduniya362.workers.dev',
+      };
+      assert.equal(isStaticOrWorkerOrigin(), true, 'workers.dev host must be treated as static/worker');
+
+      win.location = {
+        hostname: 'appassets.androidplatform.net',
+        protocol: 'https:',
+        origin: 'https://appassets.androidplatform.net',
+      };
+      assert.equal(isStaticOrWorkerOrigin(), true, 'Android WebViewAssetLoader host must be static/worker');
+
+      win.location = {
+        hostname: 'localhost',
+        protocol: 'capacitor:',
+        origin: 'capacitor://localhost',
+      };
+      assert.equal(isStaticOrWorkerOrigin(), true, 'Capacitor protocol must be static/worker');
+
+      win.location = {
+        hostname: 'localhost',
+        protocol: 'http:',
+        origin: 'http://localhost:3000',
+      };
+      assert.equal(isStaticOrWorkerOrigin(), false, 'Local Express dev server allows /api/v1 fallback');
+    } finally {
+      win.location = prevLocation;
+    }
+    console.log('PASS: Test 2 Origin detection routes Worker/Android directly to Firebase');
+  }
+
+  // -------------------------------------------------------------------------
+  // TEST 3: ChunkedUploadController Pause/Resume/Cancel with Firebase UploadTask
+  // -------------------------------------------------------------------------
+  {
+    const events: string[] = [];
+    const statuses: string[] = [];
+    const mockTask = {
+      pause: () => events.push('task:pause'),
+      resume: () => events.push('task:resume'),
+      cancel: () => events.push('task:cancel'),
+    } as any;
+
+    const controller = new ChunkedUploadController();
+    controller.attachFirebaseTask(mockTask, (s) => statuses.push(s));
+    controller.pause();
+    assert.equal(controller.isPaused(), true);
+    controller.resume();
+    assert.equal(controller.isPaused(), false);
+    await controller.cancel();
+    assert.equal(controller.isCancelled(), true);
+
+    assert.deepEqual(events, ['task:pause', 'task:resume', 'task:cancel']);
+    assert.deepEqual(statuses, ['paused', 'uploading', 'cancelled']);
+    console.log('PASS: Test 3 Upload pause/resume/cancel delegates to Firebase UploadTask');
+  }
+
+  // -------------------------------------------------------------------------
+  // TEST 4: Honest upload error mapping (no misleading "Please sign in" on quota/network)
+  // -------------------------------------------------------------------------
+  {
+    const networkMsg = formatUploadFailureMessage({ code: 'storage/retry-limit-exceeded' });
+    assert.ok(networkMsg.toLowerCase().includes('network'));
+    assert.equal(networkMsg.includes('Please sign in to perform this action'), false);
+
+    const quotaMsg = formatUploadFailureMessage({ code: 'storage/quota-exceeded' });
+    assert.ok(quotaMsg.toLowerCase().includes('busy'));
+    assert.equal(quotaMsg.includes('Please sign in'), false);
+
+    const cancelMsg = formatUploadFailureMessage({ code: 'storage/canceled' });
+    assert.equal(cancelMsg, 'Upload cancelled.');
+
+    const authMsg = formatUploadFailureMessage({ code: 'storage/unauthorized' });
+    assert.ok(authMsg.toLowerCase().includes('sign in'));
+    console.log('PASS: Test 4 Upload error classification avoids misleading sign-in errors');
+  }
+
+  // -------------------------------------------------------------------------
+  // TEST 5: Persistent Drafts save/list/delete & submitVlog legacy-UID gate
+  // -------------------------------------------------------------------------
+  {
+    const win = globalThis.window as any;
+    const prevLocation = win.location;
+    win.location = {
+      hostname: 'joyearn.fatimakiduniya362.workers.dev',
+      protocol: 'https:',
+      origin: 'https://joyearn.fatimakiduniya362.workers.dev',
+    };
+
+    try {
+      const fakeBlob = new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'video/mp4' });
+      const saved = await saveStudioDraft({
+        uid: 'firebaseRealUid928174abc',
+        title: 'My Morning Routine',
+        description: 'Testing persistent draft storage',
+        hashtags: ['#morning', '#joyearn'],
+        captionsText: 'Hello world',
+        category: 'other',
+        entertainmentCategory: 'Daily Vlogs',
+        visibility: 'public',
+        commentPrivacy: 'public',
+        videoBlob: fakeBlob,
+        pendingUploadVlogId: 'vlog_retry_123',
+      });
+
+      assert.ok(saved.id);
+      assert.equal(saved.videoBlobKey, `draft_media_${saved.id}`);
+      assert.equal(saved.pendingUploadVlogId, 'vlog_retry_123');
+      assert.equal(listLocalDrafts('firebaseRealUid928174abc').length, 1);
+
+      const listed = await listStudioDrafts('firebaseRealUid928174abc');
+      assert.equal(listed.length, 1);
+      assert.equal(listed[0].videoBlobKey, `draft_media_${saved.id}`);
+
+      await deleteStudioDraft('firebaseRealUid928174abc', saved.id);
+      assert.equal(listLocalDrafts('firebaseRealUid928174abc').length, 0);
+
+      // submitVlog MUST block legacy joy_ local profile UIDs immediately
+      const legacySubmit = await submitVlog({
+        uid: 'joy_1700000000_fake',
+        creatorName: 'Legacy Local',
+        title: 'Blocked Local Profile',
+        description: 'Should trigger auth required',
+        category: 'other',
+        videoBlob: fakeBlob,
+      });
+      assert.equal(legacySubmit.success, false);
+      assert.equal(legacySubmit.authRequired, true);
+    } finally {
+      win.location = prevLocation;
+    }
+    console.log('PASS: Test 5 Persistent drafts & legacy-UID upload protection verified');
+  }
+
+  // -------------------------------------------------------------------------
+  // TEST 6: Structural & Security Audit across Auth, Studio, Rules & App
+  // -------------------------------------------------------------------------
+  {
+    const firstOpenSrc = fs.readFileSync(path.join(root, 'src/components/FirstOpenAuthScreen.tsx'), 'utf8');
+    assert.equal(firstOpenSrc.includes('joy_${Date.now()}'), false, 'Fake joy_ UID generator must be removed');
+    assert.ok(firstOpenSrc.includes('emailPasswordSignIn'), 'FirstOpenAuthScreen must use real Firebase email auth');
+    assert.ok(firstOpenSrc.includes('emailPasswordRegister'), 'FirstOpenAuthScreen must support real account creation');
+
+    const authModalSrc = fs.readFileSync(path.join(root, 'src/components/GoogleAuthModal.tsx'), 'utf8');
+    assert.ok(authModalSrc.includes('hasVerifiedFirebaseSession'), 'GoogleAuthModal must verify real Firebase session');
+
+    const gallerySrc = fs.readFileSync(path.join(root, 'src/components/GalleryUploadModal.tsx'), 'utf8');
+    assert.ok(gallerySrc.includes('ensureAuthenticatedFirebaseUser'), 'GalleryUploadModal must await auth readiness');
+    assert.ok(gallerySrc.includes('loadDraftVideoBlob'), 'GalleryUploadModal must restore draft video blob');
+    assert.ok(gallerySrc.includes('retryVlogIdRef'), 'GalleryUploadModal must reuse vlogId for idempotent retry');
+
+    const cameraSrc = fs.readFileSync(path.join(root, 'src/components/CameraStudioModal.tsx'), 'utf8');
+    assert.ok(cameraSrc.includes('ensureAuthenticatedFirebaseUser'), 'CameraStudioModal must await auth readiness');
+    assert.ok(cameraSrc.includes('deleteStudioDraft'), 'CameraStudioModal must clean draft after publish');
+    assert.ok(cameraSrc.includes('retryVlogIdRef'), 'CameraStudioModal must reuse vlogId for idempotent retry');
+
+    const appSrc = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+    assert.ok(appSrc.includes('isLegacyLocalProfileUid'), 'App.tsx must reject legacy local profiles');
+    assert.ok(appSrc.includes('if (!authReady) {'), 'App.tsx authReady gate must remain intact');
+
+    const storageRules = fs.readFileSync(path.join(root, 'storage.rules'), 'utf8');
+    assert.ok(storageRules.includes('match /public_vlogs/{userId}/{fileName}'));
+    assert.ok(storageRules.includes('match /thumbnails/{userId}/{fileName}'));
+    assert.ok(storageRules.includes('request.auth != null'));
+    assert.ok(storageRules.includes('request.auth.uid == userId'));
+    assert.ok(storageRules.includes('150 * 1024 * 1024'));
+
+    const firestoreRules = fs.readFileSync(path.join(root, 'firestore.rules'), 'utf8');
+    assert.ok(firestoreRules.includes("match /users/{userId}"), 'Wallet rules preserved');
+    assert.ok(firestoreRules.includes("match /withdrawals/{withdrawalId}"), 'Withdrawals rules preserved');
+    assert.ok(firestoreRules.includes('storagePath'), 'Firestore /vlogs rule validates storagePath');
+
+    const googleAuthSrc = fs.readFileSync(path.join(root, 'src/services/googleAuth.ts'), 'utf8');
+    assert.ok(googleAuthSrc.includes('authStateReady'), 'googleAuth awaits Firebase authStateReady');
+    assert.ok(googleAuthSrc.includes('getFreshFirebaseIdToken'), 'googleAuth supports token refresh');
+    assert.equal(googleAuthSrc.includes('signInAnonymously'), false, 'Real user identity required (no silent anonymous spoofing)');
+
+    console.log('PASS: Test 6 Auth UI, Studio upload flows, storage.rules & firestore.rules verified');
+  }
+
+  console.log('\nALL VLOG AUTH & CLOUD UPLOAD REPAIR TESTS PASSED!');
+}
+
+runRepairVerificationSuite()
+  .then(() => process.exit(0))
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });

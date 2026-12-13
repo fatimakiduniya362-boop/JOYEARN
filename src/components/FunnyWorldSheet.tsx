@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { motion } from 'motion/react';
 import { Play, Flame, Eye, Sparkles, TrendingUp, Award, Heart, ChevronRight } from 'lucide-react';
-import { VlogItem } from '../services/vlogService';
+import { VlogItem, filterValidFeedVideos } from '../services/vlogService';
 import {
   ENTERTAINMENT_BANNER_IMAGE,
   ENTERTAINMENT_CATEGORY_CARDS,
@@ -31,28 +31,33 @@ export const FunnyWorldSheet: React.FC<FunnyWorldSheetProps> = ({
   onPlayVideo,
   reducedMotion = false,
 }) => {
+  const validVideos = useMemo(
+    () => filterValidFeedVideos(videos, { requireDirectStream: true }),
+    [videos]
+  );
+
   const sections = useMemo(
-    () => getEntertainmentDiscoverySections(videos, tasteProfile),
-    [videos, tasteProfile]
+    () => getEntertainmentDiscoverySections(validVideos, tasteProfile),
+    [validVideos, tasteProfile]
   );
 
   const categoryCounts = useMemo(() => {
     const map: Record<string, number> = {};
-    for (const v of videos) {
+    for (const v of validVideos) {
       const cat = inferEntertainmentCategory(v);
       if (cat) map[cat] = (map[cat] || 0) + 1;
     }
     return map;
-  }, [videos]);
+  }, [validVideos]);
 
   const filteredCategoryVideos = useMemo(() => {
-    if (selectedFunnyCategory === 'All') return videos;
-    return videos.filter(
+    if (selectedFunnyCategory === 'All') return validVideos;
+    return validVideos.filter(
       (v) =>
         v.entertainmentCategory === selectedFunnyCategory ||
         inferEntertainmentCategory(v) === selectedFunnyCategory
     );
-  }, [videos, selectedFunnyCategory]);
+  }, [validVideos, selectedFunnyCategory]);
 
   const renderShelf = (
     title: string,

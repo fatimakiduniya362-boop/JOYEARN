@@ -1,0 +1,72 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return request.auth != null &&
+        request.auth.token.email != null &&
+        request.auth.token.email.lower() == 'joyearnlearner@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    // Community Vlogs video uploads:
+    // Path: public_vlogs/{uid}/{vlogId}.{ext}
+    // Public playback read; authenticated owner-only write up to 150 MB.
+    match /public_vlogs/{userId}/{fileName} {
+      allow read: if true;
+
+      allow create, update: if isAuthenticated() &&
+        request.auth.uid == userId &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 150 * 1024 * 1024 &&
+        (
+          request.resource.contentType.matches('video/.*') ||
+          request.resource.contentType == 'application/octet-stream'
+        );
+
+      allow delete: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Community Vlogs cover thumbnails:
+    // Path: thumbnails/{uid}/{vlogId}.{ext}
+    // Public read; authenticated owner-only write up to 5 MB image.
+    match /thumbnails/{userId}/{fileName} {
+      allow read: if true;
+
+      allow create, update: if isAuthenticated() &&
+        request.auth.uid == userId &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/.*');
+
+      allow delete: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Sponsor Creative Media (Brand Logos, Feed Images <= 5 MB, Sponsored Reel Videos <= 50 MB)
+    // Path: sponsor_media/{uid}/{fileName}
+    match /sponsor_media/{userId}/{fileName} {
+      allow read: if true;
+
+      allow create, update: if isAuthenticated() &&
+        request.auth.uid == userId &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        (
+          (request.resource.size <= 5 * 1024 * 1024 && request.resource.contentType.matches('image/.*')) ||
+          (request.resource.size <= 50 * 1024 * 1024 && request.resource.contentType.matches('video/.*'))
+        );
+
+      allow delete: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Deny all other Storage paths by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

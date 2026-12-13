@@ -56,7 +56,7 @@ async function runTests() {
   memoryStorage.clear();
   const root = process.cwd();
 
-  // 1. AndroidBottomNav has exact 5 tabs: Home, Vlogs, Games, Tasks, Wallet (Learn replaced by Games)
+  // 1. AndroidBottomNav has exact 5 tabs: Reels, Vlogs, Games, Tasks, Wallet (Reels replaces Home)
   {
     const navHtml = renderToStaticMarkup(
       React.createElement(AndroidBottomNav, {
@@ -67,14 +67,15 @@ async function runTests() {
         reducedMotion: true,
       })
     );
-    assert.ok(navHtml.includes('Home'));
+    assert.ok(navHtml.includes('Reels'));
+    assert.ok(!navHtml.includes('>Home<'), 'Bottom nav must replace Home label with Reels');
     assert.ok(navHtml.includes('Vlogs'));
     assert.ok(navHtml.includes('Games'));
     assert.ok(navHtml.includes('Tasks'));
     assert.ok(navHtml.includes('Wallet'));
     assert.ok(!navHtml.includes('>Learn<'), 'Bottom nav must NOT render Learn tab');
     assert.ok(!navHtml.includes('>4<'), 'Tasks nav icon must NOT render badge "4"');
-    console.log('✓ 1: AndroidBottomNav renders exact 5 tabs with Games replacing Learn');
+    console.log('✓ 1: AndroidBottomNav renders exact 5 tabs with Reels replacing Home');
   }
 
   // 2. GamesPage matches reference header + displays all 11 existing games exactly once with live points & saved stats
@@ -121,6 +122,7 @@ async function runTests() {
     assert.ok(gamesHtml.includes('Play Now'), 'GamesPage cards must render glossy gold Play Now buttons');
 
     const expectedGames = [
+      'JoyEarn Car Racing',
       'Treasure Maze Escape',
       'Block Blast 8×8',
       'Messy Room – Find &amp; Sort',

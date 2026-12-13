@@ -36,28 +36,6 @@ function binaryArtifactsPlugin() {
             return;
           }
         }
-        if (rawUrl.endsWith('.aab') || rawUrl.endsWith('.zip')) {
-          const fileName = path.basename(rawUrl);
-          const candidates = [
-            path.join(process.cwd(), 'public', rawUrl.replace(/^\//, '')),
-            path.join(process.cwd(), 'dist', rawUrl.replace(/^\//, '')),
-            path.join(process.cwd(), 'public', fileName),
-            path.join(process.cwd(), 'dist', fileName),
-            path.join(process.cwd(), 'android-release', fileName),
-          ];
-          for (const cand of candidates) {
-            if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
-              const stat = fs.statSync(cand);
-              res.setHeader('Content-Type', 'application/octet-stream');
-              res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
-              res.setHeader('Content-Length', stat.size);
-              res.setHeader('Cache-Control', 'no-cache');
-              const stream = fs.createReadStream(cand);
-              stream.pipe(res);
-              return;
-            }
-          }
-        }
         next();
       });
     },
@@ -118,6 +96,10 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
+          navigateFallbackDenylist: [/^\/api\//, /^\/app-ads\.txt$/, /^\/\.well-known\//],
           globIgnores: ['**/mediapipe/**', '**/*.aab', '**/*.zip'],
         },
       }),
@@ -154,11 +136,19 @@ export default defineConfig(() => {
             if (id.includes('node_modules/lucide-react/') || id.includes('node_modules/motion/')) {
               return 'vendor-ui';
             }
-            if (id.includes('src/data/quizBank') || id.includes('src/data/quizDatabase')) {
-              return 'data-quizzes';
+            if (id.includes('src/data/')) {
+              if (id.includes('quiz')) return 'data-quizzes';
+              if (id.includes('videos')) return 'data-videos';
+              return 'data-content';
             }
-            if (id.includes('src/data/videos')) {
-              return 'data-videos';
+            if (id.includes('src/components/AdminWithdrawalModal') || id.includes('src/components/OwnerSponsor')) {
+              return 'feature-owner';
+            }
+            if (id.includes('src/components/CameraStudioModal') || id.includes('src/components/VideoEditorModal')) {
+              return 'feature-studio';
+            }
+            if (id.includes('src/components/GamesPage') || id.includes('src/components/CarRacing') || id.includes('src/components/BlockBlast')) {
+              return 'feature-games';
             }
           },
         },
@@ -188,6 +178,10 @@ export default defineConfig(() => {
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      allowedHosts: true as const,
+    },
+    preview: {
+      allowedHosts: true as const,
     },
   };
 });

@@ -23,6 +23,7 @@ import { useHaptics } from '../hooks/useHaptics';
 interface SponsorSectionProps {
   seniorMode?: boolean;
   onOpenAdvertiseModal?: () => void;
+  onOpenAdvertiserPortal?: () => void;
   isStandalonePage?: boolean;
   onBackToHome?: () => void;
 }
@@ -30,6 +31,7 @@ interface SponsorSectionProps {
 export const SponsorSection: React.FC<SponsorSectionProps> = ({
   seniorMode = false,
   onOpenAdvertiseModal,
+  onOpenAdvertiserPortal,
   isStandalonePage = false,
   onBackToHome,
 }) => {
@@ -200,6 +202,18 @@ export const SponsorSection: React.FC<SponsorSectionProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {onOpenAdvertiserPortal && (
+            <button
+              type="button"
+              onClick={() => {
+                soundService.playClick();
+                onOpenAdvertiserPortal();
+              }}
+              className="px-2.5 py-1.5 rounded-xl bg-fuchsia-600 hover:bg-fuchsia-500 text-white font-black text-[11px] tap-bounce shadow-sm whitespace-nowrap"
+            >
+              {seniorMode ? 'ایڈ پورٹل' : 'Ad Portal'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {

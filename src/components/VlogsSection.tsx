@@ -26,6 +26,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { AppUser, VideoContent } from '../types';
+import { ensureAuthenticatedFirebaseUser } from '../services/googleAuth';
 import {
   VlogItem,
   ReelComment,
@@ -42,6 +43,7 @@ import {
   extractYouTubeVlogId,
   getSubmissionsCountToday,
   getPlayableVlogUrl,
+  filterValidFeedVideos,
   checkVlogContentSafety,
   toggleVlogLike,
   fetchVlogLikeCounts,
@@ -215,15 +217,17 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
 
   const handleToggleLike = async (vlog: VlogItem) => {
     if (likingId === vlog.id) return;
-    if (!currentUser?.uid || currentUser.uid === 'guest') {
-      showToast('Please sign in with Google to like vlogs.');
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'like vlogs');
+    if (!authCheck.ok || !authCheck.user) {
+      showToast(authCheck.error || 'Please sign in to your JoyEarn account to like vlogs.');
       onOpenAuth?.();
       return;
     }
+    const activeUid = authCheck.user.uid;
     soundService.playClick();
     setLikingId(vlog.id);
     try {
-      const res = await toggleVlogLike(vlog.id, currentUser.uid, {
+      const res = await toggleVlogLike(vlog.id, activeUid, {
         allowCatalogFallback: true,
         baseCount: vlog.likeCount || 0,
       });
@@ -249,7 +253,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
         )
       );
       if (res.liked) {
-        recordDailyFeatureActivity(currentUser.uid, 'feature_vlog_engage');
+        recordDailyFeatureActivity(activeUid, 'feature_vlog_engage');
       }
     } finally {
       setLikingId(null);
@@ -283,19 +287,21 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
   const handleSubmitVlogComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!commentVlog || submittingComment) return;
-    if (!currentUser?.uid || currentUser.uid === 'guest') {
-      setCommentError('Please sign in with Google to comment.');
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'comment');
+    if (!authCheck.ok || !authCheck.user) {
+      setCommentError(authCheck.error || 'Please sign in to your JoyEarn account to comment.');
       onOpenAuth?.();
       return;
     }
+    const activeUid = authCheck.user.uid;
     setSubmittingComment(true);
     setCommentError(null);
     try {
       const res = await addVlogComment({
         vlogId: commentVlog.id,
-        uid: currentUser.uid,
-        authorName: currentUser.displayName || 'Community Learner',
-        authorPhotoURL: currentUser.photoURL || '',
+        uid: activeUid,
+        authorName: currentUser?.displayName || authCheck.user.displayName || 'Community Learner',
+        authorPhotoURL: currentUser?.photoURL || authCheck.user.photoURL || '',
         text: commentInput,
         vlogHint: commentVlog,
       });
@@ -317,19 +323,21 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
         prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
       );
       setCommentVlog((curr) => (curr ? { ...curr, commentCount: updatedCount } : curr));
-      recordDailyFeatureActivity(currentUser.uid, 'feature_vlog_engage');
+      recordDailyFeatureActivity(activeUid, 'feature_vlog_engage');
     } finally {
       setSubmittingComment(false);
     }
   };
 
   const handleDeleteVlogComment = async (comment: ReelComment) => {
-    if (!commentVlog || !currentUser?.uid || currentUser.uid === 'guest') return;
+    if (!commentVlog) return;
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'delete comments');
+    if (!authCheck.ok || !authCheck.user) return;
     soundService.playClick();
     const res = await deleteVlogComment({
       vlogId: commentVlog.id,
       commentId: comment.id,
-      requesterUid: currentUser.uid,
+      requesterUid: authCheck.user.uid,
     });
     if (!res.success) {
       warning();
@@ -350,7 +358,9 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
   };
 
   const handleReportVlogComment = async (comment: ReelComment) => {
-    if (!commentVlog || !currentUser?.uid || currentUser.uid === 'guest') {
+    if (!commentVlog) return;
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'report comments');
+    if (!authCheck.ok || !authCheck.user) {
       onOpenAuth?.();
       return;
     }
@@ -358,7 +368,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
     const res = await reportVlogComment({
       vlogId: commentVlog.id,
       commentId: comment.id,
-      reporterUid: currentUser.uid,
+      reporterUid: authCheck.user.uid,
       reason: 'offensive language',
     });
     if (res.autoHidden) {
@@ -373,14 +383,17 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
     vlog: VlogItem,
     nextPrivacy: 'public' | 'private'
   ) => {
-    if (!currentUser?.uid || currentUser.uid === 'guest' || updatingPrivacyId === vlog.id) return;
-    if (vlog.uid !== currentUser.uid) return;
+    if (updatingPrivacyId === vlog.id) return;
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'update comment privacy');
+    if (!authCheck.ok || !authCheck.user) return;
+    const activeUid = authCheck.user.uid;
+    if (vlog.uid !== activeUid) return;
     soundService.playClick();
     setUpdatingPrivacyId(vlog.id);
     try {
       const res = await updateVlogCommentPrivacy({
         vlogId: vlog.id,
-        ownerUid: currentUser.uid,
+        ownerUid: activeUid,
         commentPrivacy: nextPrivacy,
       });
       if (!res.success) {
@@ -589,11 +602,12 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
 
   // Filtered vlogs list based on category & failed embeds
   const filteredVlogs = useMemo(() => {
-    return vlogs.filter((v) => {
-      if (failedEmbedIds[v.id]) return false;
-      if (selectedCategory === 'All') return true;
-      return v.category.toLowerCase() === selectedCategory.toLowerCase();
+    const valid = filterValidFeedVideos(vlogs, {
+      requireDirectStream: false,
+      failedIds: failedEmbedIds,
     });
+    if (selectedCategory === 'All') return valid;
+    return valid.filter((v) => v.category.toLowerCase() === selectedCategory.toLowerCase());
   }, [vlogs, selectedCategory, failedEmbedIds]);
 
   const displayedVlogs = useMemo(() => {
@@ -602,7 +616,10 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
 
   // Approved Reels (short vertical clips or fallback to approved vlogs if none marked short)
   const reelVlogs = useMemo(() => {
-    const valid = vlogs.filter((v) => !failedEmbedIds[v.id]);
+    const valid = filterValidFeedVideos(vlogs, {
+      requireDirectStream: false,
+      failedIds: failedEmbedIds,
+    });
     const shorts = valid.filter((v) => v.isShort);
     return shorts.length > 0 ? shorts : valid;
   }, [vlogs, failedEmbedIds]);
@@ -977,6 +994,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
               currentUser={currentUser}
               seniorMode={seniorMode}
               initialReelId={selectedReelId}
+              hasAdFree={hasAdFree}
               onReportVlog={(vlog) => setReportingVlog(vlog)}
               onBlockCreator={handleBlockCreator}
               onCreateReel={() => {

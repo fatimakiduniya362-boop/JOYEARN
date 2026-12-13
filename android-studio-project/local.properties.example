@@ -9,3 +9,14 @@ ADMOB_INTERSTITIAL_UNIT_ID=ca-app-pub-6394573678638730/<YOUR_INTERSTITIAL_UNIT_I
 ADMOB_REWARDED_UNIT_ID=ca-app-pub-6394573678638730/<YOUR_REWARDED_UNIT_ID>
 ADMOB_REWARDED_INTERSTITIAL_UNIT_ID=ca-app-pub-6394573678638730/<YOUR_REWARDED_INTERSTITIAL_UNIT_ID>
 ADMOB_APP_OPEN_UNIT_ID=ca-app-pub-6394573678638730/<YOUR_APP_OPEN_UNIT_ID>
+
+# Optional CLI release signing (never commit keystores or passwords)
+# RELEASE_STORE_FILE=../joyearn-upload-key.jks
+# RELEASE_STORE_PASSWORD=
+# RELEASE_KEY_ALIAS=
+# RELEASE_KEY_PASSWORD=
+
+# Optional Play Store update version bump (default is versionCode 3 / versionName 1.2.1;
+# set to 4 / 1.2.2 if versionCode 3 is already published on Google Play Console)
+# ANDROID_VERSION_CODE=4
+# ANDROID_VERSION_NAME=1.2.2

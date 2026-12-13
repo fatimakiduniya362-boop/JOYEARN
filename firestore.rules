@@ -427,6 +427,7 @@ service cloud.firestore {
 
       allow create: if request.auth != null &&
         request.resource.data.uid == request.auth.uid &&
+        (!('id' in request.resource.data) || request.resource.data.id == vlogId) &&
         request.resource.data.status in ['approved', 'pending'] &&
         (!('visibility' in request.resource.data) || request.resource.data.visibility in ['public', 'private', 'unlisted']) &&
         (!('commentPrivacy' in request.resource.data) || request.resource.data.commentPrivacy in ['public', 'private']) &&
@@ -437,6 +438,8 @@ service cloud.firestore {
         request.resource.data.title.size() > 0 &&
         request.resource.data.title.size() <= 120 &&
         (!('description' in request.resource.data) || (request.resource.data.description is string && request.resource.data.description.size() <= 400)) &&
+        (!('storagePath' in request.resource.data) || (request.resource.data.storagePath is string && request.resource.data.storagePath.size() <= 300)) &&
+        (!('entertainmentCategory' in request.resource.data) || (request.resource.data.entertainmentCategory is string && request.resource.data.entertainmentCategory.size() <= 64)) &&
         (
           (request.resource.data.videoUrl is string && request.resource.data.videoUrl.matches('^https://.*')) ||
           (request.resource.data.videoId is string && request.resource.data.videoId.size() == 11)
@@ -663,10 +666,210 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Live Broadcast Rooms (Real-time WebSocket fallback for Cloudflare Worker & Android WebView)
+    match /live_rooms/{roomId} {
+      allow read: if true;
+      allow create: if request.auth != null &&
+        request.resource.data.hostUid == request.auth.uid &&
+        request.resource.data.hostName is string &&
+        request.resource.data.hostName.size() >= 1 &&
+        request.resource.data.hostName.size() <= 80 &&
+        request.resource.data.title is string &&
+        request.resource.data.title.size() >= 3 &&
+        request.resource.data.title.size() <= 80 &&
+        request.resource.data.category is string &&
+        request.resource.data.category.size() >= 1 &&
+        request.resource.data.category.size() <= 40 &&
+        request.resource.data.status == 'live' &&
+        request.resource.data.viewerCount is int &&
+        request.resource.data.viewerCount >= 0 &&
+        request.resource.data.viewerCount <= 1 &&
+        request.resource.data.likeCount is int &&
+        request.resource.data.likeCount == 0 &&
+        request.resource.data.totalGifts is int &&
+        request.resource.data.totalGifts == 0;
+      allow update: if request.auth != null && (
+        isAdmin() ||
+        (
+          resource.data.hostUid == request.auth.uid &&
+          request.resource.data.hostUid == resource.data.hostUid &&
+          request.resource.data.status in ['live', 'ended']
+        ) ||
+        (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likeCount']) &&
+          request.resource.data.likeCount is int &&
+          request.resource.data.likeCount == resource.data.likeCount + 1
+        ) ||
+        (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewerCount']) &&
+          request.resource.data.viewerCount is int &&
+          request.resource.data.viewerCount >= 0 &&
+          request.resource.data.viewerCount <= resource.data.viewerCount + 1 &&
+          request.resource.data.viewerCount >= resource.data.viewerCount - 1
+        ) ||
+        (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['totalGifts']) &&
+          request.resource.data.totalGifts is int &&
+          request.resource.data.totalGifts == resource.data.totalGifts + 1
+        )
+      );
+      allow delete: if isAdmin() || (request.auth != null && resource.data.hostUid == request.auth.uid);
+
+      match /messages/{messageId} {
+        allow read: if true;
+        allow create: if request.auth != null &&
+          request.resource.data.uid == request.auth.uid &&
+          request.resource.data.user is string &&
+          request.resource.data.user.size() >= 1 &&
+          request.resource.data.user.size() <= 80 &&
+          request.resource.data.text is string &&
+          request.resource.data.text.size() >= 1 &&
+          request.resource.data.text.size() <= 240 &&
+          (!('gift' in request.resource.data) || (request.resource.data.gift is string && request.resource.data.gift.size() <= 60));
+        allow delete: if request.auth != null && (resource.data.uid == request.auth.uid || isAdmin());
+      }
+
+      match /viewers/{viewerUid} {
+        allow read: if true;
+        allow create, update, delete: if request.auth != null && request.auth.uid == viewerUid;
+      }
+    }
+
     // Controlled Migration Backups
     match /migration_backups/{migrationId}/users/{userId} {
       allow read, create, update: if isAdmin();
       allow delete: if false;
+    }
+
+    // Direct Advertiser Accounts (self-registration starts pending; owner approves/suspends)
+    match /advertiser_accounts/{uid} {
+      allow read: if isAdmin() || (request.auth != null && request.auth.uid == uid);
+      allow create: if request.auth != null &&
+        request.auth.uid == uid &&
+        request.resource.data.uid == uid &&
+        request.resource.data.companyName is string &&
+        request.resource.data.companyName.size() >= 2 &&
+        request.resource.data.companyName.size() <= 120 &&
+        request.resource.data.websiteUrl is string &&
+        request.resource.data.websiteUrl.matches('^https://.*') &&
+        request.resource.data.status == 'pending_approval';
+      allow update: if isAdmin() || (
+        request.auth != null &&
+        request.auth.uid == uid &&
+        request.resource.data.uid == resource.data.uid &&
+        request.resource.data.status == resource.data.status &&
+        (!('verifiedByOwnerEmail' in request.resource.data) || request.resource.data.verifiedByOwnerEmail == resource.data.get('verifiedByOwnerEmail', '')) &&
+        request.resource.data.websiteUrl is string &&
+        request.resource.data.websiteUrl.matches('^https://.*')
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Direct Sponsorship Campaigns (cannot self-approve or tamper with verified metrics/billing)
+    match /ad_campaigns/{campaignId} {
+      allow read: if isAdmin() ||
+        (resource.data.status == 'active' && resource.data.ownerApproved == true && resource.data.ownerEnabled == true) ||
+        (request.auth != null && resource.data.advertiserUid == request.auth.uid);
+
+      allow create: if request.auth != null &&
+        request.resource.data.id == campaignId &&
+        request.resource.data.advertiserUid == request.auth.uid &&
+        request.resource.data.status == 'pending_approval' &&
+        request.resource.data.ownerApproved == false &&
+        request.resource.data.ownerEnabled == false &&
+        request.resource.data.paymentStatus in ['unpaid', 'invoice_pending'] &&
+        request.resource.data.verifiedImpressions == 0 &&
+        request.resource.data.verifiedClicks == 0 &&
+        request.resource.data.destinationUrl is string &&
+        request.resource.data.destinationUrl.matches('^https://.*') &&
+        request.resource.data.headline is string &&
+        request.resource.data.headline.size() >= 2 &&
+        request.resource.data.headline.size() <= 120;
+
+      allow update: if isAdmin() || (
+        request.auth != null &&
+        resource.data.advertiserUid == request.auth.uid &&
+        request.resource.data.advertiserUid == resource.data.advertiserUid &&
+        request.resource.data.ownerApproved == resource.data.ownerApproved &&
+        request.resource.data.ownerEnabled == resource.data.ownerEnabled &&
+        request.resource.data.paymentStatus == resource.data.paymentStatus &&
+        request.resource.data.verifiedImpressions == resource.data.verifiedImpressions &&
+        request.resource.data.verifiedClicks == resource.data.verifiedClicks &&
+        request.resource.data.status == resource.data.status &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'headline', 'caption', 'ctaLabel', 'destinationUrl', 'editRequestNote',
+          'cancellationRequested', 'cancellationReason', 'updatedAt'
+        ]) &&
+        request.resource.data.destinationUrl is string &&
+        request.resource.data.destinationUrl.matches('^https://.*')
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // Daily Ad Delivery & Telemetry Aggregation (owner-only read/write; client telemetry routes via verified server API)
+    match /ad_analytics_daily/{docId} {
+      allow read, create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // 7-Ledger Revenue & Verified Payment Accounting (strictly owner-only)
+    match /ad_financial_ledger/{entryId} {
+      allow read, create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // Global Ad Frequency & Privacy Configuration (public read, owner-only write)
+    match /ad_frequency_config/{docId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Ad Safety & Policy Moderation Reports
+    match /ad_moderation_reports/{reportId} {
+      allow create: if request.auth != null &&
+        request.resource.data.reporterUid == request.auth.uid &&
+        request.resource.data.campaignId is string &&
+        request.resource.data.campaignId.size() > 0 &&
+        request.resource.data.action in ['report', 'hide'] &&
+        request.resource.data.reason is string &&
+        request.resource.data.reason.size() > 0 &&
+        request.resource.data.reason.size() <= 200 &&
+        request.resource.data.status == 'pending_review';
+      allow read, update, delete: if isAdmin();
+    }
+
+    // Immutable Owner Governance Audit Trail
+    match /owner_audit_logs/{logId} {
+      allow read, create: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    // User Support & Technical Issue Tickets (users create & read their own; verified owner reviews/replies)
+    match /support_tickets/{ticketId} {
+      allow create: if request.auth != null &&
+        request.resource.data.uid == request.auth.uid &&
+        request.resource.data.status == 'open' &&
+        request.resource.data.subject is string &&
+        request.resource.data.subject.size() >= 3 &&
+        request.resource.data.subject.size() <= 140 &&
+        request.resource.data.description is string &&
+        request.resource.data.description.size() >= 10 &&
+        request.resource.data.description.size() <= 1200;
+      allow read: if request.auth != null && (resource.data.uid == request.auth.uid || isAdmin());
+      allow update, delete: if isAdmin();
+    }
+
+    // User, Creator & Content Safety Reports (verified owner reviews queue)
+    match /user_reports/{reportId} {
+      allow create: if request.auth != null &&
+        request.resource.data.reporterUid == request.auth.uid &&
+        request.resource.data.targetType in ['user', 'vlog', 'comment', 'ad'] &&
+        request.resource.data.reason is string &&
+        request.resource.data.reason.size() > 0 &&
+        request.resource.data.reason.size() <= 200 &&
+        request.resource.data.status == 'pending_review';
+      allow read, update, delete: if isAdmin();
     }
   }
 }

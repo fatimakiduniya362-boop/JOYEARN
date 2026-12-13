@@ -40,6 +40,7 @@ import {
 } from '../services/vlogService';
 import { adMobManager } from '../services/adMobService';
 import { AppUser } from '../types';
+import { ensureAuthenticatedFirebaseUser } from '../services/googleAuth';
 
 interface VlogShortsModalProps {
   isOpen: boolean;
@@ -229,7 +230,8 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
 
   const handleToggleLike = async (vlog: VlogItem) => {
     if (likingId === vlog.id) return;
-    if (!currentUser?.uid || currentUser.uid === 'guest') {
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'like vlogs');
+    if (!authCheck.ok || !authCheck.user) {
       setUploadError(null);
       onOpenAuth?.();
       return;
@@ -238,7 +240,7 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
     light();
     setLikingId(vlog.id);
     try {
-      const res = await toggleVlogLike(vlog.id, currentUser.uid, {
+      const res = await toggleVlogLike(vlog.id, authCheck.user.uid, {
         allowCatalogFallback: true,
         baseCount: vlog.likeCount || 0,
       });
@@ -283,8 +285,9 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
   const handleSubmitComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!commentVlog || submittingComment) return;
-    if (!currentUser?.uid || currentUser.uid === 'guest') {
-      setCommentError('Please sign in with Google to comment.');
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'comment');
+    if (!authCheck.ok || !authCheck.user) {
+      setCommentError(authCheck.error || 'Please sign in to your JoyEarn account to comment.');
       onOpenAuth?.();
       return;
     }
@@ -293,9 +296,9 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
     try {
       const res = await addVlogComment({
         vlogId: commentVlog.id,
-        uid: currentUser.uid,
-        authorName: currentUser.displayName || 'JoyEarn Creator',
-        authorPhotoURL: currentUser.photoURL || '',
+        uid: authCheck.user.uid,
+        authorName: currentUser?.displayName || authCheck.user.displayName || 'JoyEarn Creator',
+        authorPhotoURL: currentUser?.photoURL || authCheck.user.photoURL || '',
         text: commentInput,
         vlogHint: commentVlog,
       });
@@ -320,12 +323,14 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
   };
 
   const handleDeleteComment = async (comment: ReelComment) => {
-    if (!commentVlog || !currentUser?.uid || currentUser.uid === 'guest') return;
+    if (!commentVlog) return;
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'delete comments');
+    if (!authCheck.ok || !authCheck.user) return;
     soundService.playClick();
     const res = await deleteVlogComment({
       vlogId: commentVlog.id,
       commentId: comment.id,
-      requesterUid: currentUser.uid,
+      requesterUid: authCheck.user.uid,
     });
     if (!res.success) {
       warning();
@@ -342,7 +347,9 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
   };
 
   const handleReportComment = async (comment: ReelComment) => {
-    if (!commentVlog || !currentUser?.uid || currentUser.uid === 'guest') {
+    if (!commentVlog) return;
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'report comments');
+    if (!authCheck.ok || !authCheck.user) {
       onOpenAuth?.();
       return;
     }
@@ -350,7 +357,7 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
     const res = await reportVlogComment({
       vlogId: commentVlog.id,
       commentId: comment.id,
-      reporterUid: currentUser.uid,
+      reporterUid: authCheck.user.uid,
       reason: 'offensive language',
     });
     if (res.autoHidden) {
@@ -362,14 +369,17 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
     vlog: VlogItem,
     nextPrivacy: 'public' | 'private'
   ) => {
-    if (!currentUser?.uid || currentUser.uid === 'guest' || updatingPrivacyId === vlog.id) return;
-    if (vlog.uid !== currentUser.uid) return;
+    if (updatingPrivacyId === vlog.id) return;
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'update comment privacy');
+    if (!authCheck.ok || !authCheck.user) return;
+    const activeUid = authCheck.user.uid;
+    if (vlog.uid !== activeUid) return;
     soundService.playClick();
     setUpdatingPrivacyId(vlog.id);
     try {
       const res = await updateVlogCommentPrivacy({
         vlogId: vlog.id,
-        ownerUid: currentUser.uid,
+        ownerUid: activeUid,
         commentPrivacy: nextPrivacy,
       });
       if (!res.success) {
@@ -418,8 +428,9 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
       setUploadError('Please select a valid video file and enter a title.');
       return;
     }
-    if (!currentUser || !currentUser.uid || currentUser.uid === 'guest') {
-      setUploadError('Please sign in with Google before publishing a video.');
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'publish a video');
+    if (!authCheck.ok || !authCheck.user) {
+      setUploadError(authCheck.error || 'Please sign in to your JoyEarn account before publishing a video.');
       onOpenAuth?.();
       return;
     }
@@ -431,9 +442,9 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
 
     try {
       const res = await submitVlog({
-        uid: currentUser.uid,
-        creatorName: currentUser.displayName || 'JoyEarn Creator',
-        creatorPhotoURL: currentUser.photoURL || '',
+        uid: authCheck.user.uid,
+        creatorName: currentUser?.displayName || authCheck.user.displayName || 'JoyEarn Creator',
+        creatorPhotoURL: currentUser?.photoURL || authCheck.user.photoURL || '',
         title: uploadTitle.trim(),
         description: uploadTitle.trim(),
         category: CATEGORY_MAP[uploadCategory] || 'learning',

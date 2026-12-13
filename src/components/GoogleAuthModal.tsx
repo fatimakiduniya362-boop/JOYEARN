@@ -1,6 +1,26 @@
 import React, { useState } from 'react';
-import { Mail, CheckCircle2, ShieldCheck, LogOut, Send, AlertCircle, RefreshCw } from 'lucide-react';
-import { googleSignIn, logout, sendConfirmationEmail } from '../services/googleAuth';
+import {
+  Mail,
+  CheckCircle2,
+  ShieldCheck,
+  LogOut,
+  Send,
+  AlertCircle,
+  RefreshCw,
+  Lock,
+  LogIn,
+  UserPlus,
+} from 'lucide-react';
+import {
+  auth,
+  emailPasswordRegister,
+  emailPasswordSignIn,
+  googleSignIn,
+  isLegacyLocalProfileUid,
+  logout,
+  sendConfirmationEmail,
+  sendPasswordReset,
+} from '../services/googleAuth';
 import { AppUser } from '../types';
 
 interface GoogleAuthModalProps {
@@ -27,6 +47,43 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
   const [showEmailConfirmDialog, setShowEmailConfirmDialog] = useState(false);
+  const [showEmailAuthForm, setShowEmailAuthForm] = useState(false);
+  const [emailMode, setEmailMode] = useState<'signin' | 'signup'>('signin');
+  const [emailInput, setEmailInput] = useState(() => currentUser?.email || '');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [nameInput, setNameInput] = useState(() => currentUser?.displayName || '');
+
+  const hasVerifiedFirebaseSession = Boolean(
+    currentUser?.uid &&
+      !isLegacyLocalProfileUid(currentUser.uid) &&
+      auth.currentUser &&
+      auth.currentUser.uid === currentUser.uid
+  );
+
+  const finalizeSignedInUser = (firebaseUser: {
+    uid: string;
+    displayName: string | null;
+    email: string | null;
+    photoURL: string | null;
+  }) => {
+    const appUser: AppUser = {
+      uid: firebaseUser.uid,
+      displayName: firebaseUser.displayName,
+      email: firebaseUser.email,
+      photoURL: firebaseUser.photoURL,
+      confirmationEmailSent: false,
+    };
+    onUserChange(appUser);
+    void onAwardWelcomeBonus;
+    localStorage.setItem(`joyearn_auth_bonus_${firebaseUser.uid}`, 'true');
+    setSuccessNotice(
+      seniorMode
+        ? 'خوش آمدید! آپ کا اکاؤنٹ کامیابی سے تصدیق ہو گیا ہے۔'
+        : 'Welcome! Account verified for cloud uploads, backup, and security.'
+    );
+    setShowEmailAuthForm(false);
+    setPasswordInput('');
+  };
 
   const handleSignIn = async () => {
     setIsLoading(true);
@@ -36,31 +93,29 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
     try {
       const result = await googleSignIn();
       if (result?.user) {
-        const appUser: AppUser = {
-          uid: result.user.uid,
-          displayName: result.user.displayName,
-          email: result.user.email,
-          photoURL: result.user.photoURL,
-          confirmationEmailSent: false
-        };
-        onUserChange(appUser);
-
-        void onAwardWelcomeBonus;
-        // Record sign-in state cleanly (zero automatic welcome/login cash points)
-        localStorage.setItem(`joyearn_auth_bonus_${result.user.uid}`, 'true');
-        setSuccessNotice(
-          seniorMode
-            ? 'خوش آمدید! آپ کا گوگل اکاؤنٹ کامیابی سے منسلک ہو گیا ہے۔'
-            : 'Welcome! Connected with Google for cloud backup and security.'
-        );
+        finalizeSignedInUser(result.user);
       }
     } catch (err: any) {
-      if (err?.code === 'auth/popup-blocked' || err?.message?.includes('popup-blocked') || err?.isPopupBlocked) {
-        console.warn('Google Sign In popup blocked by browser/iframe policy.');
+      if (
+        err?.isUnsupportedWebView ||
+        err?.code === 'auth/operation-not-supported-in-this-environment' ||
+        err?.message?.includes('disallowed_useragent')
+      ) {
+        setShowEmailAuthForm(true);
         setErrorMessage(
           seniorMode
-            ? 'گوگل پاپ اپ ونڈو بلاک ہو گئی ہے۔ براہ کرم براؤزر کی اجازت دیں اور دوبارہ کوشش کریں۔'
-            : 'Google Sign-in popup was blocked by your browser. Please allow popups for this site and try again.'
+            ? 'اس ایپ ویو میں گوگل پاپ اپ محدود ہے۔ نیچے ای میل اور پاس ورڈ سے محفوظ سائن ان کریں۔'
+            : 'Google Sign-In popup is restricted in this view. Sign in with your email and password below to verify your session.'
+        );
+        return;
+      }
+
+      if (err?.code === 'auth/popup-blocked' || err?.message?.includes('popup-blocked') || err?.isPopupBlocked) {
+        setShowEmailAuthForm(true);
+        setErrorMessage(
+          seniorMode
+            ? 'گوگل پاپ اپ ونڈو بلاک ہو گئی ہے۔ براہ کرم نیچے ای میل سے سائن ان کریں۔'
+            : 'Google Sign-in popup was blocked. Allow popups or sign in with email below.'
         );
         return;
       }
@@ -71,6 +126,58 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
           ? seniorMode ? 'لاگ ان ونڈو بند ہو گئی۔ دوبارہ کوشش کریں۔' : 'Sign-in window was closed. Please try again.'
           : err.message || 'Failed to sign in with Google'
       );
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleEmailAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = emailInput.trim();
+    if (!cleanEmail || !passwordInput) {
+      setErrorMessage('Please enter both your email address and password.');
+      return;
+    }
+    if (emailMode === 'signup' && passwordInput.length < 6) {
+      setErrorMessage('Password must be at least 6 characters.');
+      return;
+    }
+    setIsLoading(true);
+    setErrorMessage(null);
+    setSuccessNotice(null);
+    try {
+      const res =
+        emailMode === 'signup'
+          ? await emailPasswordRegister(cleanEmail, passwordInput, nameInput)
+          : await emailPasswordSignIn(cleanEmail, passwordInput);
+      finalizeSignedInUser(res.user);
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+        setErrorMessage('Incorrect email or password. Try again or switch to Create Account.');
+      } else if (code === 'auth/email-already-in-use') {
+        setErrorMessage('This email already has an account. Switch to Sign In to continue.');
+      } else {
+        setErrorMessage(err?.message || 'Could not authenticate with email. Please try again.');
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    const cleanEmail = emailInput.trim();
+    if (!cleanEmail) {
+      setErrorMessage('Enter your email address first.');
+      return;
+    }
+    setIsLoading(true);
+    setErrorMessage(null);
+    try {
+      await sendPasswordReset(cleanEmail);
+      setSuccessNotice(`Password reset link sent to ${cleanEmail}.`);
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Could not send reset email.');
     } finally {
       setIsLoading(false);
     }
@@ -142,17 +249,23 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
         <div className="space-y-1 pt-1">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-gradient-to-r from-rose-100 to-pink-100 rounded-full text-rose-800 text-xs font-black">
             <ShieldCheck className="w-3.5 h-3.5 text-rose-600" />
-            <span>{seniorMode ? 'محفوظ گوگل اکاؤنٹ' : 'Google Account & Security'}</span>
+            <span>{seniorMode ? 'محفوظ اکاؤنٹ تصدیق' : 'Account Verification & Security'}</span>
           </div>
           <h2 className="font-black text-xl text-slate-900">
-            {currentUser
-              ? seniorMode ? 'آپ کا اکاؤنٹ' : 'Your Verified Profile'
-              : seniorMode ? 'گوگل سے لاگ ان کریں' : 'Continue with Google'}
+            {hasVerifiedFirebaseSession
+              ? seniorMode ? 'آپ کا تصدیق شدہ اکاؤنٹ' : 'Your Verified Profile'
+              : currentUser
+              ? seniorMode ? 'اکاؤنٹ سیشن تصدیق کریں' : 'Verify Session to Upload'
+              : seniorMode ? 'لاگ ان کریں' : 'Sign In to JoyEarn'}
           </h2>
           <p className="text-xs text-gray-500">
-            {seniorMode
-              ? 'اپنے انعامات کو محفوظ رکھیں اور تصدیقی ای میل وصول کریں'
-              : 'Sync your points securely & receive official confirmation emails.'}
+            {hasVerifiedFirebaseSession
+              ? seniorMode
+                ? 'اپنے انعامات اور ویڈیوز کو محفوظ رکھیں'
+                : 'Your Firebase authentication is active for Vlog Studio & cloud sync.'
+              : seniorMode
+              ? 'ویڈیو اپلوڈ اور کلاؤڈ بیک اپ کے لیے سائن ان کریں (پوائنٹس محفوظ رہیں گے)'
+              : 'Verify your account to upload vlogs & sync rewards safely. Your saved points remain preserved.'}
           </p>
         </div>
 
@@ -171,8 +284,8 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
           </div>
         )}
 
-        {/* User Logged In State */}
-        {currentUser ? (
+        {/* Actively Verified Firebase User State */}
+        {hasVerifiedFirebaseSession && currentUser ? (
           <div className="space-y-4">
             {/* User Profile Card */}
             <div className="bg-gradient-to-br from-slate-50 to-pink-50/50 border border-slate-200 rounded-2xl p-4 text-left flex items-center gap-3">
@@ -254,32 +367,22 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
               className="w-full py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold rounded-xl text-xs tap-bounce flex items-center justify-center gap-1.5"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span>{seniorMode ? 'لاگ آؤٹ کریں' : 'Sign Out of Google'}</span>
+              <span>{seniorMode ? 'لاگ آؤٹ کریں' : 'Sign Out'}</span>
             </button>
           </div>
         ) : (
-          /* User Not Logged In State */
-          <div className="space-y-4">
-            {/* Feature Highlights */}
-            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 text-left space-y-2">
-              <span className="text-[11px] font-black text-slate-700 uppercase tracking-wider block">
-                {seniorMode ? 'گوگل سے منسلک ہونے کے فائدے:' : 'Connected Account Benefits:'}
-              </span>
-              <ul className="text-xs text-gray-600 space-y-1.5">
-                <li className="flex items-center gap-2">
-                  <span className="text-emerald-600 font-black">✓</span>
-                  <span>{seniorMode ? 'محفوظ کلاؤڈ بیک اپ اور سنک' : 'Instant Cloud Backup & Sync'}</span>
-                </li>
-                <li className="flex items-center gap-2">
-                  <span className="text-emerald-600 font-black">✓</span>
-                  <span>{seniorMode ? 'مفت تصدیقی ای میل رسید' : 'Official account verification'}</span>
-                </li>
-                <li className="flex items-center gap-2">
-                  <span className="text-emerald-600 font-black">✓</span>
-                  <span>{seniorMode ? 'لکی وہیل روزانہ اسپن کلاؤڈ سنک' : 'Cloud sync for Lucky Wheel and streak'}</span>
-                </li>
-              </ul>
-            </div>
+          /* User Not Logged In OR Legacy Local-Only Profile Needs Real Firebase Session */
+          <div className="space-y-3.5">
+            {currentUser && !hasVerifiedFirebaseSession && (
+              <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 text-left text-xs text-amber-900">
+                <p className="font-bold">
+                  Account session verification required ({currentUser.email || currentUser.displayName || 'Saved Profile'})
+                </p>
+                <p className="text-[11px] text-amber-800 mt-0.5">
+                  Sign in once with Google or Email &amp; Password to activate cloud video uploads.
+                </p>
+              </div>
+            )}
 
             {/* Official Google Material Button */}
             <button
@@ -287,7 +390,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
               disabled={isLoading}
               className="w-full py-3 px-4 bg-white hover:bg-gray-50 text-gray-800 font-bold rounded-2xl border-2 border-gray-300 hover:border-gray-400 shadow-sm tap-bounce flex items-center justify-center gap-3 text-sm transition-all"
             >
-              {isLoading ? (
+              {isLoading && !showEmailAuthForm ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin text-rose-500" />
                   <span>Connecting with Google...</span>
@@ -318,6 +421,101 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
                 </>
               )}
             </button>
+
+            {!showEmailAuthForm ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEmailAuthForm(true);
+                  setErrorMessage(null);
+                }}
+                className="w-full py-2.5 bg-pink-50 hover:bg-pink-100 text-[#ec0078] font-bold rounded-xl text-xs border border-pink-200 flex items-center justify-center gap-1.5"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>{seniorMode ? 'ای میل اور پاس ورڈ سے سائن ان کریں' : 'Sign In / Create Account with Email'}</span>
+              </button>
+            ) : (
+              <form onSubmit={handleEmailAuthSubmit} className="space-y-2.5 text-left bg-slate-50 p-3 rounded-2xl border border-slate-200">
+                <div className="flex items-center gap-1 bg-white rounded-xl p-0.5 text-[11px] font-bold border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setEmailMode('signin')}
+                    className={`flex-1 py-1 rounded-lg ${emailMode === 'signin' ? 'bg-rose-500 text-white' : 'text-slate-600'}`}
+                  >
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEmailMode('signup')}
+                    className={`flex-1 py-1 rounded-lg ${emailMode === 'signup' ? 'bg-rose-500 text-white' : 'text-slate-600'}`}
+                  >
+                    Create Account
+                  </button>
+                </div>
+
+                {emailMode === 'signup' && (
+                  <input
+                    type="text"
+                    placeholder="Creator Name"
+                    value={nameInput}
+                    onChange={(e) => setNameInput(e.target.value)}
+                    disabled={isLoading}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800"
+                  />
+                )}
+
+                <input
+                  type="email"
+                  required
+                  placeholder="Email Address"
+                  value={emailInput}
+                  onChange={(e) => setEmailInput(e.target.value)}
+                  disabled={isLoading}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800"
+                />
+
+                <div className="relative">
+                  <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    placeholder={emailMode === 'signup' ? 'Password (min 6 chars)' : 'Password'}
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    disabled={isLoading}
+                    className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800"
+                  />
+                </div>
+
+                {emailMode === 'signin' && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={handlePasswordReset}
+                      className="text-[11px] font-bold text-rose-600 hover:underline"
+                    >
+                      Forgot Password?
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isLoading}
+                  className="w-full py-2.5 bg-gradient-to-r from-rose-500 to-pink-600 text-white font-extrabold rounded-xl text-xs flex items-center justify-center gap-1.5 disabled:opacity-70"
+                >
+                  {isLoading ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : emailMode === 'signup' ? (
+                    <UserPlus className="w-3.5 h-3.5" />
+                  ) : (
+                    <LogIn className="w-3.5 h-3.5" />
+                  )}
+                  <span>{emailMode === 'signup' ? 'Create Account' : 'Sign In'}</span>
+                </button>
+              </form>
+            )}
           </div>
         )}
 

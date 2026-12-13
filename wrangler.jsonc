@@ -6,6 +6,9 @@
     "directory": "./dist",
     "not_found_handling": "single-page-application",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/v1/*"]
+    "run_worker_first": ["/api/*", "/assets/*"]
+  },
+  "vars": {
+    "FIREBASE_PROJECT_ID": "gen-lang-client-0919717194"
   }
 }

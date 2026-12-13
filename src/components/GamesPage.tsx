@@ -14,7 +14,8 @@ export type StandaloneGameTarget =
   | 'ludo'
   | 'wheel'
   | 'garden'
-  | 'kids';
+  | 'kids'
+  | 'car_racing';
 
 export type MiniGameTarget = 'match' | 'puzzle' | 'memory';
 
@@ -87,6 +88,13 @@ export const GamesPage: React.FC<GamesPageProps> = ({
   };
   const games: ArcadeGameCard[] = useMemo(
     () => [
+      {
+        id: 'car_racing',
+        title: 'JoyEarn Car Racing',
+        urduTitle: 'جوائے ارن کار ریسنگ',
+        isTreasureHighlight: true,
+        action: () => onLaunchStandaloneGame('car_racing'),
+      },
       {
         id: 'treasure_maze',
         title: 'Treasure Maze Escape',

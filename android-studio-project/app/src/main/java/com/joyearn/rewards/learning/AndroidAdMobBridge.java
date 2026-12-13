@@ -52,7 +52,6 @@ public class AndroidAdMobBridge {
             if (host == null) return false;
             if ("https".equalsIgnoreCase(scheme) && (
                 "appassets.androidplatform.net".equalsIgnoreCase(host) ||
-                host.endsWith(".run.app") ||
                 host.endsWith(".workers.dev") ||
                 host.endsWith(".pages.dev") ||
                 host.endsWith(".web.app") ||
@@ -170,13 +169,26 @@ public class AndroidAdMobBridge {
 
     @JavascriptInterface
     public void showRewardedAd(final String adUnitId, final String placement, final String callbackName) {
+        showRewardedAdWithNonce(adUnitId, placement, callbackName, "");
+    }
+
+    @JavascriptInterface
+    public void showRewardedAdWithNonce(
+        final String adUnitId,
+        final String placement,
+        final String callbackName,
+        final String rewardNonce
+    ) {
         activity.runOnUiThread(() -> {
             if (!isTrustedWebViewOrigin()) {
                 dispatchJsCallback(callbackName, "{\"earned\":false,\"skipRetry\":true,\"reasonCode\":\"UNTRUSTED_ORIGIN\",\"error\":\"Untrusted origin\"}");
                 return;
             }
             String safePlacement = sanitizeIdentifier(placement, "rewarded");
-            String nonce = safePlacement + "_" + System.currentTimeMillis();
+            String providedNonce = sanitizeIdentifier(rewardNonce, "");
+            String nonce = !providedNonce.isEmpty()
+                ? providedNonce
+                : (safePlacement + "_" + System.currentTimeMillis());
             JoyEarnAdsController controller = JoyEarnAdsController.getInstance();
             boolean shown = controller.showRewardedForInAppPerk(
                 activity,
@@ -240,13 +252,25 @@ public class AndroidAdMobBridge {
 
     @JavascriptInterface
     public void showRewardedInterstitialAd(final String placement, final String callbackName) {
+        showRewardedInterstitialAdWithNonce(placement, callbackName, "");
+    }
+
+    @JavascriptInterface
+    public void showRewardedInterstitialAdWithNonce(
+        final String placement,
+        final String callbackName,
+        final String rewardNonce
+    ) {
         activity.runOnUiThread(() -> {
             if (!isTrustedWebViewOrigin()) {
                 dispatchJsCallback(callbackName, "{\"earned\":false,\"skipRetry\":true,\"reasonCode\":\"UNTRUSTED_ORIGIN\",\"error\":\"Untrusted origin\"}");
                 return;
             }
             String safePlacement = sanitizeIdentifier(placement, "rewarded_interstitial");
-            String nonce = safePlacement + "_ri_" + System.currentTimeMillis();
+            String providedNonce = sanitizeIdentifier(rewardNonce, "");
+            String nonce = !providedNonce.isEmpty()
+                ? providedNonce
+                : (safePlacement + "_ri_" + System.currentTimeMillis());
             JoyEarnAdsController controller = JoyEarnAdsController.getInstance();
             boolean shown = controller.showRewardedInterstitialForInAppPerk(
                 activity,

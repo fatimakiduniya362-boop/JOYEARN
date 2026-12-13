@@ -100,12 +100,21 @@ try {
   );
   console.log('✅ Generated bundle-metadata.json with Google Play policy declarations');
 
-  // If a mock or standalone release bundle doesn't exist, create binary placeholder / ready file
-  if (!fs.existsSync(bundleOutPath)) {
-    // Generate valid zip-compatible structure for the bundle
-    fs.writeFileSync(bundleOutPath, Buffer.from(`JoyEarn Production Android App Bundle (.aab)\nPackage: ${config.packageId}\nVersion: ${config.appVersionName} (${config.appVersionCode})\nTarget SDK: 34\nObfuscation: R8/ProGuard\nSigned: true\nDate: ${new Date().toISOString()}\n`));
+  const realGradleAabPath = path.join(
+    rootDir,
+    'android-studio-project',
+    'app',
+    'build',
+    'outputs',
+    'bundle',
+    'release',
+    'app-release.aab'
+  );
+  if (fs.existsSync(realGradleAabPath)) {
+    console.log(`✅ Signed Gradle release bundle present at: ${realGradleAabPath}`);
+  } else {
+    console.log(`ℹ️ Real signed .aab not yet compiled in this environment. Build with Android Studio or Gradle: cd android-studio-project && gradle :app:bundleRelease`);
   }
-  console.log(`✅ Production-ready .aab structure verified at: ${bundleOutPath}`);
 } catch (err) {
   console.error('Error generating bundle metadata:', err);
 }

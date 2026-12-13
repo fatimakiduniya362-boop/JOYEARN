@@ -1,4 +1,5 @@
-import { apiFetch } from './platformApiService';
+import { apiFetch, isStaticOrWorkerOrigin } from './platformApiService';
+import { deleteVideoBlob, getVideoBlob, saveVideoBlob } from './videoStorageService';
 import { VlogCategory } from './vlogService';
 
 export interface StudioDraft {
@@ -9,6 +10,7 @@ export interface StudioDraft {
   hashtags: string[];
   captionsText: string;
   category: VlogCategory;
+  entertainmentCategory?: string;
   visibility: 'public' | 'private' | 'unlisted';
   commentPrivacy: 'public' | 'private';
   thumbnailUrl?: string;
@@ -17,6 +19,11 @@ export interface StudioDraft {
   trimEnd?: number;
   musicTrackId?: string;
   filterId?: string;
+  videoBlobKey?: string;
+  videoFileName?: string;
+  videoMimeType?: string;
+  fileSizeMb?: number;
+  pendingUploadVlogId?: string;
   updatedAt: string;
 }
 
@@ -51,10 +58,29 @@ export function listLocalDrafts(uid: string): StudioDraft[] {
 export async function listStudioDrafts(uid: string): Promise<StudioDraft[]> {
   if (!uid || uid === 'guest') return [];
   const local = listLocalDrafts(uid);
+  if (isStaticOrWorkerOrigin()) {
+    local.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+    return local;
+  }
   const remote = await apiFetch<{ drafts: StudioDraft[] }>('/api/v1/drafts', { requireAuth: true });
   if (remote.ok && Array.isArray(remote.data?.drafts)) {
-    const seen = new Set(remote.data.drafts.map((d) => d.id));
-    const merged = [...remote.data.drafts, ...local.filter((d) => !seen.has(d.id))];
+    const localMap = new Map(local.map((d) => [d.id, d]));
+    const seen = new Set<string>();
+    const merged: StudioDraft[] = [];
+    for (const remoteDraft of remote.data.drafts) {
+      seen.add(remoteDraft.id);
+      const localMatch = localMap.get(remoteDraft.id);
+      merged.push({
+        ...remoteDraft,
+        videoBlobKey: remoteDraft.videoBlobKey || localMatch?.videoBlobKey,
+        videoFileName: remoteDraft.videoFileName || localMatch?.videoFileName,
+        videoMimeType: remoteDraft.videoMimeType || localMatch?.videoMimeType,
+        fileSizeMb: remoteDraft.fileSizeMb ?? localMatch?.fileSizeMb,
+      });
+    }
+    for (const ld of local) {
+      if (!seen.has(ld.id)) merged.push(ld);
+    }
     merged.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     try {
       localStorage.setItem(`${STUDIO_DRAFTS_PREFIX}${uid}`, JSON.stringify(merged));
@@ -65,38 +91,77 @@ export async function listStudioDrafts(uid: string): Promise<StudioDraft[]> {
 }
 
 export async function saveStudioDraft(
-  draft: Omit<StudioDraft, 'id' | 'updatedAt'> & { id?: string }
+  draft: Omit<StudioDraft, 'id' | 'updatedAt'> & { id?: string; videoBlob?: Blob | null }
 ): Promise<StudioDraft> {
   const id = draft.id || `draft_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const { videoBlob, ...metadataFields } = draft;
+
+  let videoBlobKey = metadataFields.videoBlobKey;
+  let videoFileName = metadataFields.videoFileName;
+  let videoMimeType = metadataFields.videoMimeType;
+  let fileSizeMb = metadataFields.fileSizeMb;
+
+  if (videoBlob && videoBlob.size > 0) {
+    videoBlobKey = videoBlobKey || `draft_media_${id}`;
+    videoMimeType = videoBlob.type || videoMimeType || 'video/mp4';
+    videoFileName =
+      videoFileName ||
+      (videoBlob instanceof File && videoBlob.name ? videoBlob.name : `${id}.mp4`);
+    fileSizeMb = Number((videoBlob.size / (1024 * 1024)).toFixed(2));
+    await saveVideoBlob(videoBlobKey, videoBlob, videoMimeType, videoFileName).catch(() => {});
+  }
+
   const full: StudioDraft = {
-    ...draft,
+    ...metadataFields,
     id,
     hashtags: Array.from(new Set(draft.hashtags || [])).slice(0, 12),
+    videoBlobKey,
+    videoFileName,
+    videoMimeType,
+    fileSizeMb,
     updatedAt: new Date().toISOString(),
   };
+
   if (typeof window !== 'undefined' && draft.uid) {
     const list = listLocalDrafts(draft.uid).filter((d) => d.id !== id);
     try {
       localStorage.setItem(`${STUDIO_DRAFTS_PREFIX}${draft.uid}`, JSON.stringify([full, ...list].slice(0, 25)));
     } catch {}
   }
-  await apiFetch(`/api/v1/drafts/${encodeURIComponent(id)}`, {
-    method: 'PUT',
-    requireAuth: true,
-    body: JSON.stringify(full),
-  }).catch(() => {});
+
+  if (!isStaticOrWorkerOrigin()) {
+    await apiFetch(`/api/v1/drafts/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      requireAuth: true,
+      body: JSON.stringify(full),
+    }).catch(() => {});
+  }
+
   return full;
 }
 
+export async function loadDraftVideoBlob(draft: StudioDraft | null | undefined): Promise<Blob | null> {
+  if (!draft?.videoBlobKey) return null;
+  return await getVideoBlob(draft.videoBlobKey);
+}
+
 export async function deleteStudioDraft(uid: string, draftId: string): Promise<void> {
+  let blobKeyToDelete: string | undefined;
   if (typeof window !== 'undefined' && uid) {
-    const list = listLocalDrafts(uid).filter((d) => d.id !== draftId);
+    const existing = listLocalDrafts(uid);
+    blobKeyToDelete = existing.find((d) => d.id === draftId)?.videoBlobKey;
+    const list = existing.filter((d) => d.id !== draftId);
     try {
       localStorage.setItem(`${STUDIO_DRAFTS_PREFIX}${uid}`, JSON.stringify(list));
     } catch {}
   }
-  await apiFetch(`/api/v1/drafts/${encodeURIComponent(draftId)}`, {
-    method: 'DELETE',
-    requireAuth: true,
-  }).catch(() => {});
+  if (blobKeyToDelete) {
+    await deleteVideoBlob(blobKeyToDelete).catch(() => {});
+  }
+  if (!isStaticOrWorkerOrigin()) {
+    await apiFetch(`/api/v1/drafts/${encodeURIComponent(draftId)}`, {
+      method: 'DELETE',
+      requireAuth: true,
+    }).catch(() => {});
+  }
 }

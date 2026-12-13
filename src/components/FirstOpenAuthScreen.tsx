@@ -2,10 +2,20 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Lock,
   LogIn,
-  RefreshCw
+  RefreshCw,
+  UserPlus,
 } from 'lucide-react';
-import { googleSignIn } from '../services/googleAuth';
+import {
+  emailPasswordRegister,
+  emailPasswordSignIn,
+  googleSignIn,
+  sendPasswordReset,
+} from '../services/googleAuth';
 import { AppUser } from '../types';
 import { soundService } from '../services/soundService';
 import { claimWelcomeBonusInFirestore } from '../services/firestoreService';
@@ -16,13 +26,52 @@ interface FirstOpenAuthScreenProps {
   seniorMode: boolean;
 }
 
+function mapFirebaseAuthError(err: any, seniorMode: boolean): string {
+  const code = String(err?.code || '');
+  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+    return seniorMode
+      ? 'ای میل یا پاس ورڈ غلط ہے۔ دوبارہ چیک کریں یا نیا اکاؤنٹ بنائیں۔'
+      : 'Incorrect email or password. Please check and try again, or switch to Create Account.';
+  }
+  if (code === 'auth/email-already-in-use') {
+    return seniorMode
+      ? 'یہ ای میل پہلے سے رجسٹرڈ ہے۔ براہ کرم سائن ان کریں۔'
+      : 'An account with this email already exists. Switch to Sign In to continue.';
+  }
+  if (code === 'auth/weak-password') {
+    return seniorMode
+      ? 'پاس ورڈ کم از کم 6 حروف کا ہونا چاہیے۔'
+      : 'Password must be at least 6 characters long.';
+  }
+  if (code === 'auth/invalid-email') {
+    return seniorMode ? 'درست ای میل ایڈریس درج کریں۔' : 'Please enter a valid email address.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return seniorMode
+      ? 'بہت زیادہ کوششیں ہوئیں۔ تھوڑی دیر بعد دوبارہ کوشش کریں۔'
+      : 'Too many attempts. Please wait a moment or reset your password.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return seniorMode
+      ? 'انٹرنیٹ کنکشن درکار ہے۔ کنکشن چیک کر کے دوبارہ کوشش کریں۔'
+      : 'Network error. Please check your internet connection and try again.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email sign-in is currently being enabled. Please use Continue with Google or try again shortly.';
+  }
+  return err?.message || 'Authentication failed. Please try again.';
+}
+
 export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
   onSuccessAuth,
-  seniorMode
+  seniorMode,
 }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [showSignInForm, setShowSignInForm] = useState(false);
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [showPassword, setShowPassword] = useState(false);
   const [email, setEmail] = useState(() => {
     try {
       return localStorage.getItem('joyearn_user_email') || '';
@@ -30,6 +79,7 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
       return '';
     }
   });
+  const [password, setPassword] = useState('');
   const [name, setName] = useState(() => {
     try {
       return localStorage.getItem('joyearn_userName') || '';
@@ -38,46 +88,56 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
     }
   });
 
+  const finalizeAuthenticatedUser = async (firebaseUser: {
+    uid: string;
+    displayName: string | null;
+    email: string | null;
+    photoURL: string | null;
+  }) => {
+    const appUser: AppUser = {
+      uid: firebaseUser.uid,
+      displayName: firebaseUser.displayName,
+      email: firebaseUser.email,
+      photoURL: firebaseUser.photoURL,
+      confirmationEmailSent: false,
+    };
+
+    try {
+      localStorage.setItem('joyearn_stable_device_uid', firebaseUser.uid);
+      localStorage.setItem('joyearn_app_user', JSON.stringify(appUser));
+      localStorage.setItem('joyearn_has_completed_onboarding', 'true');
+      if (firebaseUser.displayName) {
+        localStorage.setItem('joyearn_userName', firebaseUser.displayName.split(' ')[0]);
+      }
+      if (firebaseUser.email) {
+        localStorage.setItem('joyearn_user_email', firebaseUser.email);
+      }
+    } catch {}
+
+    try {
+      await claimWelcomeBonusInFirestore(
+        firebaseUser.uid,
+        firebaseUser.email,
+        firebaseUser.displayName
+      );
+    } catch {
+      // Do not block sign-in if Firestore check is offline
+    }
+
+    soundService.playFanfare();
+    onSuccessAuth(appUser, 0);
+  };
+
   const handleGoogleContinue = async () => {
     soundService.playClick();
     setIsLoading(true);
     setErrorMessage(null);
+    setInfoMessage(null);
 
     try {
       const result = await googleSignIn();
       if (result?.user) {
-        const appUser: AppUser = {
-          uid: result.user.uid,
-          displayName: result.user.displayName,
-          email: result.user.email,
-          photoURL: result.user.photoURL,
-          confirmationEmailSent: false
-        };
-
-        localStorage.setItem('joyearn_stable_device_uid', result.user.uid);
-        localStorage.setItem('joyearn_app_user', JSON.stringify(appUser));
-        localStorage.setItem('joyearn_has_completed_onboarding', 'true');
-        if (result.user.displayName) {
-          localStorage.setItem('joyearn_userName', result.user.displayName.split(' ')[0]);
-        }
-        if (result.user.email) {
-          localStorage.setItem('joyearn_user_email', result.user.email);
-        }
-
-        // Preserve existing Firestore new-user / existing-user recognition; new users start at 0 Points & $0.00
-        const welcomeBonus = 0;
-        try {
-          await claimWelcomeBonusInFirestore(
-            result.user.uid,
-            result.user.email,
-            result.user.displayName
-          );
-        } catch {
-          // Do not block sign-in if Firestore check is offline
-        }
-
-        soundService.playFanfare();
-        onSuccessAuth(appUser, welcomeBonus);
+        await finalizeAuthenticatedUser(result.user);
       } else {
         setIsLoading(false);
       }
@@ -91,8 +151,8 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
         setShowSignInForm(true);
         setErrorMessage(
           seniorMode
-            ? 'اس ایپ ویو میں گوگل لاگ ان دستیاب نہیں۔ نیچے ای میل کے ذریعے محفوظ طریقے سے سائن ان کریں۔'
-            : 'Google Sign-In popup is restricted inside this embedded view. Enter your email below to continue with your JoyEarn account.'
+            ? 'اس ایپ ویو میں گوگل لاگ ان دستیاب نہیں۔ نیچے ای میل اور پاس ورڈ سے محفوظ سائن ان کریں۔'
+            : 'Google OAuth popups are restricted in this embedded view. Sign in with your email and password below to connect your JoyEarn account.'
         );
         return;
       }
@@ -101,8 +161,8 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
         setShowSignInForm(true);
         setErrorMessage(
           seniorMode
-            ? 'گوگل پاپ اپ بلاک ہو گیا ہے۔ براہ کرم سائن ان فارم استعمال کریں۔'
-            : 'Google Sign-In popup was blocked by your browser. Please allow popups or use Sign In below.'
+            ? 'گوگل پاپ اپ بلاک ہو گیا ہے۔ براہ کرم ای میل سائن ان فارم استعمال کریں۔'
+            : 'Google Sign-In popup was blocked by your browser. Please allow popups or sign in with email below.'
         );
         return;
       }
@@ -117,8 +177,8 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
       } else if (err.code === 'auth/network-request-failed') {
         setErrorMessage(
           seniorMode
-            ? 'آپ آف لائن ہیں۔ محفوظ شدہ مواد استعمال کرنے کے لیے نیچے سائن ان کریں۔'
-            : 'You are offline, showing saved content. Use Sign In below to continue offline.'
+            ? 'نیٹ ورک موجود نہیں۔ براہ کرم انٹرنیٹ چیک کر کے دوبارہ کوشش کریں۔'
+            : 'Network unavailable. Connect to the internet and try again.'
         );
       } else {
         setErrorMessage(err.message || 'Unable to sign in with Google. Please try again.');
@@ -126,42 +186,59 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
     }
   };
 
-  const handleSubmitSignIn = (e: React.FormEvent) => {
+  const handleSubmitEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanEmail = email.trim();
-    if (!cleanEmail) return;
-
-    const cleanName = name.trim() || cleanEmail.split('@')[0] || 'Learner';
-
-    soundService.playClick();
-    let stableUid = localStorage.getItem('joyearn_stable_device_uid');
-    if (!stableUid) {
-      stableUid = 'joy_' + Math.random().toString(36).substring(2, 11);
-      localStorage.setItem('joyearn_stable_device_uid', stableUid);
+    if (!cleanEmail || !password) {
+      setErrorMessage('Please enter both your email address and password.');
+      return;
+    }
+    if (authMode === 'signup' && password.length < 6) {
+      setErrorMessage('Password must be at least 6 characters.');
+      return;
     }
 
-    const localUser: AppUser = {
-      uid: stableUid,
-      displayName: cleanName,
-      email: cleanEmail,
-      photoURL: null,
-      confirmationEmailSent: false
-    };
+    soundService.playClick();
+    setIsLoading(true);
+    setErrorMessage(null);
+    setInfoMessage(null);
 
-    localStorage.setItem('joyearn_userName', cleanName);
-    localStorage.setItem('joyearn_user_email', cleanEmail);
-    localStorage.setItem('joyearn_app_user', JSON.stringify(localUser));
-    localStorage.setItem('joyearn_has_completed_onboarding', 'true');
+    try {
+      const res =
+        authMode === 'signup'
+          ? await emailPasswordRegister(cleanEmail, password, name)
+          : await emailPasswordSignIn(cleanEmail, password);
+      await finalizeAuthenticatedUser(res.user);
+    } catch (err: any) {
+      setIsLoading(false);
+      setErrorMessage(mapFirebaseAuthError(err, seniorMode));
+    }
+  };
 
-    soundService.playFanfare();
-    onSuccessAuth(localUser, 0);
+  const handleForgotPassword = async () => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      setErrorMessage('Enter your email address first so we can send a password reset link.');
+      return;
+    }
+    setIsLoading(true);
+    setErrorMessage(null);
+    setInfoMessage(null);
+    try {
+      await sendPasswordReset(cleanEmail);
+      setInfoMessage(`Password reset link sent to ${cleanEmail}. Check your inbox.`);
+    } catch (err: any) {
+      setErrorMessage(mapFirebaseAuthError(err, seniorMode));
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-gradient-to-br from-rose-500 via-pink-600 to-amber-500 p-4 overflow-y-auto">
       <div className="absolute inset-0 bg-black/20 backdrop-blur-xs pointer-events-none" />
 
-      <div className="w-full max-w-sm bg-white rounded-3xl p-6 sm:p-7 shadow-2xl border-4 border-white/80 relative space-y-6 my-auto text-center z-10 animate-fade-in">
+      <div className="w-full max-w-sm bg-white rounded-3xl p-6 sm:p-7 shadow-2xl border-4 border-white/80 relative space-y-5 my-auto text-center z-10 animate-fade-in">
         {/* JoyEarn Rewards Brand Header */}
         <div className="space-y-3">
           <div className="mx-auto w-18 h-18 rounded-3xl bg-gradient-to-tr from-rose-500 to-pink-500 flex items-center justify-center shadow-xl shadow-pink-500/35 text-4xl border-2 border-white">
@@ -179,6 +256,13 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
           <div className="p-3 bg-red-50 border border-red-200 rounded-2xl text-left text-xs text-red-700 flex items-start gap-2">
             <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
             <p className="text-[11px] leading-relaxed text-red-600 font-medium">{errorMessage}</p>
+          </div>
+        )}
+
+        {infoMessage && (
+          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl text-left text-xs text-emerald-800 flex items-start gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            <p className="text-[11px] leading-relaxed font-semibold">{infoMessage}</p>
           </div>
         )}
 
@@ -229,18 +313,19 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
               onClick={() => {
                 soundService.playClick();
                 setErrorMessage(null);
+                setInfoMessage(null);
                 setShowSignInForm(true);
               }}
               disabled={isLoading}
               className="w-full h-12 px-4 bg-gradient-to-r from-rose-500 to-pink-600 hover:from-rose-600 hover:to-pink-700 text-white font-extrabold rounded-2xl shadow-md shadow-rose-500/25 tap-bounce flex items-center justify-center gap-2 text-sm transition-all disabled:opacity-70"
             >
               <LogIn className="w-4 h-4" />
-              <span>Sign In</span>
+              <span>Sign In with Email</span>
             </button>
           </div>
         ) : (
-          /* Existing Sign-In Interface */
-          <form onSubmit={handleSubmitSignIn} className="space-y-3 text-left pt-1">
+          /* Real Firebase Email & Password Sign-In / Sign-Up Form */
+          <form onSubmit={handleSubmitEmailAuth} className="space-y-3 text-left pt-1">
             <div className="flex items-center justify-between">
               <button
                 type="button"
@@ -248,39 +333,118 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
                   soundService.playClick();
                   setShowSignInForm(false);
                   setErrorMessage(null);
+                  setInfoMessage(null);
                 }}
                 className="inline-flex items-center gap-1 text-xs font-bold text-slate-500 hover:text-slate-800 py-1"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>Back</span>
               </button>
-              <span className="text-xs font-extrabold text-slate-700">Sign In</span>
+              <div className="flex items-center gap-1 bg-slate-100 rounded-xl p-0.5 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('signin');
+                    setErrorMessage(null);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg transition-colors ${
+                    authMode === 'signin' ? 'bg-white text-rose-600 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('signup');
+                    setErrorMessage(null);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg transition-colors ${
+                    authMode === 'signup' ? 'bg-white text-rose-600 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Create Account
+                </button>
+              </div>
             </div>
 
             <div className="space-y-2.5">
+              {authMode === 'signup' && (
+                <input
+                  type="text"
+                  placeholder="Creator Name (e.g., Ayesha)"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  disabled={isLoading}
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-semibold text-slate-800 placeholder-slate-400 focus:outline-hidden focus:border-rose-500 focus:bg-white transition-colors"
+                />
+              )}
               <input
                 type="email"
                 required
                 placeholder="Email Address"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
+                disabled={isLoading}
                 className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-semibold text-slate-800 placeholder-slate-400 focus:outline-hidden focus:border-rose-500 focus:bg-white transition-colors"
               />
-              <input
-                type="text"
-                placeholder="Name (Optional)"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-semibold text-slate-800 placeholder-slate-400 focus:outline-hidden focus:border-rose-500 focus:bg-white transition-colors"
-              />
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  placeholder={authMode === 'signup' ? 'Create Password (min 6 chars)' : 'Password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  disabled={isLoading}
+                  className="w-full pl-9 pr-10 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-semibold text-slate-800 placeholder-slate-400 focus:outline-hidden focus:border-rose-500 focus:bg-white transition-colors"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((p) => !p)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
+
+            {authMode === 'signin' && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={isLoading}
+                  onClick={handleForgotPassword}
+                  className="text-[11px] font-bold text-rose-600 hover:text-rose-700"
+                >
+                  Forgot Password?
+                </button>
+              </div>
+            )}
 
             <button
               type="submit"
-              className="w-full h-12 bg-gradient-to-r from-rose-500 to-pink-600 hover:from-rose-600 hover:to-pink-700 text-white font-extrabold rounded-2xl text-sm shadow-md shadow-rose-500/25 tap-bounce flex items-center justify-center gap-2 transition-all"
+              disabled={isLoading}
+              className="w-full h-12 bg-gradient-to-r from-rose-500 to-pink-600 hover:from-rose-600 hover:to-pink-700 text-white font-extrabold rounded-2xl text-sm shadow-md shadow-rose-500/25 tap-bounce flex items-center justify-center gap-2 transition-all disabled:opacity-70"
             >
-              <LogIn className="w-4 h-4" />
-              <span>Sign In</span>
+              {isLoading ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>{authMode === 'signup' ? 'Creating Account...' : 'Signing In...'}</span>
+                </>
+              ) : authMode === 'signup' ? (
+                <>
+                  <UserPlus className="w-4 h-4" />
+                  <span>Create Verified Account</span>
+                </>
+              ) : (
+                <>
+                  <LogIn className="w-4 h-4" />
+                  <span>Sign In</span>
+                </>
+              )}
             </button>
           </form>
         )}

@@ -396,3 +396,16 @@ html, body {
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;
 }
+
+.joyearn-high-contrast {
+  filter: contrast(1.14) saturate(1.08);
+}
+
+.joyearn-high-contrast button:focus-visible,
+.joyearn-high-contrast input:focus-visible,
+.joyearn-high-contrast select:focus-visible,
+.joyearn-high-contrast textarea:focus-visible {
+  outline: 3px solid #f59e0b !important;
+  outline-offset: 2px !important;
+}
+

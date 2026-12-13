@@ -38,8 +38,11 @@ import {
   ListVideo,
   Plus,
   Copyright,
+  ExternalLink,
+  EyeOff,
 } from 'lucide-react';
 import { AppUser, VideoContent } from '../types';
+import { ensureAuthenticatedFirebaseUser, isLegacyLocalProfileUid } from '../services/googleAuth';
 import { createCategoryPosterDataUrl } from '../utils/posterSvg';
 import {
   WATCH_PAGE_VIDEOS,
@@ -49,6 +52,8 @@ import { getMergedVideos, extractYouTubeId } from '../services/videoAdminService
 import {
   fetchApprovedVlogsPage,
   getPlayableVlogUrl,
+  isValidPlayableMediaUrl,
+  isValidYouTubeVideoId,
   reportVlog,
   toggleVlogLike,
   fetchVlogLikeCounts,
@@ -100,6 +105,141 @@ import {
   AdMobRewardedModal,
   type VerifiedRewardedAdCallbackPayload,
 } from './AdMobRewardedModal';
+import { DirectAdCampaign } from '../../shared/adPlatformTypes';
+import { validateSponsorDestinationUrl } from '../../shared/adPlatformValidation';
+import {
+  loadActiveDirectCampaigns,
+  selectEligibleCampaigns,
+  syncFrequencyConfigFromServer,
+  trackAdTelemetry,
+} from '../services/adEngineService';
+import { submitAdModerationReport } from '../services/advertiserPortalService';
+import { SponsoredStoriesStrip } from './SponsoredStoriesStrip';
+
+const DirectNativeFeedCard: React.FC<{
+  campaign: DirectAdCampaign;
+  viewerUid?: string | null;
+  onHideAd: (campaignId: string) => void;
+}> = ({ campaign, viewerUid, onHideAd }) => {
+  const trackedRef = useRef(false);
+  const urlCheck = validateSponsorDestinationUrl(campaign.destinationUrl);
+  const safeHref = urlCheck.valid ? urlCheck.normalizedUrl : '#';
+
+  useEffect(() => {
+    if (!trackedRef.current) {
+      trackedRef.current = true;
+      void trackAdTelemetry({
+        campaignId: campaign.id,
+        network: 'direct_sponsor',
+        placement: 'feed_native',
+        eventType: 'impression',
+        viewerUid,
+      });
+    }
+  }, [campaign.id, viewerUid]);
+
+  return (
+    <aside
+      aria-label="Sponsored post"
+      className="rounded-2xl border border-amber-300/80 bg-gradient-to-br from-amber-50/90 via-white to-pink-50/70 p-3.5 shadow-xs space-y-2.5"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          {campaign.brandLogoUrl ? (
+            <img
+              src={campaign.brandLogoUrl}
+              alt={campaign.companyName}
+              className="w-8 h-8 rounded-full object-cover border border-amber-300 shrink-0"
+            />
+          ) : (
+            <div className="w-8 h-8 rounded-full bg-amber-500 text-slate-950 font-black text-xs flex items-center justify-center shrink-0">
+              {campaign.companyName.charAt(0).toUpperCase()}
+            </div>
+          )}
+          <div className="min-w-0">
+            <p className="text-xs font-black text-slate-900 truncate">{campaign.companyName}</p>
+            <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-amber-800">
+              <span className="px-1.5 py-0.2 rounded bg-amber-200 border border-amber-300 uppercase">
+                Sponsored • Ad
+              </span>
+              <span>Partner Campaign</span>
+            </span>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={async () => {
+            void trackAdTelemetry({
+              campaignId: campaign.id,
+              network: 'direct_sponsor',
+              placement: 'feed_native',
+              eventType: 'hide',
+              viewerUid,
+            });
+            await submitAdModerationReport({
+              campaignId: campaign.id,
+              advertiserName: campaign.companyName,
+              reporterUid: viewerUid || 'anonymous',
+              placement: 'feed_native',
+              action: 'hide',
+              reason: 'Hidden from Watch feed',
+            });
+            onHideAd(campaign.id);
+          }}
+          className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] font-bold flex items-center gap-1 shrink-0"
+          aria-label="Hide sponsored card"
+        >
+          <EyeOff className="w-3 h-3" />
+          <span>Hide</span>
+        </button>
+      </div>
+
+      {campaign.creativeUrl && campaign.creativeType === 'image' && (
+        <div className="w-full aspect-video rounded-xl overflow-hidden bg-slate-100">
+          <img
+            src={campaign.creativeUrl}
+            alt={campaign.headline}
+            className="w-full h-full object-cover"
+            loading="lazy"
+          />
+        </div>
+      )}
+
+      <div className="space-y-1">
+        <h4 className="text-sm font-black text-slate-900 leading-snug">{campaign.headline}</h4>
+        {campaign.caption && (
+          <p className="text-xs text-slate-600 line-clamp-2">{campaign.caption}</p>
+        )}
+      </div>
+
+      <div className="flex items-center justify-between gap-2 pt-0.5">
+        <span className="text-[10px] text-slate-500 font-medium">
+          Zero JP/USD rewards for ad clicks
+        </span>
+        {urlCheck.valid && (
+          <a
+            href={safeHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => {
+              void trackAdTelemetry({
+                campaignId: campaign.id,
+                network: 'direct_sponsor',
+                placement: 'feed_native',
+                eventType: 'click',
+                viewerUid,
+              });
+            }}
+            className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#ec0078] to-rose-600 text-white text-xs font-black inline-flex items-center gap-1.5 shadow-xs"
+          >
+            <span>{campaign.ctaLabel || 'Learn More'}</span>
+            <ExternalLink className="w-3 h-3" />
+          </a>
+        )}
+      </div>
+    </aside>
+  );
+};
 
 export const VLOG_FEED_CATEGORIES = [
   'All',
@@ -355,6 +495,34 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilterMode>('none');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [directCampaigns, setDirectCampaigns] = useState<DirectAdCampaign[]>([]);
+  const [hiddenAdIds, setHiddenAdIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([loadActiveDirectCampaigns(), syncFrequencyConfigFromServer()]).then(([list]) => {
+      if (active) setDirectCampaigns(list);
+    });
+    return () => {
+      active = false;
+    };
+  }, [refreshTrigger]);
+
+  const visibleDirectCampaigns = useMemo(
+    () => directCampaigns.filter((c) => !hiddenAdIds.includes(c.id)),
+    [directCampaigns, hiddenAdIds]
+  );
+
+  const eligibleNativeFeedAds = useMemo(
+    () =>
+      selectEligibleCampaigns(visibleDirectCampaigns, {
+        placement: 'feed_native',
+        userEmail: currentUser?.email,
+        hasAdFree,
+        userLanguage: seniorMode ? 'Urdu' : 'both',
+      }),
+    [visibleDirectCampaigns, currentUser?.email, hasAdFree, seniorMode]
+  );
   const [mediaNotice, setMediaNotice] = useState<string | null>(null);
   const [localRefreshBump, setLocalRefreshBump] = useState(0);
   const [galleryModalOpen, setGalleryModalOpen] = useState(false);
@@ -711,7 +879,12 @@ export const WatchPage: React.FC<WatchPageProps> = ({
       const id = `vlog_${vlog.id}`;
       if (seenIds.has(id)) return;
       const ytId = vlog.videoId ? extractYouTubeId(vlog.videoId) || vlog.videoId : undefined;
-      const isYoutube = vlog.videoType === 'youtube' || (Boolean(ytId) && !vlog.videoUrl && !vlog.nativeMediaId);
+      const validYt = isValidYouTubeVideoId(ytId);
+      const validDirect = isValidPlayableMediaUrl(vlog.videoUrl) || Boolean(vlog.nativeMediaId);
+      if (!validYt && !validDirect) {
+        return;
+      }
+      const isYoutube = vlog.videoType === 'youtube' || (validYt && !validDirect);
       const trackedViews = typeof vlog.viewCount === 'number' ? vlog.viewCount : 0;
       items.push({
         id,
@@ -730,7 +903,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         captionsText: vlog.captionsText,
         points: 25,
         videoType: isYoutube ? 'youtube' : 'native',
-        mediaUrl: vlog.videoUrl || DEFAULT_FALLBACK_VIDEO_STREAM,
+        mediaUrl: isValidPlayableMediaUrl(vlog.videoUrl) ? vlog.videoUrl : DEFAULT_FALLBACK_VIDEO_STREAM,
         fallbackMediaUrl: DEFAULT_FALLBACK_VIDEO_STREAM,
         youtubeId: isYoutube ? ytId : undefined,
         likeCount: vlog.likeCount || 0,
@@ -755,7 +928,13 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         vid.videoType === 'embed' || (!vid.mediaUrl && vid.videoUrl?.includes('youtu'))
           ? extractYouTubeId(vid.videoUrl || vid.mediaUrl || '') || undefined
           : undefined;
-      const isYoutube = Boolean(ytId) && vid.videoType !== 'native';
+      const validYt = isValidYouTubeVideoId(ytId);
+      const rawUrl = vid.mediaUrl || vid.videoUrl;
+      const validDirect = isValidPlayableMediaUrl(rawUrl);
+      if (!validYt && !validDirect) {
+        return;
+      }
+      const isYoutube = validYt && vid.videoType !== 'native';
       items.push({
         id: vid.id,
         title: vid.title,
@@ -770,7 +949,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         summary: vid.summary,
         points: vid.points || 25,
         videoType: isYoutube ? 'youtube' : 'native',
-        mediaUrl: vid.mediaUrl || vid.videoUrl || DEFAULT_FALLBACK_VIDEO_STREAM,
+        mediaUrl: validDirect ? rawUrl : DEFAULT_FALLBACK_VIDEO_STREAM,
         fallbackMediaUrl: vid.fallbackMediaUrl || DEFAULT_FALLBACK_VIDEO_STREAM,
         youtubeId: ytId,
         likeCount: Math.max(catalogLikeCounts[vid.id] || 0, 0),
@@ -1111,8 +1290,9 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     light();
     if (likingIdsRef.current.has(video.id)) return;
 
-    if (!currentUser?.uid || currentUser.uid === 'guest') {
-      showToast('Please sign in with Google to like videos.');
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'like videos');
+    if (!authCheck.ok || !authCheck.user) {
+      showToast(authCheck.error || 'Please sign in to your JoyEarn account to like videos.');
       onOpenAuth?.();
       return;
     }
@@ -1126,7 +1306,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
 
     likingIdsRef.current.add(video.id);
     try {
-      const res = await toggleVlogLike(rawTargetId, currentUser.uid, {
+      const res = await toggleVlogLike(rawTargetId, authCheck.user.uid, {
         allowCatalogFallback: true,
         baseCount,
       });
@@ -1164,7 +1344,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
           : curr
       );
       if (res.liked) {
-        recordDailyFeatureActivity(currentUser.uid, 'feature_vlog_engage');
+        recordDailyFeatureActivity(authCheck.user.uid, 'feature_vlog_engage');
       }
     } finally {
       likingIdsRef.current.delete(video.id);
@@ -1186,8 +1366,9 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     e.preventDefault();
     const targetVideo = overrideTarget || activeVideo || quickCommentsVideo;
     if (!targetVideo || submittingComment) return;
-    if (!currentUser?.uid || currentUser.uid === 'guest') {
-      setCommentError('Please sign in with Google to comment.');
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'comment');
+    if (!authCheck.ok || !authCheck.user) {
+      setCommentError(authCheck.error || 'Please sign in to your JoyEarn account to comment.');
       onOpenAuth?.();
       return;
     }
@@ -1198,9 +1379,9 @@ export const WatchPage: React.FC<WatchPageProps> = ({
       const targetId = targetVideo.vlogRef?.id || targetVideo.id;
       const res = await addVlogComment({
         vlogId: targetId,
-        uid: currentUser.uid,
-        authorName: currentUser.displayName || 'JoyEarn Learner',
-        authorPhotoURL: currentUser.photoURL || '',
+        uid: authCheck.user.uid,
+        authorName: currentUser?.displayName || authCheck.user.displayName || 'JoyEarn Learner',
+        authorPhotoURL: currentUser?.photoURL || authCheck.user.photoURL || '',
         text: commentInput,
         parentId: replyingToComment?.id,
         vlogHint: targetVideo.vlogRef || null,
@@ -1225,19 +1406,20 @@ export const WatchPage: React.FC<WatchPageProps> = ({
       } else {
         setCatalogCommentCounts((prev) => ({ ...prev, [targetVideo.id]: nextCount }));
       }
-      recordDailyFeatureActivity(currentUser.uid, 'feature_vlog_engage');
+      recordDailyFeatureActivity(authCheck.user.uid, 'feature_vlog_engage');
     } finally {
       setSubmittingComment(false);
     }
   };
 
   const handleDeleteComment = async (comment: ReelComment, targetVideo: WatchFeedVideo) => {
-    if (!currentUser?.uid || currentUser.uid === 'guest') return;
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'delete comments');
+    if (!authCheck.ok || !authCheck.user) return;
     soundService.playClick();
     const res = await deleteVlogComment({
       vlogId: targetVideo.vlogRef?.id || targetVideo.id,
       commentId: comment.id,
-      requesterUid: currentUser.uid,
+      requesterUid: authCheck.user.uid,
     });
     if (!res.success) {
       showToast(res.error || 'Could not delete comment.');
@@ -1256,8 +1438,9 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   };
 
   const handleReportComment = async (comment: ReelComment, targetVideo: WatchFeedVideo) => {
-    if (!currentUser?.uid || currentUser.uid === 'guest') {
-      showToast('Please sign in to report comments.');
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'report comments');
+    if (!authCheck.ok || !authCheck.user) {
+      showToast(authCheck.error || 'Please sign in to your JoyEarn account to report comments.');
       onOpenAuth?.();
       return;
     }
@@ -1265,7 +1448,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     const res = await reportVlogComment({
       vlogId: targetVideo.vlogRef?.id || targetVideo.id,
       commentId: comment.id,
-      reporterUid: currentUser.uid,
+      reporterUid: authCheck.user.uid,
       reason: 'offensive language',
     });
     if (res.autoHidden) {
@@ -2485,6 +2668,14 @@ export const WatchPage: React.FC<WatchPageProps> = ({
 
       {/* Main Vertical Video Feed */}
       <main className="px-4 pt-1 space-y-5">
+        <SponsoredStoriesStrip
+          campaigns={visibleDirectCampaigns}
+          viewerUid={currentUser?.uid}
+          userEmail={currentUser?.email}
+          hasAdFree={hasAdFree}
+          userLanguage={seniorMode ? 'Urdu' : 'both'}
+          onHideAd={(cid) => setHiddenAdIds((prev) => (prev.includes(cid) ? prev : [...prev, cid]))}
+        />
         {loadingFeed && unifiedFeed.length === 0 ? (
           <div className="space-y-5">
             {[1, 2, 3].map((n) => (
@@ -2802,13 +2993,27 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                 </div>
               </article>
               {showNativeAfter && (
-                <AdBannerSlot
-                  placement="vlogs"
-                  variant="native_card"
-                  userEmail={currentUser?.email}
-                  hasAdFree={hasAdFree}
-                  seniorMode={seniorMode}
-                />
+                eligibleNativeFeedAds.length > 0 ? (
+                  <DirectNativeFeedCard
+                    campaign={
+                      eligibleNativeFeedAds[
+                        (Math.floor((idx + 1) / nativeSpacing) - 1) % eligibleNativeFeedAds.length
+                      ]
+                    }
+                    viewerUid={currentUser?.uid}
+                    onHideAd={(cid) =>
+                      setHiddenAdIds((prev) => (prev.includes(cid) ? prev : [...prev, cid]))
+                    }
+                  />
+                ) : (
+                  <AdBannerSlot
+                    placement="vlogs"
+                    variant="native_card"
+                    userEmail={currentUser?.email}
+                    hasAdFree={hasAdFree}
+                    seniorMode={seniorMode}
+                  />
+                )
               )}
               </React.Fragment>
             );
@@ -3410,7 +3615,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         perkLabel={seniorMode ? 'فین بوسٹ بیج (غیر نقدی پرک)' : 'Fan Boost Creator Badge (Non-Cash Perk)'}
         format="rewarded"
         placement="watch_feed_perk"
-        userUid={currentUser?.uid || 'local'}
+        userUid={isLegacyLocalProfileUid(currentUser?.uid) ? undefined : currentUser?.uid}
         seniorMode={seniorMode}
       />
     </div>

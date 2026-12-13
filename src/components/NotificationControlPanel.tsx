@@ -181,53 +181,118 @@ export const NotificationControlPanel: React.FC<NotificationControlPanelProps> =
         />
       </div>
 
-      {/* Optional Notification Categories */}
+      {/* Optional Notification Categories: Learning, Earning & Finance */}
       <div className="bg-white border border-slate-200 rounded-2xl p-3 divide-y divide-slate-100">
         <SwitchRow
-          label={isUrdu ? 'اختیاری اطلاعات (Optional Notifications)' : 'Optional notifications'}
-          description="Turn all optional learning, task, and update alerts on or off."
+          label={isUrdu ? 'اختیاری اطلاعات (Optional Notifications)' : 'Optional notifications (Master Switch)'}
+          description="Turn all optional social, learning, task, and update alerts on or off."
           checked={prefs.masterEnabled}
           onChange={(val) => updatePref({ masterEnabled: val })}
         />
 
         <SwitchRow
-          label="New learning content"
-          description="Daily quizzes, new lessons, and study reminders."
-          checked={prefs.newLearningContent}
+          label="Tasks & Learning Updates"
+          description="Reminders when eligible daily tasks, quizzes, and lessons are ready."
+          checked={prefs.availableTasks && prefs.newLearningContent}
           disabled={!prefs.masterEnabled}
-          onChange={(val) => updatePref({ newLearningContent: val })}
+          onChange={(val) => updatePref({ availableTasks: val, newLearningContent: val })}
         />
 
         <SwitchRow
-          label="Available tasks"
-          description="Reminders when eligible daily activities are ready."
-          checked={prefs.availableTasks}
+          label="Rewards & Bonus Alerts"
+          description="Streak milestones, badge unlocks, and reward activity notices."
+          checked={prefs.rewardUpdates}
           disabled={!prefs.masterEnabled}
-          onChange={(val) => updatePref({ availableTasks: val })}
+          onChange={(val) => updatePref({ rewardUpdates: val })}
+        />
+
+        <SwitchRow
+          label="Wallet & Balance Updates"
+          description="Points conversions and wallet balance activity updates."
+          checked={prefs.walletUpdates}
+          disabled={!prefs.masterEnabled}
+          onChange={(val) => updatePref({ walletUpdates: val })}
+        />
+
+        <SwitchRow
+          label="Withdrawal & Payout Status"
+          description="Verification, approval, and completion status for withdrawal requests."
+          checked={prefs.withdrawalUpdates}
+          disabled={!prefs.masterEnabled}
+          onChange={(val) => updatePref({ withdrawalUpdates: val })}
         />
 
         <SwitchRow
           label="Important account updates"
-          description="Wallet, payout status, and account activity notices."
+          description="Account status, appeals, and service notices."
           checked={prefs.importantAccountUpdates}
           disabled={!prefs.masterEnabled}
           onChange={(val) => updatePref({ importantAccountUpdates: val })}
         />
 
         <SwitchRow
-          label="App maintenance & service announcements"
-          description="Scheduled maintenance windows and important service notices."
+          label="App maintenance & announcements"
+          description="Scheduled maintenance windows and platform updates."
           checked={prefs.appMaintenanceAnnouncements}
           disabled={!prefs.masterEnabled}
           onChange={(val) => updatePref({ appMaintenanceAnnouncements: val })}
         />
 
         <SwitchRow
-          label="Promotional notifications"
-          description="Optional offers and sponsor announcements (off by default)."
-          checked={prefs.promotionalNotifications}
+          label="Sponsored content & partner offers"
+          description="Optional partner campaigns and promotional announcements (off by default)."
+          checked={prefs.sponsoredContentAlerts || prefs.promotionalNotifications}
           disabled={!prefs.masterEnabled}
-          onChange={(val) => updatePref({ promotionalNotifications: val })}
+          onChange={(val) => updatePref({ sponsoredContentAlerts: val, promotionalNotifications: val })}
+        />
+      </div>
+
+      {/* Social & Creator Community Notifications */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-3 divide-y divide-slate-100">
+        <div className="pb-1.5 text-[10px] font-black uppercase tracking-wider text-slate-600">
+          Social & Reels Notifications
+        </div>
+        <SwitchRow
+          label="Likes"
+          description="When learners like your uploaded Reels or videos."
+          checked={prefs.likesEnabled}
+          disabled={!prefs.masterEnabled}
+          onChange={(val) => updatePref({ likesEnabled: val })}
+        />
+        <SwitchRow
+          label="Comments"
+          description="New comments on your Reels and videos."
+          checked={prefs.commentsEnabled}
+          disabled={!prefs.masterEnabled}
+          onChange={(val) => updatePref({ commentsEnabled: val })}
+        />
+        <SwitchRow
+          label="Replies"
+          description="Replies to your comments in conversations."
+          checked={prefs.repliesEnabled}
+          disabled={!prefs.masterEnabled}
+          onChange={(val) => updatePref({ repliesEnabled: val })}
+        />
+        <SwitchRow
+          label="New followers"
+          description="When someone follows your creator channel."
+          checked={prefs.followersEnabled}
+          disabled={!prefs.masterEnabled}
+          onChange={(val) => updatePref({ followersEnabled: val })}
+        />
+        <SwitchRow
+          label="Messages"
+          description="Direct messages and creator chat notifications."
+          checked={prefs.messagesEnabled}
+          disabled={!prefs.masterEnabled}
+          onChange={(val) => updatePref({ messagesEnabled: val })}
+        />
+        <SwitchRow
+          label="Mentions (@handle)"
+          description="When someone mentions you in a comment or description."
+          checked={prefs.mentionsEnabled}
+          disabled={!prefs.masterEnabled}
+          onChange={(val) => updatePref({ mentionsEnabled: val })}
         />
       </div>
 

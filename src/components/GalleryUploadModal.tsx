@@ -23,6 +23,7 @@ import {
 import { AppUser } from '../types';
 import {
   submitVlog,
+  checkVlogContentSafety,
   VLOG_CATEGORIES,
   VlogCategory,
   VlogItem,
@@ -36,8 +37,11 @@ import { soundService } from '../services/soundService';
 import { VideoEditorModal } from './VideoEditorModal';
 import { adMobManager } from '../services/adMobService';
 import { ChunkedUploadController } from '../services/platformApiService';
+import { ensureAuthenticatedFirebaseUser, waitForAuthReady } from '../services/googleAuth';
 import {
+  deleteStudioDraft,
   extractHashtagsFromText,
+  loadDraftVideoBlob,
   parseHashtagsInput,
   saveStudioDraft,
   StudioDraft,
@@ -74,6 +78,12 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const publishLockRef = useRef<boolean>(false);
   const uploadControllerRef = useRef<ChunkedUploadController | null>(null);
+  const retryVlogIdRef = useRef<string | undefined>(undefined);
+  const uploadedMediaCacheRef = useRef<{
+    vlogId: string;
+    videoUrl: string;
+    storagePath?: string;
+  } | null>(null);
 
   const [selectedBlob, setSelectedBlob] = useState<Blob | null>(null);
   const [selectedFileName, setSelectedFileName] = useState<string>('');
@@ -94,6 +104,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [showPublishPreview, setShowPublishPreview] = useState(false);
   const [activeDraftId, setActiveDraftId] = useState<string | undefined>(undefined);
+  const [activeDraftBlobKey, setActiveDraftBlobKey] = useState<string | undefined>(undefined);
 
   const [isUploading, setIsUploading] = useState(false);
   const [isUploadPaused, setIsUploadPaused] = useState(false);
@@ -119,7 +130,11 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
     }
   };
 
-  const loadVideoFileIntoPreview = async (file: Blob, fileName: string) => {
+  const loadVideoFileIntoPreview = async (
+    file: Blob,
+    fileName: string,
+    options?: { preserveTitle?: boolean; preserveThumbnail?: boolean }
+  ) => {
     setErrorMsg(null);
     setSuccessMsg(null);
     const asFile =
@@ -135,13 +150,19 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
       return;
     }
 
+    // Selecting a new video clears prior retry media cache unless restoring the same draft
+    if (!options?.preserveTitle) {
+      retryVlogIdRef.current = undefined;
+      uploadedMediaCacheRef.current = null;
+    }
+
     revokePreview(previewUrl);
     const url = URL.createObjectURL(asFile);
     setSelectedBlob(asFile);
     setSelectedFileName(asFile.name);
     setPreviewUrl(url);
 
-    if (!title.trim()) {
+    if (!options?.preserveTitle && !title.trim()) {
       const cleaned = asFile.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 80);
       if (cleaned) setTitle(cleaned);
     }
@@ -155,32 +176,55 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
         setVideoDuration(meta.formattedDuration);
       }
       setIsShortVideo(meta.isShort);
-      if (thumb) setThumbnailDataUrl(thumb);
+      if (thumb && (!options?.preserveThumbnail || !thumbnailDataUrl)) {
+        setThumbnailDataUrl(thumb);
+      }
     } catch {
       // Metadata fallback handled on video element load
     }
   };
 
-  // Sync initial file or draft
+  // Sync initial file or draft (including stored IndexedDB video blob) & warm Firebase auth
   useEffect(() => {
+    let cancelled = false;
+    if (isOpen) {
+      void waitForAuthReady();
+    }
     if (isOpen && initialDraft) {
       setActiveDraftId(initialDraft.id);
+      setActiveDraftBlobKey(initialDraft.videoBlobKey);
+      retryVlogIdRef.current = initialDraft.pendingUploadVlogId;
       setTitle(initialDraft.title || '');
       setDescription(initialDraft.description || '');
       setHashtagsInput((initialDraft.hashtags || []).join(' '));
       setCaptionsText(initialDraft.captionsText || '');
       setCategory(initialDraft.category || 'other');
+      setEntertainmentCategory(initialDraft.entertainmentCategory || '');
       setVisibility(initialDraft.visibility || 'public');
       setCommentPrivacy(initialDraft.commentPrivacy || 'public');
       if (initialDraft.thumbnailUrl) setThumbnailDataUrl(initialDraft.thumbnailUrl);
+      if (initialDraft.duration) setVideoDuration(initialDraft.duration);
+
+      if (initialDraft.videoBlobKey && !initialFile) {
+        void loadDraftVideoBlob(initialDraft).then((blob) => {
+          if (cancelled || !blob) return;
+          void loadVideoFileIntoPreview(
+            blob,
+            initialDraft.videoFileName || `${initialDraft.id}.mp4`,
+            { preserveTitle: true, preserveThumbnail: Boolean(initialDraft.thumbnailUrl) }
+          );
+        });
+      }
     }
     if (isOpen && initialFile) {
-      loadVideoFileIntoPreview(initialFile, initialFile.name);
+      void loadVideoFileIntoPreview(initialFile, initialFile.name);
     }
     if (!isOpen) {
       revokePreview(previewUrl);
       publishLockRef.current = false;
       uploadControllerRef.current = null;
+      retryVlogIdRef.current = undefined;
+      uploadedMediaCacheRef.current = null;
       setSelectedBlob(null);
       setSelectedFileName('');
       setPreviewUrl(null);
@@ -195,6 +239,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
       setVisibility('public');
       setCommentPrivacy('public');
       setActiveDraftId(undefined);
+      setActiveDraftBlobKey(undefined);
       setShowPublishPreview(false);
       setUploadProgress(0);
       setIsUploading(false);
@@ -204,6 +249,9 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
       setErrorMsg(null);
       setSuccessMsg(null);
     }
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialFile, initialDraft]);
 
@@ -230,7 +278,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    loadVideoFileIntoPreview(file, file.name);
+    void loadVideoFileIntoPreview(file, file.name);
   };
 
   const handleCustomThumbnailChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -257,27 +305,40 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
   };
 
   const handleSaveDraft = async () => {
-    if (!currentUser?.uid || currentUser.uid === 'guest') {
-      setErrorMsg('Please sign in with Google to save drafts.');
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid);
+    if (!authCheck.ok || !authCheck.user) {
+      setErrorMsg(authCheck.error || 'Please sign in to save drafts.');
       onRequireAuth?.();
       return;
     }
     soundService.playClick();
     const saved = await saveStudioDraft({
       id: activeDraftId,
-      uid: currentUser.uid,
+      uid: authCheck.user.uid,
       title: title.trim() || 'Untitled Studio Draft',
       description: description.trim(),
       hashtags: parsedHashtags,
       captionsText: captionsText.trim(),
-      category,
+      category: entertainmentCategory
+        ? mapEntertainmentCategoryToVlogCategory(entertainmentCategory)
+        : category,
+      entertainmentCategory: entertainmentCategory || undefined,
       visibility,
       commentPrivacy,
       thumbnailUrl: thumbnailDataUrl || undefined,
       duration: videoDuration || undefined,
+      videoBlob: selectedBlob,
+      videoBlobKey: activeDraftBlobKey,
+      videoFileName: selectedFileName || undefined,
+      pendingUploadVlogId: retryVlogIdRef.current,
     });
     setActiveDraftId(saved.id);
-    setSuccessMsg('Draft saved to Creator Studio.');
+    setActiveDraftBlobKey(saved.videoBlobKey);
+    setSuccessMsg(
+      selectedBlob
+        ? 'Draft and video saved to Creator Studio.'
+        : 'Draft saved to Creator Studio.'
+    );
     setErrorMsg(null);
   };
 
@@ -312,15 +373,21 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
   const handlePublish = async () => {
     if (!selectedBlob || isUploading || publishLockRef.current) return;
 
-    if (!currentUser || !currentUser.uid || currentUser.uid === 'guest') {
-      setErrorMsg('Please sign in with Google before posting a video.');
-      onRequireAuth?.();
-      return;
-    }
-
     const cleanTitle = title.trim();
     if (!cleanTitle) {
       setErrorMsg('Please enter a video title before posting.');
+      return;
+    }
+
+    const preSafety = checkVlogContentSafety(cleanTitle, description.trim() || cleanTitle, {
+      hashtags: [
+        ...parseHashtagsInput(hashtagsInput),
+        ...extractHashtagsFromText(`${cleanTitle} ${description}`),
+      ],
+      captionsText: captionsText.trim() || undefined,
+    });
+    if (!preSafety.isSafe) {
+      setErrorMsg(preSafety.flaggedReason || 'Video metadata violates our Clean Content Policy.');
       return;
     }
 
@@ -341,10 +408,31 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
     adMobManager.setWorkflowBusy('upload', true);
 
     try {
+      // Wait for Firebase Auth initialization & active session before starting upload
+      const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid);
+      if (!authCheck.ok || !authCheck.user) {
+        setErrorMsg(authCheck.error || 'Please sign in to your JoyEarn account to upload videos.');
+        setIsUploading(false);
+        setUploadStatus('error');
+        publishLockRef.current = false;
+        onRequireAuth?.();
+        return;
+      }
+
+      const verifiedUser = authCheck.user;
+      if (!retryVlogIdRef.current) {
+        retryVlogIdRef.current = `vlog_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      }
+      const vlogIdForAttempt = retryVlogIdRef.current;
+      const cachedUpload =
+        uploadedMediaCacheRef.current?.vlogId === vlogIdForAttempt
+          ? uploadedMediaCacheRef.current
+          : null;
+
       const res = await submitVlog({
-        uid: currentUser.uid,
-        creatorName: currentUser.displayName || 'JoyEarn Creator',
-        creatorPhotoURL: currentUser.photoURL || '',
+        uid: verifiedUser.uid,
+        creatorName: currentUser?.displayName || verifiedUser.displayName || 'JoyEarn Creator',
+        creatorPhotoURL: currentUser?.photoURL || verifiedUser.photoURL || '',
         title: cleanTitle,
         description: description.trim() || cleanTitle,
         category: entertainmentCategory
@@ -353,6 +441,9 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
         entertainmentCategory: entertainmentCategory || undefined,
         hashtags: parsedHashtags,
         captionsText: captionsText.trim() || undefined,
+        vlogId: vlogIdForAttempt,
+        existingUploadedVideoUrl: cachedUpload?.videoUrl,
+        existingStoragePath: cachedUpload?.storagePath,
         videoType: 'upload',
         videoBlob: selectedBlob,
         thumbnailUrl: thumbnailDataUrl || undefined,
@@ -370,12 +461,29 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
       });
 
       if (!res.success || !res.vlog) {
+        if (res.uploadedVideoUrl && res.vlogId) {
+          uploadedMediaCacheRef.current = {
+            vlogId: res.vlogId,
+            videoUrl: res.uploadedVideoUrl,
+            storagePath: res.storagePath,
+          };
+        }
         setErrorMsg(res.error || 'Upload failed. Tap Retry Upload to try again.');
         setIsUploading(false);
+        setUploadStatus('error');
         publishLockRef.current = false;
+        if (res.authRequired) {
+          onRequireAuth?.();
+        }
         return;
       }
 
+      if (activeDraftId) {
+        void deleteStudioDraft(verifiedUser.uid, activeDraftId).catch(() => {});
+      }
+
+      retryVlogIdRef.current = undefined;
+      uploadedMediaCacheRef.current = null;
       soundService.playFanfare();
       setUploadProgress(100);
       setUploadStatus('ready');
@@ -390,6 +498,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
     } catch (err: any) {
       setErrorMsg(err?.message || 'Network interruption during upload. Tap Retry Upload.');
       setIsUploading(false);
+      setUploadStatus('error');
       publishLockRef.current = false;
     } finally {
       adMobManager.setWorkflowBusy('upload', false);

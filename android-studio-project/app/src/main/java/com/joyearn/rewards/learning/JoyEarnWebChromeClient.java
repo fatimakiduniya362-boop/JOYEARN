@@ -47,7 +47,7 @@ public class JoyEarnWebChromeClient extends WebChromeClient {
         boolean isTrustedOrigin =
             "file".equalsIgnoreCase(originScheme) ||
             (originHost != null && (
-                originHost.endsWith(".run.app") ||
+                originHost.endsWith(".workers.dev") ||
                 originHost.endsWith(".pages.dev") ||
                 originHost.endsWith(".web.app") ||
                 originHost.endsWith(".firebaseapp.com") ||

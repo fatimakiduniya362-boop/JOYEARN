@@ -81,12 +81,12 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": "1872c500de691dce40960bb85481de07"
   }, {
     "url": "index.html",
-    "revision": "b87eb7e74326bdf70a2bbdbdbf74b756"
+    "revision": "ed0d2581365e30016624a3b9a981c759"
   }, {
     "url": "assets/vendor-vision-Dotnvi3f.js",
     "revision": null
   }, {
-    "url": "assets/vendor-ui-DfBVonJr.js",
+    "url": "assets/vendor-ui-BdWbvKdq.js",
     "revision": null
   }, {
     "url": "assets/vendor-react-tb0s1ayu.js",
@@ -95,7 +95,7 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "assets/vendor-physics-B8orhif-.js",
     "revision": null
   }, {
-    "url": "assets/vendor-firebase-BoeFnI61.js",
+    "url": "assets/vendor-firebase-C1N_mMIJ.js",
     "revision": null
   }, {
     "url": "assets/vendor-charts-CK0Pe3yj.js",
@@ -104,10 +104,10 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "assets/rolldown-runtime-Dwys_PaA.js",
     "revision": null
   }, {
-    "url": "assets/index-CV1sk3JQ.css",
+    "url": "assets/index-G7uHVvjQ.css",
     "revision": null
   }, {
-    "url": "assets/index-BcZto2gB.js",
+    "url": "assets/index-CIgorK-o.js",
     "revision": null
   }, {
     "url": "assets/data-videos-Cf4sAj9l.js",
@@ -141,6 +141,8 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": "f647a1a38f55430734283fa629c03c5e"
   }], {});
   workbox.cleanupOutdatedCaches();
-  workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html")));
+  workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html"), {
+    denylist: [/^\/api\//, /^\/app-ads\.txt$/, /^\/\.well-known\//]
+  }));
 
 }));

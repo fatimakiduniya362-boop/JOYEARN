@@ -109,7 +109,7 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({ onClose,
             <p>
               Users may permanently delete their account and associated data directly inside Settings via the &quot;Delete My Account &amp; Personal Data&quot; option, or via our web deletion portal at:
               <br />
-              <strong className="text-blue-600">https://ais-pre-yu4imjtkrbbrtd3hcg63dd-498458785197.asia-east1.run.app/delete-account</strong>
+              <strong className="text-blue-600">https://joyearn.fatimakiduniya362.workers.dev/delete-account</strong>
               <br />
               or by emailing: <strong className="text-rose-600">support@joyearn.app</strong>
             </p>

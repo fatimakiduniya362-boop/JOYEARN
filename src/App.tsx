@@ -44,6 +44,8 @@ import { SponsorSection } from './components/SponsorSection';
 import { appSettingsService, FullAppSettings } from './services/appSettingsService';
 import { DailyGoalsCalendarModal } from './components/DailyGoalsCalendarModal';
 import { SponsorAdvertiseModal } from './components/SponsorAdvertiseModal';
+import { AdvertiserPortalModal } from './components/AdvertiserPortalModal';
+import { syncFrequencyConfigFromServer } from './services/adEngineService';
 import {
   syncUserDataToCloud,
   deleteUserDataFromFirestore,
@@ -89,7 +91,24 @@ import { LudoGame } from './components/LudoGame';
 import { useImmersiveMode } from './hooks/useImmersiveMode';
 import { soundService } from './services/soundService';
 import { hapticService } from './services/haptics';
-import { auth, initAuth, logout, deleteCurrentAuthUser, getLastSavedProfile, checkRedirectResult } from './services/googleAuth';
+import {
+  auth,
+  initAuth,
+  logout,
+  deleteCurrentAuthUser,
+  getLastSavedProfile,
+  clearLastProfile,
+  checkRedirectResult,
+  ensureAuthenticatedFirebaseUser,
+  isLegacyLocalProfileUid,
+  saveLastProfile,
+} from './services/googleAuth';
+import {
+  loadUserSocialSettings,
+  saveUserSocialSettings,
+  applyAccessibilityPreferencesToDocument,
+  getLocalUserSocialSettings,
+} from './services/userSocialSettingsService';
 import { EngagementHubCard, EngagementModalTab } from './components/EngagementHubCard';
 import { EngagementModals } from './components/EngagementModals';
 import { UpdateNotificationModal } from './components/UpdateNotificationModal';
@@ -111,6 +130,7 @@ import { BlockBlastGameModal } from './components/BlockBlastGameModal';
 import { MessyRoomGameModal } from './components/MessyRoomGameModal';
 import { CannonBlastGameModal } from './components/CannonBlastGameModal';
 import { TreasureMazeGameModal } from './components/TreasureMazeGameModal';
+import { CarRacingGameModal } from './components/CarRacingGameModal';
 import { useMotionPreferences } from './utils/motionPreferences';
 import { RewardCelebrationOverlay, RewardCelebrationPayload } from './components/RewardCelebrationOverlay';
 import { EarningDashboardsSection } from './components/EarningDashboardsSection';
@@ -147,6 +167,7 @@ export type ActiveModalType =
   | 'messy_room'
   | 'cannon_blast'
   | 'treasure_maze'
+  | 'car_racing'
   | 'tasks'
   | 'invite'
   | 'wallet'
@@ -234,7 +255,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<AppUser | null>(() => {
     try {
       const cached = getLastSavedProfile();
-      if (cached) {
+      if (cached && !isLegacyLocalProfileUid(cached.uid)) {
         return {
           uid: cached.uid,
           displayName: cached.displayName || 'Learner',
@@ -243,10 +264,13 @@ export default function App() {
           confirmationEmailSent: cached.confirmationEmailSent || false,
         };
       }
-      const saved = localStorage.getItem('joyearn_app_user');
-      if (saved) return JSON.parse(saved);
+      const savedRaw = localStorage.getItem('joyearn_app_user');
+      if (savedRaw) {
+        const parsed = JSON.parse(savedRaw);
+        if (parsed?.uid && !isLegacyLocalProfileUid(parsed.uid)) return parsed;
+      }
       const stableUid = localStorage.getItem('joyearn_stable_device_uid');
-      if (stableUid) {
+      if (stableUid && !isLegacyLocalProfileUid(stableUid)) {
         return {
           uid: stableUid,
           displayName: localStorage.getItem('joyearn_userName') || 'Learner',
@@ -672,7 +696,7 @@ export default function App() {
     const startupGuardTimer = setTimeout(() => {
       if (!authSettled) {
         const saved = getLastSavedProfile();
-        if (saved && saved.uid && !currentUserRef.current) {
+        if (saved && saved.uid && !isLegacyLocalProfileUid(saved.uid) && !currentUserRef.current) {
           const fallbackUser: AppUser = {
             uid: saved.uid,
             displayName: saved.displayName,
@@ -713,6 +737,15 @@ export default function App() {
 
         // Register current device session & watch for remote sign-out from another device
         void registerCurrentSession(user.uid);
+        void loadUserSocialSettings(user.uid).then(({ settings }) => {
+          applyAccessibilityPreferencesToDocument(settings);
+          if (settings.textSize === 'senior') {
+            setSeniorMode(true);
+          }
+          if (settings.accountStatus === 'deactivated') {
+            void saveUserSocialSettings(user.uid, { accountStatus: 'active' });
+          }
+        });
         void syncGameTaskProgressFromCloud(user.uid).then(() => {
           setGameProgressVersion((v) => v + 1);
         });
@@ -877,23 +910,20 @@ export default function App() {
       () => {
         authSettled = true;
         clearTimeout(startupGuardTimer);
-        // Firebase onAuthStateChanged has fired for the first time
+        // Firebase onAuthStateChanged has fired and confirmed no active Firebase session.
         setAuthReady(true);
-        // Preserve saved persistent profile so user stays signed in
         const cached = getLastSavedProfile();
-        if (!cached) {
-          try {
-            const saved = localStorage.getItem('joyearn_app_user');
-            if (!saved) {
-              const stableUid = localStorage.getItem('joyearn_stable_device_uid');
-              if (!stableUid) {
-                setCurrentUser(null);
-                adMobManager.setActiveUserUid(null);
-              }
-            }
-          } catch {
-            // keep existing user state
-          }
+        const isOfflineWithRealCachedUid =
+          typeof navigator !== 'undefined' &&
+          navigator.onLine === false &&
+          Boolean(cached?.uid && !isLegacyLocalProfileUid(cached.uid));
+
+        if (!isOfflineWithRealCachedUid) {
+          // Do not leave stale or legacy local-only profiles appearing logged in when Firebase Auth is empty
+          clearLastProfile();
+          currentUserRef.current = null;
+          setCurrentUser(null);
+          adMobManager.setActiveUserUid(null);
         }
       }
     );
@@ -1042,7 +1072,7 @@ export default function App() {
         localStorage.setItem(`joyearn_email_sent_${user.uid}`, 'true');
       }
       if (user.uid) {
-        const sameOrPreLogin = !prevUid || prevUid === user.uid || prevUid === 'guest' || prevUid === 'local';
+        const sameOrPreLogin = !prevUid || prevUid === user.uid || isLegacyLocalProfileUid(prevUid);
         const todayStr = getLocalDateKey();
         const snap = readSavedPointsSnapshot(user.uid, todayStr);
         const vaultSnapForUser = readLocalPointsVault(user.uid);
@@ -1198,6 +1228,16 @@ export default function App() {
   }>({ section: 'alphabet', view: 'browse', reqId: 0 });
   // Active modal
   const [activeModal, setActiveModal] = useState<ActiveModalType>(null);
+  useEffect(() => {
+    if (
+      typeof window !== 'undefined' &&
+      window.location.pathname === '/delete-account' &&
+      currentUser?.uid &&
+      !isLegacyLocalProfileUid(currentUser.uid)
+    ) {
+      setActiveModal('settings');
+    }
+  }, [currentUser?.uid]);
   const [engagementModal, setEngagementModal] = useState<EngagementModalTab>(null);
   const [isCameraStudioOpen, setIsCameraStudioOpen] = useState(false);
   const [isGalleryUploadOpen, setIsGalleryUploadOpen] = useState(false);
@@ -1290,29 +1330,52 @@ export default function App() {
       duration: string;
       thumbnailUrl?: string;
       videoBlob?: Blob;
+      vlogId?: string;
+      existingUploadedVideoUrl?: string;
+      existingStoragePath?: string;
       commentPrivacy?: 'public' | 'private';
       visibility?: 'public' | 'private' | 'unlisted';
       hashtags?: string[];
       captionsText?: string;
+      uploadController?: import('./services/platformApiService').ChunkedUploadController;
+      onUploadStatusChange?: (
+        status: 'uploading' | 'paused' | 'processing' | 'ready' | 'cancelled' | 'error'
+      ) => void;
     },
     onProgress?: (percent: number) => void
-  ): Promise<{ success: boolean; error?: string }> => {
-    if (!currentUser?.uid || currentUser.uid === 'guest') {
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    authRequired?: boolean;
+    vlogId?: string;
+    uploadedVideoUrl?: string;
+    storagePath?: string;
+  }> => {
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid);
+    if (!authCheck.ok || !authCheck.user) {
       setActiveModal('auth');
-      return { success: false, error: 'Please sign in with Google before publishing your video.' };
+      return {
+        success: false,
+        authRequired: true,
+        error: authCheck.error || 'Please sign in to your JoyEarn account before publishing your video.',
+      };
     }
+    const verifiedUid = authCheck.user.uid;
     adMobManager.setWorkflowBusy('upload', true);
     try {
       const res = await submitVlog({
-        uid: currentUser.uid,
-        creatorName: currentUser.displayName || userName || 'JoyEarn Creator',
-        creatorPhotoURL: currentUser.photoURL || '',
+        uid: verifiedUid,
+        creatorName: currentUser?.displayName || authCheck.user.displayName || userName || 'JoyEarn Creator',
+        creatorPhotoURL: currentUser?.photoURL || authCheck.user.photoURL || '',
         title: vlog.title,
         description: vlog.description || vlog.title,
         category: (vlog.category as VlogCategory) || 'other',
         entertainmentCategory: vlog.entertainmentCategory,
         hashtags: vlog.hashtags,
         captionsText: vlog.captionsText,
+        vlogId: vlog.vlogId,
+        existingUploadedVideoUrl: vlog.existingUploadedVideoUrl,
+        existingStoragePath: vlog.existingStoragePath,
         videoType: 'recorded',
         videoBlob: vlog.videoBlob,
         thumbnailUrl: vlog.thumbnailUrl,
@@ -1320,7 +1383,9 @@ export default function App() {
         isShort: true,
         visibility: vlog.visibility || 'public',
         commentPrivacy: vlog.commentPrivacy === 'private' ? 'private' : 'public',
+        uploadController: vlog.uploadController,
         onUploadProgress: onProgress,
+        onUploadStatusChange: vlog.onUploadStatusChange,
       });
       if (res.success && res.vlog) {
         const rewardPts = Math.max(20, appSettings.points?.vlogPublishPoints || 50);
@@ -1334,9 +1399,23 @@ export default function App() {
         setActiveTab('vlogs');
         setVlogsRefreshTrigger((n) => n + 1);
         showToast('Your vlog has been uploaded successfully.', 'success');
-        return { success: true };
+        return {
+          success: true,
+          vlogId: res.vlog.id,
+          uploadedVideoUrl: res.vlog.videoUrl,
+        };
       }
-      return { success: false, error: res.error || 'Could not publish video.' };
+      if (res.authRequired) {
+        setActiveModal('auth');
+      }
+      return {
+        success: false,
+        error: res.error || 'Could not publish video.',
+        authRequired: res.authRequired,
+        vlogId: res.vlogId,
+        uploadedVideoUrl: res.uploadedVideoUrl,
+        storagePath: res.storagePath,
+      };
     } finally {
       adMobManager.setWorkflowBusy('upload', false);
     }
@@ -1469,6 +1548,11 @@ export default function App() {
 
   const [showDailyGoalsCalendarModal, setShowDailyGoalsCalendarModal] = useState(false);
   const [showAdvertiseModal, setShowAdvertiseModal] = useState(false);
+  const [showAdvertiserPortalModal, setShowAdvertiserPortalModal] = useState(false);
+
+  useEffect(() => {
+    void syncFrequencyConfigFromServer();
+  }, []);
 
   useEffect(() => {
     const handleOpenAdModal = () => setShowAdvertiseModal(true);
@@ -1905,7 +1989,30 @@ export default function App() {
     }
     logout();
     handleUserChange(null);
+    applyAccessibilityPreferencesToDocument(getLocalUserSocialSettings(null));
     soundService.playClick();
+  };
+
+  const handleUpdateUserProfile = (updates: { displayName?: string; photoURL?: string | null }) => {
+    const cur = currentUserRef.current;
+    if (!cur) return;
+    const nextUser: AppUser = {
+      ...cur,
+      ...(updates.displayName !== undefined ? { displayName: updates.displayName } : {}),
+      ...(updates.photoURL !== undefined ? { photoURL: updates.photoURL } : {}),
+    };
+    currentUserRef.current = nextUser;
+    setCurrentUser(nextUser);
+    if (nextUser.displayName) {
+      setUserName(nextUser.displayName.split(' ')[0]);
+    }
+    saveLastProfile({
+      uid: nextUser.uid,
+      displayName: nextUser.displayName,
+      email: nextUser.email,
+      photoURL: nextUser.photoURL,
+      confirmationEmailSent: nextUser.confirmationEmailSent,
+    });
   };
 
   // Account Deletion handler (Google Play Policy Mandatory Requirement)
@@ -2308,9 +2415,11 @@ export default function App() {
           : `bg-gradient-to-br ${theme.gradient} text-slate-800`
       } transition-colors duration-500 flex flex-col items-center justify-start`}
     >
-      {/* Centered Mobile Shell with optional Android Phone Chassis Frame */}
+      {/* Responsive Full-Bleed Reels Theater on Home vs Centered Mobile Shell on Tool Tabs */}
       <div
-        className={`w-full max-w-md min-h-screen flex flex-col shadow-2xl relative ${
+        className={`w-full ${
+          activeTab === 'home' && !androidFrameMode ? '' : 'max-w-md'
+        } min-h-screen flex flex-col shadow-2xl relative ${
           activeTab === 'home'
             ? 'bg-black text-white'
             : isDarkMode
@@ -2318,9 +2427,9 @@ export default function App() {
             : 'bg-white/80 text-slate-800'
         } ${
           androidFrameMode
-            ? 'border-[12px] border-slate-950 rounded-[48px] overflow-hidden my-4 ring-8 ring-slate-800/30 shadow-2xl'
+            ? 'max-w-md border-[12px] border-slate-950 rounded-[48px] overflow-hidden my-4 ring-8 ring-slate-800/30 shadow-2xl'
             : activeTab === 'home'
-            ? 'border-x border-white/10'
+            ? ''
             : 'border-x border-slate-200/50'
         }`}
       >
@@ -2371,6 +2480,9 @@ export default function App() {
             onOpenVlogsCatalog={() => handleSelectTab('vlogs', 'videos')}
             onOpenInvite={() => setActiveModal('invite')}
             onOpenSponsorPortal={() => setShowAdvertiseModal(true)}
+            onOpenAdvertiserPortal={() => setShowAdvertiserPortalModal(true)}
+            hasAdFree={hasAdFree}
+            onOpenProfile={() => setActiveModal('settings')}
             onOpenActivityStats={() => setShowHomeStatsSheet(true)}
             onEarnActivityPoints={(pts, reason) => {
               void handleEarnPoints(pts, reason);
@@ -2382,6 +2494,7 @@ export default function App() {
               activeCreatorProfile !== null ||
               showAdminModal ||
               showAdvertiseModal ||
+              showAdvertiserPortalModal ||
               showHomeStatsSheet ||
               engagementModal !== null ||
               activeDailyMission !== null ||
@@ -2746,6 +2859,17 @@ export default function App() {
             }}
             onGameProgressEvent={handleGameProgressEvent}
             onNonCashRewardGranted={() => setGameProgressVersion((v) => v + 1)}
+            onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
+          />
+        )}
+
+        {/* JoyEarn Car Racing Modal */}
+        {activeModal === 'car_racing' && (
+          <CarRacingGameModal
+            isOpen={true}
+            onClose={() => setActiveModal(null)}
+            userUid={currentUser?.uid}
+            reducedMotion={reducedMotion}
           />
         )}
 
@@ -2806,6 +2930,7 @@ export default function App() {
             hasSpunToday={hasSpunWheelToday}
             onSpinCompleted={handleWheelSpinCompleted}
             onTriggerJackpotConfetti={handleTriggerConfetti}
+            userUid={currentUser?.uid}
           />
         )}
 
@@ -2943,7 +3068,13 @@ export default function App() {
           <SettingsModal
             onClose={() => setActiveModal(null)}
             seniorMode={seniorMode}
-            onToggleSeniorMode={() => setSeniorMode(!seniorMode)}
+            onToggleSeniorMode={() => {
+              const next = !seniorMode;
+              setSeniorMode(next);
+              void saveUserSocialSettings(currentUser?.uid, {
+                textSize: next ? 'senior' : 'normal',
+              });
+            }}
             language={language}
             onLanguageChange={handleLanguageChange}
             isDarkMode={isDarkMode}
@@ -2964,6 +3095,7 @@ export default function App() {
             totalOfflineVideosSaved={offlineVideosCount}
             onLogout={handleLogout}
             onDeleteAccount={handleDeleteAccount}
+            onUpdateProfile={handleUpdateUserProfile}
             onOpenAdmin={() => setShowAdminModal(true)}
             onOpenAdvertiseModal={() => setShowAdvertiseModal(true)}
             appUpdateEval={appUpdateEval}
@@ -3008,7 +3140,7 @@ export default function App() {
         />
       </div>
 
-      {/* FIXED ANDROID MATERIAL 3 BOTTOM NAVIGATION BAR + PERSISTENT VOICE PLAYBACK BAR (Hidden on Games Screen per design) */}
+      {/* FIXED TIKTOK-STYLE DARK REELS / MATERIAL BOTTOM NAVIGATION BAR */}
       {activeTab !== 'games' && (
         <div className="fixed bottom-0 left-0 right-0 z-40">
           <div className="max-w-md mx-auto">
@@ -3021,7 +3153,7 @@ export default function App() {
                 : 'bg-white/95 dark:bg-slate-900/95 border-pink-100 dark:border-slate-800'
             }`}
           >
-            <div className="max-w-md mx-auto">
+            <div className={activeTab === 'home' && !androidFrameMode ? 'max-w-lg mx-auto' : 'max-w-md mx-auto'}>
               <AndroidBottomNav
                 activeTab={activeTab}
                 onSelectTab={(tab) => {
@@ -3049,6 +3181,7 @@ export default function App() {
         onEarnPoints={handleEarnPoints}
         currentUser={currentUser}
         initialMode="video"
+        onRequireAuth={() => setActiveModal('auth')}
         onPublishVlog={handlePublishCameraVlog}
       />
 
@@ -3207,6 +3340,10 @@ export default function App() {
                     setShowHomeStatsSheet(false);
                     setShowAdvertiseModal(true);
                   }}
+                  onOpenAdvertiserPortal={() => {
+                    setShowHomeStatsSheet(false);
+                    setShowAdvertiserPortalModal(true);
+                  }}
                 />
               )}
               <AdBannerSlot
@@ -3292,6 +3429,19 @@ export default function App() {
         onClose={() => setShowAdvertiseModal(false)}
         currentUser={currentUser}
         seniorMode={effectiveUrdu}
+        onOpenAdvertiserPortal={() => {
+          setShowAdvertiseModal(false);
+          setShowAdvertiserPortalModal(true);
+        }}
+      />
+
+      {/* Self-Serve Advertiser & Direct Sponsorship Portal Modal */}
+      <AdvertiserPortalModal
+        isOpen={showAdvertiserPortalModal}
+        onClose={() => setShowAdvertiserPortalModal(false)}
+        userUid={currentUser?.uid || 'guest'}
+        userEmail={currentUser?.email}
+        userName={currentUser?.displayName || userName}
       />
 
       {/* Policy-Safe Interstitial on Returning to Home from Features (Suppressed in Owner Ad-Free Mode) */}

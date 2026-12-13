@@ -1,4 +1,5 @@
-import { auth } from './googleAuth';
+import type { UploadTask } from 'firebase/storage';
+import { auth, getFreshFirebaseIdToken, waitForAuthReady } from './googleAuth';
 
 let inMemoryApiSessionToken: string | null = null;
 let inMemorySessionUid: string | null = null;
@@ -8,19 +9,52 @@ export function clearPlatformApiSession(): void {
   inMemorySessionUid = null;
 }
 
-export async function getAuthBearerHeader(): Promise<Record<string, string>> {
-  const user = auth?.currentUser;
+export function isStaticOrWorkerOrigin(): boolean {
+  if (typeof window === 'undefined' || !window.location) return false;
+  const host = (window.location.hostname || '').toLowerCase();
+  const protocol = (window.location.protocol || '').toLowerCase();
+  return (
+    host.endsWith('.workers.dev') ||
+    host === 'appassets.androidplatform.net' ||
+    protocol === 'capacitor:' ||
+    protocol === 'file:'
+  );
+}
+
+const PRODUCTION_WORKER_API_ORIGIN = 'https://joyearn.fatimakiduniya362.workers.dev';
+
+export function buildPlatformApiUrl(path: string): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  if (typeof window !== 'undefined' && window.location) {
+    const host = (window.location.hostname || '').toLowerCase();
+    const protocol = (window.location.protocol || '').toLowerCase();
+    if (
+      host === 'appassets.androidplatform.net' ||
+      protocol === 'capacitor:' ||
+      protocol === 'file:'
+    ) {
+      return `${PRODUCTION_WORKER_API_ORIGIN}${normalizedPath}`;
+    }
+    if (/^https?:\/\//i.test(window.location.origin || '')) {
+      return `${window.location.origin}${normalizedPath}`;
+    }
+  }
+  return normalizedPath;
+}
+
+export async function getAuthBearerHeader(forceRefresh = false): Promise<Record<string, string>> {
+  const user = await waitForAuthReady().catch(() => auth?.currentUser ?? null);
   if (!user) {
     if (inMemoryApiSessionToken) {
       return { Authorization: `Bearer ${inMemoryApiSessionToken}` };
     }
     return {};
   }
-  if (inMemoryApiSessionToken && inMemorySessionUid === user.uid) {
+  if (!forceRefresh && inMemoryApiSessionToken && inMemorySessionUid === user.uid) {
     return { Authorization: `Bearer ${inMemoryApiSessionToken}` };
   }
   try {
-    const idToken = await user.getIdToken();
+    const idToken = await getFreshFirebaseIdToken(forceRefresh);
     if (idToken) {
       return { Authorization: `Bearer ${idToken}` };
     }
@@ -33,7 +67,7 @@ export async function getAuthBearerHeader(): Promise<Record<string, string>> {
 export async function apiFetch<T = any>(
   url: string,
   options: RequestInit & { requireAuth?: boolean } = {}
-): Promise<{ ok: boolean; status: number; data?: T; error?: string }> {
+): Promise<{ ok: boolean; status: number; data?: T; error?: string; authRequired?: boolean }> {
   if (
     typeof fetch !== 'function' ||
     typeof window === 'undefined' ||
@@ -43,24 +77,42 @@ export async function apiFetch<T = any>(
     return { ok: false, status: 0, error: 'Backend server unavailable in non-browser environment.' };
   }
   try {
-    const authHeaders = await getAuthBearerHeader();
+    let authHeaders = await getAuthBearerHeader(false);
     if (options.requireAuth && !authHeaders.Authorization) {
-      return { ok: false, status: 401, error: 'Please sign in to perform this action.' };
+      return {
+        ok: false,
+        status: 401,
+        authRequired: true,
+        error: 'Please sign in to perform this action.',
+      };
     }
-    const headers: Record<string, string> = {
+
+    const buildHeaders = (bearer: Record<string, string>): Record<string, string> => ({
       ...(options.body && !(options.body instanceof ArrayBuffer) && !ArrayBuffer.isView(options.body)
         ? { 'Content-Type': 'application/json' }
         : {}),
-      ...authHeaders,
+      ...bearer,
       ...(options.headers as Record<string, string> | undefined),
-    };
-    const resp = await fetch(url, { ...options, headers });
+    });
+
+    let resp = await fetch(url, { ...options, headers: buildHeaders(authHeaders) });
+
+    // Transparently refresh expired Firebase ID token once on 401 if an active user exists
+    if (resp.status === 401 && options.requireAuth && auth?.currentUser) {
+      const refreshedHeaders = await getAuthBearerHeader(true);
+      if (refreshedHeaders.Authorization) {
+        authHeaders = refreshedHeaders;
+        resp = await fetch(url, { ...options, headers: buildHeaders(authHeaders) });
+      }
+    }
+
     const contentType = resp.headers.get('content-type') || '';
     const parsed = contentType.includes('application/json') ? await resp.json().catch(() => null) : null;
     if (!resp.ok) {
       return {
         ok: false,
         status: resp.status,
+        authRequired: resp.status === 401,
         data: parsed ?? undefined,
         error: parsed?.error || `Request failed (${resp.status})`,
       };
@@ -81,24 +133,54 @@ export interface ChunkedUploadCallbacks {
 }
 
 /**
- * Resumable chunked video upload controller supporting real Pause, Resume, and Cancel
- * against `/api/v1/uploads/*`.
+ * Resumable upload controller supporting real Pause, Resume, and Cancel
+ * across BOTH Firebase Cloud Storage `UploadTask` AND `/api/v1/uploads/*`.
  */
 export class ChunkedUploadController {
   private paused = false;
   private cancelled = false;
   private uploadId: string | null = null;
   private resumeWaiter: (() => void) | null = null;
+  private firebaseTask: UploadTask | null = null;
+  private statusCallback: ChunkedUploadCallbacks['onStatusChange'] | null = null;
+
+  attachFirebaseTask(
+    task: UploadTask,
+    onStatusChange?: ChunkedUploadCallbacks['onStatusChange']
+  ): void {
+    this.firebaseTask = task;
+    if (onStatusChange) {
+      this.statusCallback = onStatusChange;
+    }
+    if (this.cancelled) {
+      try {
+        task.cancel();
+      } catch {}
+    } else if (this.paused) {
+      try {
+        task.pause();
+      } catch {}
+    }
+  }
 
   pause(): void {
     this.paused = true;
-    if (this.resumeWaiter) {
-      // keep waiter pending until resume()
+    if (this.firebaseTask) {
+      try {
+        this.firebaseTask.pause();
+      } catch {}
     }
+    this.statusCallback?.('paused');
   }
 
   resume(): void {
     this.paused = false;
+    if (this.firebaseTask) {
+      try {
+        this.firebaseTask.resume();
+      } catch {}
+    }
+    this.statusCallback?.('uploading');
     if (this.resumeWaiter) {
       const fn = this.resumeWaiter;
       this.resumeWaiter = null;
@@ -109,6 +191,13 @@ export class ChunkedUploadController {
   async cancel(): Promise<void> {
     this.cancelled = true;
     this.paused = false;
+    if (this.firebaseTask) {
+      try {
+        this.firebaseTask.cancel();
+      } catch {}
+      this.firebaseTask = null;
+    }
+    this.statusCallback?.('cancelled');
     if (this.resumeWaiter) {
       const fn = this.resumeWaiter;
       this.resumeWaiter = null;

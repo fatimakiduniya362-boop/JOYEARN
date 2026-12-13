@@ -64,6 +64,14 @@ export function useImmersiveMode() {
 
   // Re-apply immersive fullscreen when app resumes from background (visibilitychange & focus)
   useEffect(() => {
+    const isEmbeddedPreviewFrame =
+      typeof window !== 'undefined' &&
+      window.self !== window.top &&
+      !(window as any).AndroidAdMob;
+    if (isEmbeddedPreviewFrame) {
+      return;
+    }
+
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible' && isImmersive) {
         requestNativeFullscreen();

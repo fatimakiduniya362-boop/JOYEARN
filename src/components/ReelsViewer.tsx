@@ -4,8 +4,6 @@ import {
   MessageCircle,
   Bookmark,
   Share2,
-  Volume2,
-  VolumeX,
   Play,
   Pause,
   ChevronUp,
@@ -26,11 +24,17 @@ import {
   Loader2,
 } from 'lucide-react';
 import { AppUser } from '../types';
+import { ensureAuthenticatedFirebaseUser } from '../services/googleAuth';
 import {
   VlogItem,
   ReelComment,
   VlogCommentsFetchResult,
   getPlayableVlogUrl,
+  filterValidFeedVideos,
+  isValidPlayableMediaUrl,
+  detectVideoHasAudio,
+  hasAudioGestureUnlocked,
+  markAudioGestureUnlocked,
   getLikedReelIds,
   getEffectiveReelLikeCount,
   toggleVlogLike,
@@ -57,17 +61,26 @@ import {
   resolveVideoPlaybackPolicy,
   buildYouTubeEmbedUrl,
 } from '../services/dataSaverService';
+import { DirectAdCampaign, ReelsFeedSlotItem } from '../../shared/adPlatformTypes';
+import {
+  buildReelsFeedWithSponsoredSlots,
+  loadActiveDirectCampaigns,
+  syncFrequencyConfigFromServer,
+} from '../services/adEngineService';
+import { SponsoredReelSlide } from './SponsoredReelSlide';
 
 interface ReelsViewerProps {
   reels: VlogItem[];
   currentUser: AppUser | null;
   seniorMode?: boolean;
   initialReelId?: string | null;
+  hasAdFree?: boolean;
   onReportVlog: (vlog: VlogItem) => void;
   onBlockCreator: (uid: string, creatorName: string) => void;
   onCreateReel: () => void;
   onOpenCamera?: () => void;
   onOpenAuth?: () => void;
+  onOpenAdvertiserPortal?: () => void;
   onEarnPoints?: (points: number, reason: string) => void;
 }
 
@@ -76,11 +89,13 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   currentUser,
   seniorMode = false,
   initialReelId = null,
+  hasAdFree = false,
   onReportVlog,
   onBlockCreator,
   onCreateReel,
   onOpenCamera,
   onOpenAuth,
+  onOpenAdvertiserPortal,
   onEarnPoints,
 }) => {
   const { light, success, warning } = useHaptics();
@@ -88,12 +103,19 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
 
   const [reelFilter, setReelFilter] = useState<'all' | 'saved'>('all');
   const [activeIndex, setActiveIndex] = useState<number>(0);
-  const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [directCampaigns, setDirectCampaigns] = useState<DirectAdCampaign[]>([]);
+  const [hiddenAdIds, setHiddenAdIds] = useState<string[]>([]);
+  const [autoplayFallbackMuted, setAutoplayFallbackMuted] = useState<boolean>(false);
   const [pausedMap, setPausedMap] = useState<Record<string, boolean>>({});
   const [expandedDescMap, setExpandedDescMap] = useState<Record<string, boolean>>({});
   const [nativeUrlMap, setNativeUrlMap] = useState<Record<string, string>>({});
   const [videoProgressMap, setVideoProgressMap] = useState<Record<string, { current: number; duration: number }>>({});
   const [failedEmbedMap, setFailedEmbedMap] = useState<Record<string, boolean>>({});
+  const [errorReelIds, setErrorReelIds] = useState<Record<string, boolean>>({});
+  const [audioTrackMap, setAudioTrackMap] = useState<Record<string, 'unknown' | 'has_audio' | 'silent'>>({});
+  const [documentHidden, setDocumentHidden] = useState<boolean>(
+    typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false
+  );
 
   // Persistent engagement states
   const [likedIds, setLikedIds] = useState<string[]>(() => getLikedReelIds(uid));
@@ -124,6 +146,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   const slideRefs = useRef<(HTMLDivElement | null)[]>([]);
   const videoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
   const lastTapRef = useRef<{ id: string; time: number } | null>(null);
+  const userGestureUnlockedRef = useRef<boolean>(hasAudioGestureUnlocked());
 
   // Sync user engagement states when account changes
   useEffect(() => {
@@ -149,42 +172,75 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
     setCommentPrivacyMap((prev) => ({ ...nextPrivacy, ...prev }));
   }, [reels]);
 
-  const visibleReels = useMemo(() => {
-    if (reelFilter === 'saved') {
-      return reels.filter((r) => savedIds.includes(r.id));
-    }
-    return reels;
-  }, [reels, reelFilter, savedIds]);
-
-  // Clamp active index when filter changes
   useEffect(() => {
-    if (activeIndex >= visibleReels.length) {
-      setActiveIndex(0);
+    let active = true;
+    void Promise.all([loadActiveDirectCampaigns(), syncFrequencyConfigFromServer()]).then(([campaigns]) => {
+      if (active) setDirectCampaigns(campaigns);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const visibleReels = useMemo(() => {
+    const valid = filterValidFeedVideos(reels, {
+      requireDirectStream: false,
+      failedIds: errorReelIds,
+    });
+    if (reelFilter === 'saved') {
+      return valid.filter((r) => savedIds.includes(r.id));
     }
-  }, [visibleReels.length, activeIndex]);
+    return valid;
+  }, [reels, reelFilter, savedIds, errorReelIds]);
+
+  const reelSlots = useMemo<ReelsFeedSlotItem<VlogItem>[]>(() => {
+    if (reelFilter === 'saved') {
+      return visibleReels.map((item, organicIndex) => ({
+        kind: 'organic' as const,
+        key: `org_${item.id}`,
+        item,
+        organicIndex,
+      }));
+    }
+    const visibleCampaigns = directCampaigns.filter((c) => !hiddenAdIds.includes(c.id));
+    return buildReelsFeedWithSponsoredSlots(visibleReels, visibleCampaigns, {
+      userEmail: currentUser?.email,
+      hasAdFree,
+      userLanguage: seniorMode ? 'Urdu' : 'both',
+    });
+  }, [visibleReels, reelFilter, directCampaigns, hiddenAdIds, currentUser?.email, hasAdFree, seniorMode]);
+
+  // Clamp active index when filter changes or sponsored slot is hidden
+  useEffect(() => {
+    if (reelSlots.length > 0 && activeIndex >= reelSlots.length) {
+      setActiveIndex(Math.max(0, reelSlots.length - 1));
+    }
+  }, [reelSlots.length, activeIndex]);
 
   // Jump to initialReelId if passed from Feed
   useEffect(() => {
-    if (!initialReelId || visibleReels.length === 0) return;
-    const idx = visibleReels.findIndex((r) => r.id === initialReelId);
+    if (!initialReelId || reelSlots.length === 0) return;
+    const idx = reelSlots.findIndex((s) => s.kind === 'organic' && s.item.id === initialReelId);
     if (idx >= 0) {
       setActiveIndex(idx);
       setTimeout(() => {
         slideRefs.current[idx]?.scrollIntoView({ behavior: 'instant' as ScrollBehavior });
       }, 40);
     }
-  }, [initialReelId, visibleReels.length]);
+  }, [initialReelId, reelSlots]);
 
-  const activeReel = visibleReels[activeIndex] || null;
+  const activeSlot = reelSlots[activeIndex] || null;
+  const activeReel = activeSlot?.kind === 'organic' ? activeSlot.item : null;
 
-  // Resolve native playable URL for active + adjacent reels
+  // Resolve native playable URL for active + adjacent organic reels
   useEffect(() => {
     const indices = [activeIndex - 1, activeIndex, activeIndex + 1].filter(
-      (i) => i >= 0 && i < visibleReels.length
+      (i) => i >= 0 && i < reelSlots.length
     );
     indices.forEach((i) => {
-      const reel = visibleReels[i];
-      if (!reel) return;
+      const slot = reelSlots[i];
+      if (!slot || slot.kind !== 'organic') return;
+      const reel = slot.item;
       const isNative =
         reel.videoType === 'upload' ||
         reel.videoType === 'recorded' ||
@@ -192,19 +248,25 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
         !reel.videoId;
 
       if (isNative && !nativeUrlMap[reel.id]) {
+        if (isValidPlayableMediaUrl(reel.videoUrl)) {
+          setNativeUrlMap((prev) => ({ ...prev, [reel.id]: reel.videoUrl!.trim() }));
+          return;
+        }
         getPlayableVlogUrl(reel).then((url) => {
-          if (url) {
+          if (isValidPlayableMediaUrl(url)) {
             setNativeUrlMap((prev) => (prev[reel.id] ? prev : { ...prev, [reel.id]: url }));
+          } else if (!reel.videoId) {
+            setErrorReelIds((prev) => ({ ...prev, [reel.id]: true }));
           }
         });
       }
     });
-  }, [activeIndex, visibleReels, nativeUrlMap]);
+  }, [activeIndex, reelSlots, nativeUrlMap]);
 
   // Observe visible reel slide cleanly on vertical snap scroll
   useEffect(() => {
     const root = containerRef.current;
-    if (!root || visibleReels.length === 0) return;
+    if (!root || reelSlots.length === 0) return;
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -228,34 +290,74 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
     });
 
     return () => observer.disconnect();
-  }, [visibleReels]);
+  }, [reelSlots]);
 
-  // Autoplay / pause native video elements based on activeIndex & pausedMap
+  // Autoplay / pause organic native video elements based on activeIndex, background visibility & pausedMap
   useEffect(() => {
-    visibleReels.forEach((reel, idx) => {
+    reelSlots.forEach((slot, idx) => {
+      if (slot.kind !== 'organic') return;
+      const reel = slot.item;
       const vid = videoRefs.current[reel.id];
       if (!vid) return;
-      const shouldPlay = idx === activeIndex && !pausedMap[reel.id] && !commentReel;
+      const shouldPlay = idx === activeIndex && !pausedMap[reel.id] && !commentReel && !documentHidden;
       if (shouldPlay) {
-        vid.muted = isMuted;
+        if (hasAudioGestureUnlocked()) {
+          userGestureUnlockedRef.current = true;
+        }
+        const shouldMuteNow = autoplayFallbackMuted && !userGestureUnlockedRef.current;
+        vid.muted = shouldMuteNow;
+        vid.volume = 1;
         vid.play().catch(() => {
-          // Browser autoplay policy fallback: retry muted if blocked
-          vid.muted = true;
-          vid.play().catch(() => {});
+          // Temporary autoplay policy fallback until next tap/gesture unlocks audio
+          if (!vid.muted) {
+            vid.muted = true;
+            setAutoplayFallbackMuted(true);
+            vid.play().catch(() => {});
+          }
         });
       } else {
-        vid.pause();
+        try {
+          vid.muted = true;
+          if (!vid.paused) vid.pause();
+        } catch {}
       }
     });
-  }, [activeIndex, pausedMap, isMuted, visibleReels, commentReel]);
+  }, [activeIndex, pausedMap, autoplayFallbackMuted, reelSlots, commentReel, documentHidden]);
 
   useEffect(() => {
+    const onVisChange = () => {
+      const hidden = document.visibilityState === 'hidden';
+      setDocumentHidden(hidden);
+      if (hidden) {
+        Object.values(videoRefs.current).forEach((vid) => {
+          if (vid) {
+            try {
+              vid.muted = true;
+              if (!vid.paused) vid.pause();
+            } catch {}
+          }
+        });
+      }
+    };
+    const onUnlock = () => {
+      markAudioGestureUnlocked();
+      userGestureUnlockedRef.current = true;
+      setAutoplayFallbackMuted(false);
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    window.addEventListener('pointerdown', onUnlock, { passive: true });
+    window.addEventListener('keydown', onUnlock, { passive: true });
+
     const videosMap = videoRefs.current;
     return () => {
+      document.removeEventListener('visibilitychange', onVisChange);
+      window.removeEventListener('pointerdown', onUnlock);
+      window.removeEventListener('keydown', onUnlock);
       Object.values(videosMap).forEach((vid) => {
         if (vid) {
           try {
             vid.pause();
+            vid.muted = true;
             vid.removeAttribute('src');
             vid.load();
           } catch {}
@@ -302,7 +404,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   };
 
   const scrollToIndex = (targetIdx: number) => {
-    const clamped = Math.max(0, Math.min(visibleReels.length - 1, targetIdx));
+    const clamped = Math.max(0, Math.min(reelSlots.length - 1, targetIdx));
     soundService.playClick();
     slideRefs.current[clamped]?.scrollIntoView({ behavior: 'smooth' });
     setActiveIndex(clamped);
@@ -333,11 +435,13 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
 
   const handleToggleLike = async (reel: VlogItem) => {
     light();
-    if (!uid || uid === 'guest') {
-      showToast('Please sign in with Google to like videos.');
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'like videos');
+    if (!authCheck.ok || !authCheck.user) {
+      showToast(authCheck.error || 'Please sign in to your JoyEarn account to like videos.');
+      onOpenAuth?.();
       return;
     }
-    const cloudRes = await toggleVlogLike(reel.id, uid, {
+    const cloudRes = await toggleVlogLike(reel.id, authCheck.user.uid, {
       allowCatalogFallback: true,
       baseCount: likeCounts[reel.id] ?? reel.likeCount ?? 0,
     });
@@ -389,6 +493,13 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   };
 
   const handleVideoSurfaceTap = (reel: VlogItem) => {
+    userGestureUnlockedRef.current = true;
+    setAutoplayFallbackMuted(false);
+    const activeVid = videoRefs.current[reel.id];
+    if (activeVid && activeVid.muted) {
+      activeVid.muted = false;
+      activeVid.volume = 1;
+    }
     const now = Date.now();
     const prevTap = lastTapRef.current;
 
@@ -440,8 +551,9 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
     e.preventDefault();
     if (!commentReel || submittingComment) return;
 
-    if (!currentUser || !currentUser.uid || currentUser.uid === 'guest') {
-      setCommentError('Please sign in with Google to post a comment.');
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'post a comment');
+    if (!authCheck.ok || !authCheck.user) {
+      setCommentError(authCheck.error || 'Please sign in to your JoyEarn account to post a comment.');
       onOpenAuth?.();
       return;
     }
@@ -451,9 +563,9 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
     try {
       const res = await addVlogComment({
         vlogId: commentReel.id,
-        uid: currentUser.uid,
-        authorName: currentUser.displayName || 'Community Learner',
-        authorPhotoURL: currentUser.photoURL || '',
+        uid: authCheck.user.uid,
+        authorName: currentUser?.displayName || authCheck.user.displayName || 'Community Learner',
+        authorPhotoURL: currentUser?.photoURL || authCheck.user.photoURL || '',
         text: commentInput,
         vlogHint: commentReel,
       });
@@ -477,12 +589,14 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   };
 
   const handleDeleteReelComment = async (comment: ReelComment) => {
-    if (!commentReel || !uid || uid === 'guest') return;
+    if (!commentReel) return;
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'delete comments');
+    if (!authCheck.ok || !authCheck.user) return;
     soundService.playClick();
     const res = await deleteVlogComment({
       vlogId: commentReel.id,
       commentId: comment.id,
-      requesterUid: uid,
+      requesterUid: authCheck.user.uid,
     });
     if (!res.success) {
       warning();
@@ -498,7 +612,9 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   };
 
   const handleReportReelComment = async (comment: ReelComment) => {
-    if (!commentReel || !uid || uid === 'guest') {
+    if (!commentReel) return;
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'report comments');
+    if (!authCheck.ok || !authCheck.user) {
       onOpenAuth?.();
       return;
     }
@@ -506,7 +622,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
     const res = await reportVlogComment({
       vlogId: commentReel.id,
       commentId: comment.id,
-      reporterUid: uid,
+      reporterUid: authCheck.user.uid,
       reason: 'offensive language',
     });
     if (res.autoHidden) {
@@ -518,14 +634,16 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   };
 
   const handleToggleReelCommentPrivacy = async (nextPrivacy: 'public' | 'private') => {
-    if (!commentReel || !uid || uid === 'guest' || updatingCommentPrivacy) return;
-    if (commentReel.uid !== uid) return;
+    if (!commentReel || updatingCommentPrivacy) return;
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'update comment privacy');
+    if (!authCheck.ok || !authCheck.user) return;
+    if (commentReel.uid !== authCheck.user.uid) return;
     soundService.playClick();
     setUpdatingCommentPrivacy(true);
     try {
       const res = await updateVlogCommentPrivacy({
         vlogId: commentReel.id,
-        ownerUid: uid,
+        ownerUid: authCheck.user.uid,
         commentPrivacy: nextPrivacy,
       });
       if (!res.success) {
@@ -658,7 +776,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                 : 'Be the first creator to record a 60-second Reel or upload a short clip!'}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-center gap-2">
             {reelFilter === 'saved' ? (
               <button
                 type="button"
@@ -666,6 +784,14 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                 className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold"
               >
                 Browse All Reels
+              </button>
+            ) : Object.keys(errorReelIds).length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setErrorReelIds({})}
+                className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold"
+              >
+                Retry Filtered Reels
               </button>
             ) : (
               <button
@@ -685,7 +811,38 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
           ref={containerRef}
           className="h-full w-full overflow-y-auto snap-y snap-mandatory scroll-smooth scrollbar-none"
         >
-          {visibleReels.map((reel, idx) => {
+          {reelSlots.map((slot, idx) => {
+            if (slot.kind === 'sponsored') {
+              const isSponsoredActive = idx === activeIndex && !commentReel && !documentHidden;
+              return (
+                <div
+                  key={slot.key}
+                  data-reel-index={idx}
+                  ref={(el) => {
+                    slideRefs.current[idx] = el;
+                  }}
+                  className="relative w-full h-full min-h-[490px] snap-start snap-always bg-slate-950 flex items-center justify-center overflow-hidden"
+                >
+                  <SponsoredReelSlide
+                    campaign={slot.campaign}
+                    isActive={isSponsoredActive}
+                    isMuted={autoplayFallbackMuted && !userGestureUnlockedRef.current}
+                    onToggleMute={() => {
+                      userGestureUnlockedRef.current = true;
+                      setAutoplayFallbackMuted((prev) => !prev);
+                    }}
+                    viewerUid={currentUser?.uid}
+                    onHideAd={(cid) => {
+                      setHiddenAdIds((prev) => (prev.includes(cid) ? prev : [...prev, cid]));
+                      showToast(seniorMode ? 'اسپانسرڈ ریل چھپائی گئی' : 'Sponsored reel hidden.');
+                    }}
+                    onOpenAdvertiserPortal={onOpenAdvertiserPortal}
+                  />
+                </div>
+              );
+            }
+
+            const reel = slot.item;
             const isActive = idx === activeIndex;
             const isNear = Math.abs(idx - activeIndex) <= 1;
             const isLiked = likedIds.includes(reel.id);
@@ -729,7 +886,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                 )}
 
                 {/* Main Video / Embed Layer */}
-                {isNative && nativeSrc ? (
+                {isNative && nativeSrc && isNear ? (
                   <video
                     ref={(el) => {
                       videoRefs.current[reel.id] = el;
@@ -738,7 +895,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                     poster={reel.thumbnail}
                     playsInline
                     loop
-                    muted={isMuted}
+                    muted={autoplayFallbackMuted && !userGestureUnlockedRef.current}
                     preload={
                       resolveVideoPlaybackPolicy(getDataSaverPreferences(), getNetworkProfile(), 'direct_file').preloadMode === 'none'
                         ? 'none'
@@ -747,8 +904,27 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                           : 'none'
                     }
                     onClick={() => handleVideoSurfaceTap(reel)}
+                    onLoadedData={(e) => {
+                      const detected = detectVideoHasAudio(e.currentTarget);
+                      if (detected !== null) {
+                        setAudioTrackMap((prev) => ({
+                          ...prev,
+                          [reel.id]: detected ? 'has_audio' : 'silent',
+                        }));
+                      }
+                    }}
+                    onError={() => {
+                      setErrorReelIds((prev) => ({ ...prev, [reel.id]: true }));
+                    }}
                     onTimeUpdate={(e) => {
                       const vid = e.currentTarget;
+                      const detected = detectVideoHasAudio(vid);
+                      if (detected !== null) {
+                        const nextStatus = detected ? 'has_audio' : 'silent';
+                        setAudioTrackMap((prev) =>
+                          prev[reel.id] === nextStatus ? prev : { ...prev, [reel.id]: nextStatus }
+                        );
+                      }
                       setVideoProgressMap((prev) => ({
                         ...prev,
                         [reel.id]: {
@@ -771,7 +947,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                         src={buildYouTubeEmbedUrl(reel.videoId, {
                           ...reelYtPolicy,
                           shouldAutoplay: reelYtPolicy.shouldAutoplay && isActive && !isPaused,
-                        }, { mute: isMuted, loop: true })}
+                        }, { mute: autoplayFallbackMuted && !userGestureUnlockedRef.current, loop: true })}
                         title={reel.title}
                         className="w-full h-full border-0"
                         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
@@ -888,7 +1064,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                           )}
                           <span aria-hidden="true">·</span>
                           <span>
-                            {idx + 1}/{visibleReels.length}
+                            {idx + 1}/{reelSlots.length}
                           </span>
                         </div>
                       </div>
@@ -947,10 +1123,12 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                     <div className="flex items-center gap-1.5 text-[11px] text-slate-300 truncate">
                       <Music2 className="w-3 h-3 text-pink-400 shrink-0" />
                       <span className="truncate">
-                        {reel.audioTrack ||
-                          (reel.videoType === 'recorded'
-                            ? 'JoyEarn Studio Voice Audio · Original'
-                            : 'Community Reel Audio')}
+                        {audioTrackMap[reel.id] === 'silent'
+                          ? 'Original Video · Visual Clip'
+                          : reel.audioTrack ||
+                            (reel.videoType === 'recorded'
+                              ? 'JoyEarn Studio Voice Audio · Original'
+                              : 'Community Reel Audio')}
                       </span>
                     </div>
 
@@ -1005,7 +1183,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                     </button>
                     <button
                       type="button"
-                      disabled={idx >= visibleReels.length - 1}
+                      disabled={idx >= reelSlots.length - 1}
                       onClick={() => scrollToIndex(idx + 1)}
                       className="min-w-[40px] min-h-[40px] rounded-full bg-black/55 hover:bg-black/80 text-white border border-white/15 flex items-center justify-center disabled:opacity-30 transition-colors"
                       title="Next Reel"
@@ -1086,26 +1264,6 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                       <Share2 className="w-5 h-5" />
                     </div>
                     <span className="text-[10px] font-bold drop-shadow">Share</span>
-                  </button>
-
-                  {/* Mute Toggle */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundService.playClick();
-                      setIsMuted((prev) => !prev);
-                    }}
-                    className="min-w-[44px] min-h-[44px] flex items-center justify-center text-white"
-                    aria-label={isMuted ? 'Unmute reels' : 'Mute reels'}
-                    title={isMuted ? 'Unmute audio' : 'Mute audio'}
-                  >
-                    <div className="w-9 h-9 rounded-full bg-black/55 hover:bg-black/75 border border-white/15 backdrop-blur-sm flex items-center justify-center">
-                      {isMuted ? (
-                        <VolumeX className="w-4 h-4 text-rose-400" />
-                      ) : (
-                        <Volume2 className="w-4 h-4" />
-                      )}
-                    </div>
                   </button>
 
                   {/* Safety Report & Block */}

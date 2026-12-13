@@ -54,6 +54,12 @@ export function recordUserCategoryInterest(
   } catch {}
 }
 
+export function resetUserRecommendations(uid = 'guest'): void {
+  try {
+    localStorage.removeItem(`${INTEREST_STORAGE_KEY}_${uid}`);
+  } catch {}
+}
+
 export function getBookmarkedVideoIds(uid = 'guest'): string[] {
   try {
     const raw = localStorage.getItem(`${BOOKMARK_STORAGE_KEY}_${uid}`);

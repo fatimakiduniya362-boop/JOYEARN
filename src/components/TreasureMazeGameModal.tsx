@@ -66,6 +66,7 @@ interface TreasureMazeGameModalProps {
   onClaimGameTask?: (taskId: string) => void;
   onGameProgressEvent?: (event: GameProgressEvent) => void;
   onNonCashRewardGranted?: () => void;
+  onVerifiedRewardedAd?: (verified: import('./AdMobRewardedModal').VerifiedRewardedAdCallbackPayload) => void;
 }
 
 type MazeScreen = 'menu' | 'play';
@@ -122,6 +123,7 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
   onClaimGameTask,
   onGameProgressEvent,
   onNonCashRewardGranted,
+  onVerifiedRewardedAd,
 }) => {
   const [profile, setProfile] = useState<TreasureMazeProfileState>(() =>
     loadTreasureMazeProfile(userUid)
@@ -474,6 +476,16 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
         return;
       }
 
+      if (onVerifiedRewardedAd) {
+        onVerifiedRewardedAd({
+          txId: res.ledgerResult?.txId || nonce,
+          format: 'rewarded',
+          placement: `treasure_maze_${mode}`,
+          sdkVerified: true,
+          adStatus: 'reward_earned',
+        });
+      }
+
       playTone(988, 0.2, 'triangle', 0.09);
       if (profile.settings.vibrationEnabled) hapticService.success();
       setAdFeedback({ tone: 'success', text: res.message });
@@ -498,6 +510,15 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
       if (res.status !== 'reward_earned' || !res.sdkVerified) {
         showToast(res.message || 'No ad is available right now. Please try again shortly.');
         return;
+      }
+      if (res.txId && onVerifiedRewardedAd) {
+        onVerifiedRewardedAd({
+          txId: res.txId,
+          format: 'rewarded',
+          placement: 'treasure_maze_extra_moves_rescue',
+          sdkVerified: true,
+          adStatus: 'reward_earned',
+        });
       }
       setPlayState(grantExtraMazeMoves(playState, 14));
       showToast('+14 Extra Moves unlocked!');
@@ -534,6 +555,15 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
         uid: userUid,
       });
       if (res.status === 'reward_earned' && res.sdkVerified) {
+        if (res.txId && onVerifiedRewardedAd) {
+          onVerifiedRewardedAd({
+            txId: res.txId,
+            format: 'rewarded',
+            placement: 'treasure_maze_hint_reveal',
+            sdkVerified: true,
+            adStatus: 'reward_earned',
+          });
+        }
         setHintPath(pathHint);
         playTone(740, 0.1, 'triangle', 0.07);
         showToast('💡 Compass Hint unlocked via Rewarded Ad!');
@@ -565,6 +595,16 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
       if (res.status !== 'reward_earned' || !res.sdkVerified) {
         setSkipAdFeedback('Ad could not be completed. Level was NOT skipped.');
         return;
+      }
+
+      if (res.txId && onVerifiedRewardedAd) {
+        onVerifiedRewardedAd({
+          txId: res.txId,
+          format: 'rewarded',
+          placement: 'treasure_maze_skip_level',
+          sdkVerified: true,
+          adStatus: 'reward_earned',
+        });
       }
 
       const nextLvl = Math.min(TOTAL_MAZE_LEVELS, playState.levelNumber + 1);

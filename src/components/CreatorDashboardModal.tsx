@@ -46,6 +46,7 @@ import {
   listStudioDrafts,
   parseHashtagsInput,
 } from '../services/vlogStudioService';
+import { isLegacyLocalProfileUid } from '../services/googleAuth';
 import { soundService } from '../services/soundService';
 
 interface CreatorDashboardModalProps {
@@ -103,7 +104,7 @@ export const CreatorDashboardModal: React.FC<CreatorDashboardModalProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const uid = currentUser?.uid && currentUser.uid !== 'guest' ? currentUser.uid : null;
+  const uid = currentUser?.uid && !isLegacyLocalProfileUid(currentUser.uid) ? currentUser.uid : null;
 
   const loadDashboardData = async () => {
     if (!uid) {
@@ -793,14 +794,30 @@ export const CreatorDashboardModal: React.FC<CreatorDashboardModalProps> = ({
                         key={d.id}
                         className="p-3 rounded-2xl border border-pink-100 bg-white flex items-center justify-between gap-3"
                       >
-                        <div className="min-w-0">
-                          <h4 className="text-xs font-extrabold text-slate-900 truncate">
-                            {d.title || 'Untitled Draft'}
-                          </h4>
-                          <p className="text-[11px] text-slate-500 truncate">
-                            {d.visibility} • {d.category} • Updated{' '}
-                            {new Date(d.updatedAt).toLocaleDateString()}
-                          </p>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {d.thumbnailUrl ? (
+                            <img
+                              src={d.thumbnailUrl}
+                              alt=""
+                              className="w-12 h-12 rounded-xl object-cover shrink-0 border border-pink-100"
+                            />
+                          ) : (
+                            <div className="w-12 h-12 rounded-xl bg-pink-50 border border-pink-100 flex items-center justify-center shrink-0">
+                              <Video className="w-5 h-5 text-pink-400" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <h4 className="text-xs font-extrabold text-slate-900 truncate">
+                              {d.title || 'Untitled Draft'}
+                            </h4>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {d.visibility} • {d.category} •{' '}
+                              {d.videoBlobKey
+                                ? `Video clip saved${typeof d.fileSizeMb === 'number' ? ` (${d.fileSizeMb} MB)` : ''}`
+                                : 'Metadata only'}{' '}
+                              • {new Date(d.updatedAt).toLocaleDateString()}
+                            </p>
+                          </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
                           {onResumeDraft && (

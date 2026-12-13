@@ -1213,7 +1213,14 @@ export const TasksPage: React.FC<TasksPageProps> = ({
         perkLabel={seniorMode ? 'اسٹریک فوکس پاس (غیر نقدی)' : 'Streak Focus Pass Badge (Non-Cash Perk)'}
         format="rewarded"
         placement="tasks_focus_perk"
-        userUid={currentUser?.uid || 'local'}
+        userUid={
+          currentUser?.uid &&
+          currentUser.uid !== 'guest' &&
+          currentUser.uid !== 'local' &&
+          !currentUser.uid.startsWith('joy_')
+            ? currentUser.uid
+            : undefined
+        }
         seniorMode={seniorMode}
       />
     </div>

@@ -57,6 +57,34 @@ def prodNativeUnitId = readProp('ADMOB_NATIVE_UNIT_ID')
 def prodAppOpenUnitId = readProp('ADMOB_APP_OPEN_UNIT_ID')
 def prodRewardedInterstitialUnitId = readProp('ADMOB_REWARDED_INTERSTITIAL_UNIT_ID')
 
+def readOptionalSigningProp = { List<String> keys ->
+    for (String key : keys) {
+        def val = project.findProperty(key)
+            ?: localProps.getProperty(key)
+            ?: System.getenv(key)
+            ?: rootEnvProps.getProperty(key)
+        if (val != null && val.toString().trim()) {
+            return val.toString().trim()
+        }
+    }
+    return ""
+}
+
+def releaseStoreFilePath = readOptionalSigningProp(['RELEASE_STORE_FILE', 'KEYSTORE_FILE'])
+def releaseStorePassword = readOptionalSigningProp(['RELEASE_STORE_PASSWORD', 'KEYSTORE_PASSWORD'])
+def releaseKeyAlias = readOptionalSigningProp(['RELEASE_KEY_ALIAS', 'KEY_ALIAS'])
+def releaseKeyPassword = readOptionalSigningProp(['RELEASE_KEY_PASSWORD', 'KEY_PASSWORD']) ?: releaseStorePassword
+def resolvedReleaseKeystore = releaseStoreFilePath
+    ? (new File(releaseStoreFilePath).isAbsolute()
+        ? new File(releaseStoreFilePath)
+        : new File(rootProject.projectDir, releaseStoreFilePath))
+    : null
+def hasReleaseSigningConfig = resolvedReleaseKeystore != null &&
+    resolvedReleaseKeystore.exists() &&
+    releaseStorePassword &&
+    releaseKeyAlias &&
+    releaseKeyPassword
+
 // Official Google Test IDs — used ONLY in debug builds
 def testAdmobAppId = "ca-app-pub-3940256099942544~3347511713"
 def testBannerUnitId = "ca-app-pub-3940256099942544/6300978111"
@@ -81,7 +109,27 @@ android {
         versionCode 3
         versionName "1.2.1"
 
+        def overrideVersionCode = readOptionalSigningProp(['ANDROID_VERSION_CODE', 'VERSION_CODE'])
+        def overrideVersionName = readOptionalSigningProp(['ANDROID_VERSION_NAME', 'VERSION_NAME'])
+        if (overrideVersionCode) {
+            versionCode Integer.parseInt(overrideVersionCode)
+        }
+        if (overrideVersionName) {
+            versionName overrideVersionName
+        }
+
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigningConfig) {
+            release {
+                storeFile resolvedReleaseKeystore
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -89,9 +137,12 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            // Signing configuration is selected in Android Studio via Build > Generate Signed Bundle / APK
+            if (hasReleaseSigningConfig) {
+                signingConfig signingConfigs.release
+            }
+            // Otherwise select Play Store keystore in Android Studio via Build > Generate Signed Bundle / APK
 
-            // Production AdMob IDs must be supplied via local.properties or Gradle properties;
+            // Production AdMob IDs must be supplied via local.properties, Gradle properties, or prodDefaults;
             // test IDs are never injected into release builds.
             manifestPlaceholders = [
                 admobAppId: prodAdmobAppId

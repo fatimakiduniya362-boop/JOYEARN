@@ -26,9 +26,10 @@ async function runTasksNavAndCloudflareBuildTests() {
   assert.ok(!enHtml.includes('>4<'), 'Numeric badge "4" must NOT render anywhere in AndroidBottomNav');
   assert.ok(!enHtml.includes('bg-rose-600 text-white text-[9px]'), 'Numeric badge pill classes must be absent');
 
-  for (const label of ['Home', 'Vlogs', 'Games', 'Tasks', 'Wallet']) {
+  for (const label of ['Reels', 'Vlogs', 'Games', 'Tasks', 'Wallet']) {
     assert.ok(enHtml.includes(`aria-label="${label}"`), `Navigation tab ${label} must remain intact`);
   }
+  assert.ok(!enHtml.includes('aria-label="Home"'), 'Home aria-label must be replaced with Reels');
 
   const urHtml = renderToStaticMarkup(
     React.createElement(AndroidBottomNav, {
@@ -40,6 +41,7 @@ async function runTasksNavAndCloudflareBuildTests() {
     })
   );
 
+  assert.ok(urHtml.includes('>ریلز<'), 'Urdu Reels label must render cleanly');
   assert.ok(urHtml.includes('>ٹاسک<'), 'Urdu Tasks label must remain unchanged');
   assert.ok(!urHtml.includes('>4<'), 'Numeric badge "4" must NOT render in Urdu/senior mode');
   assert.ok(urHtml.includes('aria-current="page"'), 'Active tab state must still work');

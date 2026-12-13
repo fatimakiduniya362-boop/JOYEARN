@@ -9,8 +9,6 @@ import {
   Bookmark,
   Gift,
   Plus,
-  Volume2,
-  VolumeX,
   Play,
   Pause,
   Maximize,
@@ -37,10 +35,19 @@ import {
   AlertCircle,
   Disc3,
   Music2,
+  MoreHorizontal,
+  Compass,
+  EyeOff,
+  ShieldAlert,
+  Captions,
+  SlidersHorizontal,
+  BadgeCheck,
+  User,
 } from 'lucide-react';
 import { AnimatedNumber } from './AnimatedNumber';
 import { AppUser } from '../types';
 import type { NotificationItem } from './NotificationManager';
+import { ensureAuthenticatedFirebaseUser } from '../services/googleAuth';
 import {
   VlogItem,
   ReelComment,
@@ -48,6 +55,11 @@ import {
   PlatformAnnouncement,
   getApprovedVlogs,
   getPlayableVlogUrl,
+  filterValidFeedVideos,
+  isValidPlayableMediaUrl,
+  detectVideoHasAudio,
+  hasAudioGestureUnlocked,
+  markAudioGestureUnlocked,
   toggleVlogLike,
   fetchVlogLikeCounts,
   getVlogComments,
@@ -62,7 +74,17 @@ import {
   fetchPlatformAnnouncements,
   reportVlog,
   blockCreator,
+  getHiddenVideoIds,
+  hideVideoForUser,
 } from '../services/vlogService';
+import {
+  getLocalUserSocialSettings,
+  loadUserSocialSettings,
+  subscribeUserSocialSettings,
+  toggleRestrictUser,
+  submitUserSafetyReport,
+  UserSocialSettings,
+} from '../services/userSocialSettingsService';
 import {
   CURATED_FUNNY_CLIPS,
   FunnyEntertainmentCategory,
@@ -80,8 +102,16 @@ import { FunnyWorldSheet } from './FunnyWorldSheet';
 import { SearchDiscoveryModal } from './SearchDiscoveryModal';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';
+import { DirectAdCampaign, ReelsFeedSlotItem } from '../../shared/adPlatformTypes';
+import { screenFamilySafeContent } from '../../shared/adPlatformValidation';
+import {
+  buildReelsFeedWithSponsoredSlots,
+  loadActiveDirectCampaigns,
+  syncFrequencyConfigFromServer,
+} from '../services/adEngineService';
+import { SponsoredReelSlide } from './SponsoredReelSlide';
 
-export type EntertainmentTopTab = 'for_you' | 'following' | 'funny' | 'trending' | 'live';
+export type EntertainmentTopTab = 'for_you' | 'following' | 'explore' | 'funny' | 'trending' | 'live';
 
 interface EntertainmentHomeFeedProps {
   currentUser: AppUser | null;
@@ -95,6 +125,7 @@ interface EntertainmentHomeFeedProps {
   isOwnerLoggedIn: boolean;
   onOpenOwnerConsole: () => void;
   onOpenWallet: () => void;
+  onOpenProfile?: () => void;
   onOpenNotifications: () => void;
   onOpenAuth: () => void;
   onOpenCameraStudio: () => void;
@@ -107,6 +138,9 @@ interface EntertainmentHomeFeedProps {
   onOpenVlogsCatalog: () => void;
   onOpenInvite: () => void;
   onOpenSponsorPortal: () => void;
+  onOpenAdvertiserPortal?: () => void;
+  hasAdFree?: boolean;
+  onOpenProfile?: () => void;
   onOpenActivityStats?: () => void;
   onEarnActivityPoints: (points: number, reason: string) => void;
   anyExternalModalOpen?: boolean;
@@ -134,6 +168,7 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
   isOwnerLoggedIn,
   onOpenOwnerConsole,
   onOpenWallet,
+  onOpenProfile,
   onOpenNotifications,
   onOpenAuth,
   onOpenCameraStudio,
@@ -146,6 +181,9 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
   onOpenVlogsCatalog,
   onOpenInvite,
   onOpenSponsorPortal,
+  onOpenAdvertiserPortal,
+  hasAdFree = false,
+  onOpenProfile,
   onOpenActivityStats,
   onEarnActivityPoints,
   anyExternalModalOpen = false,
@@ -158,17 +196,33 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
   const [topTab, setTopTab] = useState<EntertainmentTopTab>('for_you');
   const [selectedFunnyCategory, setSelectedFunnyCategory] = useState<FunnyEntertainmentCategory | 'All'>('All');
   const [customFeedOverride, setCustomFeedOverride] = useState<VlogItem[] | null>(null);
-  const [feedVideos, setFeedVideos] = useState<VlogItem[]>(CURATED_FUNNY_CLIPS);
+  const [feedVideos, setFeedVideos] = useState<VlogItem[]>(() =>
+    filterValidFeedVideos(CURATED_FUNNY_CLIPS, { requireDirectStream: true })
+  );
   const [loadingFeed, setLoadingFeed] = useState(false);
+  const [directCampaigns, setDirectCampaigns] = useState<DirectAdCampaign[]>([]);
+  const [hiddenAdIds, setHiddenAdIds] = useState<string[]>([]);
 
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
   const [playableUrlMap, setPlayableUrlMap] = useState<Record<string, string>>({});
   const [bufferingIds, setBufferingIds] = useState<Record<string, boolean>>({});
   const [errorVideoIds, setErrorVideoIds] = useState<Record<string, boolean>>({});
   const [pausedByUser, setPausedByUser] = useState(false);
-  const [isMuted, setIsMuted] = useState(false);
+  const [autoplayFallbackMuted, setAutoplayFallbackMuted] = useState(false);
+  const [audioTrackMap, setAudioTrackMap] = useState<Record<string, 'unknown' | 'has_audio' | 'silent'>>({});
   const [progressByVideo, setProgressByVideo] = useState<Record<string, { current: number; duration: number }>>({});
   const [expandedDescIds, setExpandedDescIds] = useState<Record<string, boolean>>({});
+  const [videoAspectMap, setVideoAspectMap] = useState<Record<string, 'landscape' | 'portrait'>>({});
+  const [aspectFitOverride, setAspectFitOverride] = useState<Record<string, 'contain' | 'cover'>>({});
+  const [hiddenVideoIds, setHiddenVideoIds] = useState<string[]>(() => getHiddenVideoIds());
+  const [socialSettings, setSocialSettings] = useState<UserSocialSettings>(() =>
+    getLocalUserSocialSettings(uid)
+  );
+  const [moreOptionsVlog, setMoreOptionsVlog] = useState<VlogItem | null>(null);
+  const [reportTargetVlog, setReportTargetVlog] = useState<VlogItem | null>(null);
+  const [reportReasonChoice, setReportReasonChoice] = useState<string>('Inappropriate or not family-friendly');
+  const [pullOffsetPx, setPullOffsetPx] = useState(0);
+  const [refreshCycleNonce, setRefreshCycleNonce] = useState(0);
 
   // Social states
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
@@ -205,7 +259,11 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const videoElementsRef = useRef<Record<string, HTMLVideoElement | null>>({});
   const lastTapAtRef = useRef<number>(0);
+  const userGestureUnlockedRef = useRef<boolean>(hasAudioGestureUnlocked());
+  const bufferingWatchdogRef = useRef<number | null>(null);
   const trackedStartIdsRef = useRef<Set<string>>(new Set());
+  const seenSlideIdsRef = useRef<Set<string>>(new Set());
+  const touchPullStartYRef = useRef<number | null>(null);
   const watchSecondsByVideoRef = useRef<Record<string, number>>({});
   const rewardedIdsRef = useRef<Set<string>>(new Set());
   const [documentHidden, setDocumentHidden] = useState(
@@ -219,50 +277,79 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
     }, 2600);
   }, []);
 
-  // Refresh followed/bookmarks/interests when user changes
+  // Refresh followed/bookmarks/interests & social settings when user changes
   useEffect(() => {
     setBookmarkedIds(getBookmarkedVideoIds(uid));
     setFollowedCreators(getFollowedCreators(uid));
     setInterestWeights(loadUserInterestWeights(uid));
+    setHiddenVideoIds(getHiddenVideoIds());
+    setSocialSettings(getLocalUserSocialSettings(uid));
+    void loadUserSocialSettings(uid).then((res) => setSocialSettings(res.settings));
+    return subscribeUserSocialSettings((next) => setSocialSettings(next));
   }, [uid]);
 
-  // Document background visibility protection — pause immediately when minimized/hidden
+  // Document background visibility protection & media release on unmount
   useEffect(() => {
     const onVisChange = () => {
       const hidden = document.visibilityState === 'hidden';
       setDocumentHidden(hidden);
       if (hidden) {
         Object.values(videoElementsRef.current).forEach((el) => {
-          if (el && !el.paused) {
+          if (el) {
             try {
-              el.pause();
+              el.muted = true;
+              if (!el.paused) el.pause();
             } catch {}
           }
         });
       }
     };
+    const onUnlockGesture = () => {
+      markAudioGestureUnlocked();
+      userGestureUnlockedRef.current = true;
+      setAutoplayFallbackMuted(false);
+    };
     document.addEventListener('visibilitychange', onVisChange);
-    return () => document.removeEventListener('visibilitychange', onVisChange);
+    window.addEventListener('pointerdown', onUnlockGesture, { passive: true });
+    window.addEventListener('keydown', onUnlockGesture, { passive: true });
+
+    const videosMap = videoElementsRef.current;
+    return () => {
+      document.removeEventListener('visibilitychange', onVisChange);
+      window.removeEventListener('pointerdown', onUnlockGesture);
+      window.removeEventListener('keydown', onUnlockGesture);
+      if (bufferingWatchdogRef.current !== null) {
+        window.clearTimeout(bufferingWatchdogRef.current);
+      }
+      Object.values(videosMap).forEach((el) => {
+        if (el) {
+          try {
+            el.pause();
+            el.muted = true;
+            el.removeAttribute('src');
+            el.load();
+          } catch {}
+        }
+      });
+    };
   }, []);
 
-  // Load merged community + curated entertainment feed & announcements
+  // Load merged community + curated entertainment feed, announcements & approved direct campaigns
   const loadEntertainmentData = useCallback(async () => {
     setLoadingFeed(true);
     try {
-      const [approved, annList] = await Promise.all([
+      const [approved, annList, campaigns] = await Promise.all([
         getApprovedVlogs(true).catch(() => []),
         fetchPlatformAnnouncements().catch(() => []),
+        loadActiveDirectCampaigns().catch(() => [] as DirectAdCampaign[]),
+        syncFrequencyConfigFromServer().catch(() => null),
       ]);
-      const seenIds = new Set<string>();
-      const merged: VlogItem[] = [];
-      for (const item of [...approved, ...CURATED_FUNNY_CLIPS]) {
-        if (!seenIds.has(item.id)) {
-          seenIds.add(item.id);
-          merged.push(item);
-        }
-      }
+      const merged = filterValidFeedVideos([...approved, ...CURATED_FUNNY_CLIPS], {
+        requireDirectStream: true,
+      });
       setFeedVideos(merged);
       setAnnouncements(annList);
+      setDirectCampaigns(campaigns);
 
       const { likedIds: fetchedLikes, counts } = await fetchVlogLikeCounts(
         merged.slice(0, 60).map((v) => v.id),
@@ -290,48 +377,210 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
     [followedCreators, likedIds, bookmarkedIds, interestWeights, watchedIds]
   );
 
-  // Ranked slides according to selected Top Nav tab
+  const handleRefreshFeed = useCallback(async () => {
+    soundService.playClick();
+    setErrorVideoIds({});
+    setCustomFeedOverride(null);
+    setActiveSlideIndex(0);
+    setPausedByUser(!socialSettings.autoplayVideos);
+    setRefreshCycleNonce((n) => n + 1);
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    await loadEntertainmentData();
+    showToast('Feed refreshed with fresh reels');
+  }, [loadEntertainmentData, showToast, socialSettings.autoplayVideos]);
+
+  const effectiveReducedMotion = Boolean(reducedMotion || socialSettings.reducedAnimations);
+
+  const playableFeedVideos = useMemo(() => {
+    const valid = filterValidFeedVideos(feedVideos, {
+      requireDirectStream: true,
+      failedIds: errorVideoIds,
+    });
+    const hiddenSet = new Set(hiddenVideoIds);
+    const restrictedSet = new Set(socialSettings.restrictedUids || []);
+    const hiddenCats = new Set((socialSettings.hiddenCategories || []).map((c) => c.toLowerCase()));
+    const keywords = (socialSettings.hiddenKeywords || []).map((k) => k.toLowerCase()).filter(Boolean);
+
+    return valid.filter((v) => {
+      if (hiddenSet.has(v.id)) return false;
+      if (restrictedSet.has(v.uid)) return false;
+      const cat = (v.entertainmentCategory || inferEntertainmentCategory(v) || v.category || '').toLowerCase();
+      if (cat && hiddenCats.has(cat)) return false;
+      if (keywords.length > 0) {
+        const haystack = `${v.title} ${v.description || ''} ${(v.hashtags || []).join(' ')} ${cat}`.toLowerCase();
+        if (keywords.some((kw) => haystack.includes(kw))) return false;
+      }
+      const safetyCheck = screenFamilySafeContent(
+        [v.title, v.description, ...(v.hashtags || []), v.captionsText, v.audioTrack],
+        { strictSafeMode: socialSettings.strictSafeMode }
+      );
+      if (!safetyCheck.isSafe) return false;
+      return true;
+    });
+  }, [feedVideos, errorVideoIds, hiddenVideoIds, socialSettings]);
+
+  // Ranked slides according to selected Top Nav tab + social content preferences + session unseen priority
   const displayedSlides = useMemo(() => {
     if (customFeedOverride && customFeedOverride.length > 0) {
-      return customFeedOverride;
+      return filterValidFeedVideos(customFeedOverride, {
+        requireDirectStream: true,
+        failedIds: errorVideoIds,
+      });
     }
+    let ranked: VlogItem[];
     if (topTab === 'following') {
-      return rankVideosForFeed(feedVideos, 'following', tasteProfile);
+      ranked = rankVideosForFeed(playableFeedVideos, 'following', tasteProfile);
+      if (socialSettings.followingFeedMode === 'recommended') {
+        const baseOrder = rankVideosForFeed(ranked, 'for_you', tasteProfile);
+        ranked = baseOrder;
+      }
+    } else if (topTab === 'trending') {
+      ranked = rankVideosForFeed(playableFeedVideos, 'trending', tasteProfile);
+    } else {
+      ranked = rankVideosForFeed(playableFeedVideos, 'for_you', tasteProfile);
+      if (socialSettings.recommendationMode !== 'balanced') {
+        const mode = socialSettings.recommendationMode;
+        ranked = [...ranked].sort((a, b) => {
+          const scoreBoost = (v: VlogItem) => {
+            const c = `${v.category} ${v.entertainmentCategory || ''} ${v.title}`.toLowerCase();
+            if (mode === 'educational' && (c.includes('learn') || c.includes('study') || c.includes('edu') || c.includes('science'))) return 1;
+            if (mode === 'comedy' && (c.includes('funny') || c.includes('comedy') || c.includes('prank') || c.includes('meme'))) return 1;
+            if (mode === 'family' && (c.includes('family') || c.includes('craft') || c.includes('animal') || c.includes('food'))) return 1;
+            return 0;
+          };
+          return scoreBoost(b) - scoreBoost(a);
+        });
+      }
     }
-    if (topTab === 'trending') {
-      return rankVideosForFeed(feedVideos, 'trending', tasteProfile);
-    }
-    return rankVideosForFeed(feedVideos, 'for_you', tasteProfile);
-  }, [customFeedOverride, feedVideos, tasteProfile, topTab]);
 
-  const isVerticalFeedActive = topTab === 'for_you' || topTab === 'following' || topTab === 'trending' || Boolean(customFeedOverride);
-  const currentActiveSlide = displayedSlides[activeSlideIndex] || displayedSlides[0] || null;
+    // Prioritize unseen clips on refresh/reopen without deleting seen clips
+    if (refreshCycleNonce > 0 && ranked.length > 1) {
+      const unseen = ranked.filter((v) => !seenSlideIdsRef.current.has(v.id));
+      const seen = ranked.filter((v) => seenSlideIdsRef.current.has(v.id));
+      if (unseen.length > 0) {
+        ranked = [...unseen, ...seen];
+      }
+    }
+
+    return filterValidFeedVideos(ranked, {
+      requireDirectStream: true,
+      failedIds: errorVideoIds,
+    });
+  }, [
+    customFeedOverride,
+    playableFeedVideos,
+    tasteProfile,
+    topTab,
+    errorVideoIds,
+    socialSettings.followingFeedMode,
+    socialSettings.recommendationMode,
+    refreshCycleNonce,
+  ]);
+
+  const isVerticalFeedActive =
+    topTab === 'for_you' || topTab === 'following' || topTab === 'trending' || Boolean(customFeedOverride);
+
+  const feedSlots = useMemo<ReelsFeedSlotItem<VlogItem>[]>(() => {
+    const visibleCampaigns = directCampaigns.filter((c) => !hiddenAdIds.includes(c.id));
+    if (customFeedOverride || topTab === 'funny' || topTab === 'explore' || topTab === 'live') {
+      return displayedSlides.map((item, organicIndex) => ({
+        kind: 'organic' as const,
+        key: `org_${item.id}`,
+        item,
+        organicIndex,
+      }));
+    }
+    return buildReelsFeedWithSponsoredSlots(displayedSlides, visibleCampaigns, {
+      userEmail: currentUser?.email,
+      hasAdFree,
+    });
+  }, [displayedSlides, directCampaigns, hiddenAdIds, customFeedOverride, topTab, currentUser?.email, hasAdFree]);
+
+  // Keep activeSlideIndex within bounds when broken/errored clips or hidden ads are filtered out
+  useEffect(() => {
+    if (feedSlots.length > 0 && activeSlideIndex >= feedSlots.length) {
+      setActiveSlideIndex(Math.max(0, feedSlots.length - 1));
+    }
+  }, [feedSlots.length, activeSlideIndex]);
+
+  const currentActiveSlot = feedSlots[activeSlideIndex] || feedSlots[0] || null;
+  const currentActiveSlide = currentActiveSlot?.kind === 'organic' ? currentActiveSlot.item : null;
   const anyOverlayOpen =
-    anyExternalModalOpen || isSearchOpen || isCreateSheetOpen || Boolean(commentVlog) || isGiftPickerOpen;
+    anyExternalModalOpen ||
+    isSearchOpen ||
+    isCreateSheetOpen ||
+    Boolean(commentVlog) ||
+    isGiftPickerOpen ||
+    Boolean(moreOptionsVlog) ||
+    Boolean(reportTargetVlog);
 
-  // Resolve real playable URL for active + adjacent slides
+  // Resolve real playable URL for active + adjacent organic slides; filter unresolvable entries cleanly
   useEffect(() => {
     const targets = [
-      displayedSlides[activeSlideIndex],
-      displayedSlides[activeSlideIndex + 1],
-      displayedSlides[activeSlideIndex - 1],
-    ].filter(Boolean) as VlogItem[];
+      feedSlots[activeSlideIndex],
+      feedSlots[activeSlideIndex + 1],
+      feedSlots[activeSlideIndex - 1],
+    ]
+      .filter((s): s is Extract<ReelsFeedSlotItem<VlogItem>, { kind: 'organic' }> => Boolean(s && s.kind === 'organic'))
+      .map((s) => s.item);
 
     targets.forEach((vid) => {
       if (playableUrlMap[vid.id]) return;
-      if (vid.videoUrl && (vid.videoUrl.startsWith('https://') || vid.videoUrl.startsWith('/api/v1/media/'))) {
-        setPlayableUrlMap((prev) => ({ ...prev, [vid.id]: vid.videoUrl! }));
+      if (isValidPlayableMediaUrl(vid.videoUrl)) {
+        setPlayableUrlMap((prev) => ({ ...prev, [vid.id]: vid.videoUrl!.trim() }));
         return;
       }
       void getPlayableVlogUrl(vid).then((resolved) => {
-        if (resolved) {
+        if (isValidPlayableMediaUrl(resolved)) {
           setPlayableUrlMap((prev) => ({ ...prev, [vid.id]: resolved }));
+        } else {
+          setErrorVideoIds((prev) => ({ ...prev, [vid.id]: true }));
         }
       });
     });
-  }, [activeSlideIndex, displayedSlides, playableUrlMap]);
+  }, [activeSlideIndex, feedSlots, playableUrlMap]);
 
-  // Strict Single-Video Playback Enforcer
+  // Loading stall watchdog so broken streams never spin infinitely on a black screen
+  useEffect(() => {
+    if (bufferingWatchdogRef.current !== null) {
+      window.clearTimeout(bufferingWatchdogRef.current);
+      bufferingWatchdogRef.current = null;
+    }
+    if (
+      !isVerticalFeedActive ||
+      !currentActiveSlide ||
+      !bufferingIds[currentActiveSlide.id] ||
+      errorVideoIds[currentActiveSlide.id] ||
+      pausedByUser ||
+      anyOverlayOpen ||
+      documentHidden
+    ) {
+      return;
+    }
+    const stalledId = currentActiveSlide.id;
+    bufferingWatchdogRef.current = window.setTimeout(() => {
+      setBufferingIds((prev) => ({ ...prev, [stalledId]: false }));
+      setErrorVideoIds((prev) => ({ ...prev, [stalledId]: true }));
+    }, 12000);
+    return () => {
+      if (bufferingWatchdogRef.current !== null) {
+        window.clearTimeout(bufferingWatchdogRef.current);
+        bufferingWatchdogRef.current = null;
+      }
+    };
+  }, [
+    isVerticalFeedActive,
+    currentActiveSlide?.id,
+    bufferingIds,
+    errorVideoIds,
+    pausedByUser,
+    anyOverlayOpen,
+    documentHidden,
+  ]);
+
+  // Strict Single-Video Playback & Real Audio Enforcer (never permanently locks audio muted)
   useEffect(() => {
     const activeId = currentActiveSlide?.id;
     Object.entries(videoElementsRef.current).forEach(([vidId, videoEl]) => {
@@ -344,26 +593,43 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
         !anyOverlayOpen;
 
       if (shouldPlay) {
-        videoEl.muted = isMuted;
+        if (hasAudioGestureUnlocked()) {
+          userGestureUnlockedRef.current = true;
+        }
+        const shouldMuteNow =
+          !socialSettings.startWithSound ||
+          (autoplayFallbackMuted && !userGestureUnlockedRef.current);
+        videoEl.muted = shouldMuteNow;
+        videoEl.volume = 1;
         if (videoEl.paused) {
           videoEl.play().catch(() => {
-            // Autoplay fallback if unmuted blocked by browser policy
+            // Autoplay fallback ONLY for initial locked autoplay — unlocked on first tap/interaction
             if (!videoEl.muted) {
               videoEl.muted = true;
-              setIsMuted(true);
+              setAutoplayFallbackMuted(true);
               videoEl.play().catch(() => {});
             }
           });
         }
       } else {
-        if (!videoEl.paused) {
-          try {
+        try {
+          videoEl.muted = true;
+          if (!videoEl.paused) {
             videoEl.pause();
-          } catch {}
-        }
+          }
+        } catch {}
       }
     });
-  }, [activeSlideIndex, currentActiveSlide?.id, isVerticalFeedActive, pausedByUser, documentHidden, anyOverlayOpen, isMuted]);
+  }, [
+    activeSlideIndex,
+    currentActiveSlide?.id,
+    isVerticalFeedActive,
+    pausedByUser,
+    documentHidden,
+    anyOverlayOpen,
+    autoplayFallbackMuted,
+    socialSettings.startWithSound,
+  ]);
 
   // Observe active vertical slide on scroll
   useEffect(() => {
@@ -379,7 +645,7 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
               const nextIdx = Number(idxAttr);
               if (Number.isFinite(nextIdx) && nextIdx !== activeSlideIndex) {
                 setActiveSlideIndex(nextIdx);
-                setPausedByUser(false);
+                setPausedByUser(!socialSettings.autoplayVideos);
               }
             }
           }
@@ -391,12 +657,13 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
     const children = root.querySelectorAll('[data-slide-index]');
     children.forEach((el) => observer.observe(el));
     return () => observer.disconnect();
-  }, [displayedSlides.length, isVerticalFeedActive, activeSlideIndex]);
+  }, [feedSlots.length, isVerticalFeedActive, activeSlideIndex, socialSettings.autoplayVideos]);
 
-  // Track genuine view start when active slide settles
+  // Track genuine view start & session seen IDs when active slide settles
   useEffect(() => {
     if (!isVerticalFeedActive || !currentActiveSlide || anyOverlayOpen || documentHidden) return;
     const vid = currentActiveSlide;
+    seenSlideIdsRef.current.add(vid.id);
     if (!trackedStartIdsRef.current.has(vid.id)) {
       trackedStartIdsRef.current.add(vid.id);
       setWatchedIds((prev) => (prev.includes(vid.id) ? prev : [...prev, vid.id]));
@@ -407,10 +674,18 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
     }
   }, [currentActiveSlide, isVerticalFeedActive, anyOverlayOpen, documentHidden, uid, currentUser?.uid]);
 
+  const inspectAudioTrack = useCallback((vidId: string, videoEl: HTMLVideoElement | null) => {
+    const detected = detectVideoHasAudio(videoEl);
+    if (detected === null) return;
+    const nextStatus = detected ? 'has_audio' : 'silent';
+    setAudioTrackMap((prev) => (prev[vidId] === nextStatus ? prev : { ...prev, [vidId]: nextStatus }));
+  }, []);
+
   // Handle genuine active watch time & verified Watch Activity reward (>= 15s, no replay abuse)
   const handleTimeUpdate = (vid: VlogItem, videoEl: HTMLVideoElement) => {
     const cur = videoEl.currentTime || 0;
     const dur = videoEl.duration && Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+    inspectAudioTrack(vid.id, videoEl);
     setProgressByVideo((prev) => ({
       ...prev,
       [vid.id]: { current: cur, duration: dur },
@@ -446,15 +721,17 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
   };
 
   const handleToggleLike = async (vid: VlogItem) => {
-    if (!currentUser?.uid || currentUser.uid === 'guest') {
-      showToast('Sign in with Google to like videos.');
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'like videos');
+    if (!authCheck.ok || !authCheck.user) {
+      showToast(authCheck.error || 'Please sign in to your JoyEarn account to like videos.');
       onOpenAuth();
       return;
     }
+    const activeUid = authCheck.user.uid;
     soundService.playClick();
     light();
     const baseCount = likeCounts[vid.id] ?? vid.likeCount ?? 0;
-    const res = await toggleVlogLike(vid.id, currentUser.uid, {
+    const res = await toggleVlogLike(vid.id, activeUid, {
       allowCatalogFallback: true,
       baseCount,
     });
@@ -477,6 +754,13 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
   };
 
   const handleTapStage = (e: React.MouseEvent<HTMLDivElement>, vid: VlogItem) => {
+    userGestureUnlockedRef.current = true;
+    setAutoplayFallbackMuted(false);
+    const activeEl = videoElementsRef.current[vid.id];
+    if (activeEl && activeEl.muted) {
+      activeEl.muted = false;
+      activeEl.volume = 1;
+    }
     const now = Date.now();
     if (now - lastTapAtRef.current < 290) {
       // Double-tap heart burst + like
@@ -507,14 +791,15 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
     showToast(res.bookmarked ? 'Saved to Favorites' : 'Removed from Favorites');
   };
 
-  const handleFollow = (vid: VlogItem) => {
-    if (!currentUser?.uid || currentUser.uid === 'guest') {
-      showToast('Sign in with Google to follow creators.');
+  const handleFollow = async (vid: VlogItem) => {
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'follow creators');
+    if (!authCheck.ok || !authCheck.user) {
+      showToast(authCheck.error || 'Please sign in to your JoyEarn account to follow creators.');
       onOpenAuth();
       return;
     }
     soundService.playSuccess();
-    const res = toggleFollowCreator(vid.uid, currentUser.uid);
+    const res = toggleFollowCreator(vid.uid, authCheck.user.uid);
     setFollowedCreators(res.creators);
     showToast(res.following ? `Following ${vid.creatorName}` : `Unfollowed ${vid.creatorName}`);
   };
@@ -567,20 +852,22 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
 
   const handleSubmitComment = async () => {
     if (!commentVlog) return;
-    if (!currentUser?.uid || currentUser.uid === 'guest') {
-      setCommentError('Please sign in with Google to comment.');
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'comment');
+    if (!authCheck.ok || !authCheck.user) {
+      setCommentError(authCheck.error || 'Please sign in to your JoyEarn account to comment.');
       onOpenAuth();
       return;
     }
+    const activeUid = authCheck.user.uid;
     if (!commentInput.trim()) return;
     setSubmittingComment(true);
     setCommentError(null);
     try {
       const res = await addVlogComment({
         vlogId: commentVlog.id,
-        uid: currentUser.uid,
-        authorName: currentUser.displayName || currentUser.email?.split('@')[0] || 'JoyEarn Creator',
-        authorPhotoURL: currentUser.photoURL || undefined,
+        uid: activeUid,
+        authorName: currentUser?.displayName || authCheck.user.displayName || authCheck.user.email?.split('@')[0] || 'JoyEarn Creator',
+        authorPhotoURL: currentUser?.photoURL || authCheck.user.photoURL || undefined,
         text: commentInput.trim(),
         parentId: replyParent?.id,
         vlogHint: commentVlog,
@@ -622,15 +909,47 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
     }
   };
 
-  const handleReportVideo = async (vid: VlogItem) => {
+  const handleReportVideo = async (vid: VlogItem, reason = 'inappropriate clothing or content') => {
     warning();
-    await reportVlog(vid.id, 'inappropriate clothing or content', currentUser?.uid);
-    showToast('Report submitted. Thank you for keeping JoyEarn safe.');
+    await Promise.all([
+      reportVlog(vid.id, reason as any, currentUser?.uid),
+      submitUserSafetyReport({
+        targetType: 'vlog',
+        targetId: vid.id,
+        targetUid: vid.uid,
+        targetName: vid.creatorName,
+        reporterUid: currentUser?.uid || 'guest',
+        reason,
+        details: `Reported video "${vid.title}" from Reels`,
+      }),
+    ]);
+    hideVideoForUser(vid.id);
+    setHiddenVideoIds(getHiddenVideoIds());
+    setReportTargetVlog(null);
+    setMoreOptionsVlog(null);
+    showToast('Report submitted and video hidden. Thank you for keeping JoyEarn safe.');
+  };
+
+  const handleHideVideo = (vid: VlogItem) => {
+    soundService.playClick();
+    const nextHidden = hideVideoForUser(vid.id);
+    setHiddenVideoIds(nextHidden);
+    setMoreOptionsVlog(null);
+    showToast('Hidden from your feed. We will show fewer reels like this.');
+  };
+
+  const handleRestrictCreator = async (vid: VlogItem) => {
+    soundService.playClick();
+    const updated = await toggleRestrictUser(currentUser?.uid, vid.uid, true);
+    setSocialSettings((prev) => ({ ...prev, restrictedUids: updated }));
+    setMoreOptionsVlog(null);
+    showToast(`Restricted ${vid.creatorName}. Their reels and comments are hidden.`);
   };
 
   const handleBlockCreator = (vid: VlogItem) => {
     blockCreator(vid.uid);
     setFeedVideos((prev) => prev.filter((v) => v.uid !== vid.uid));
+    setMoreOptionsVlog(null);
     showToast(`Blocked ${vid.creatorName}. Videos hidden.`);
   };
 
@@ -652,216 +971,183 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
   const activeAnnouncement = announcements.find((a) => a.active && a.id !== dismissedAnnouncementId);
 
   return (
-    <div className="relative w-full h-[calc(100vh-64px)] sm:h-[calc(100vh-68px)] bg-[#020206] text-white overflow-hidden select-none">
-      {/* TOP ENTERTAINMENT NAVIGATION BAR */}
-      <header className="absolute top-0 inset-x-0 z-30 bg-gradient-to-b from-black/95 via-black/75 to-transparent px-3 pt-2.5 pb-3">
-        <div className="flex items-center justify-between gap-2">
-          {/* Left: Brand */}
-          <motion.button
-            type="button"
-            whileTap={reducedMotion ? undefined : { scale: 0.95 }}
-            onClick={() => {
-              setCustomFeedOverride(null);
-              setTopTab('for_you');
-              setIsHubDrawerOpen((prev) => !prev);
-            }}
-            className="flex items-center gap-1.5 shrink-0 min-h-[40px] pr-1"
-            aria-label="JoyEarn Entertainment Hub"
-          >
-            <motion.img
-              src="/icon.svg"
-              alt="JoyEarn"
-              animate={reducedMotion ? undefined : { rotate: isHubDrawerOpen ? 12 : 0 }}
-              transition={{ type: 'spring', stiffness: 360, damping: 24 }}
-              className="w-7 h-7 rounded-lg object-cover shadow-md shadow-pink-500/20"
-            />
-            <span className="font-black text-sm tracking-tight bg-gradient-to-r from-pink-400 via-rose-300 to-purple-400 bg-clip-text text-transparent">
-              JoyEarn
-            </span>
-            <ChevronDown className={`w-3.5 h-3.5 text-pink-400 transition-transform duration-200 ${isHubDrawerOpen ? 'rotate-180' : ''}`} />
-          </motion.button>
+    <div className="relative w-full h-[calc(100dvh-56px)] sm:h-[calc(100dvh-58px)] [@media(max-height:480px)]:h-[calc(100dvh-46px)] bg-black text-white overflow-hidden select-none">
+      {/* CLEAN SINGLE-ROW TIKTOK-STYLE REELS HEADER */}
+      <header className="absolute top-0 inset-x-0 z-30 bg-gradient-to-b from-black/80 via-black/35 to-transparent pt-[env(safe-area-inset-top)] pointer-events-none">
+        <div className="max-w-4xl mx-auto h-12 sm:h-14 [@media(max-height:480px)]:h-10 px-3 sm:px-5 flex items-center justify-between gap-2 pointer-events-auto">
+          {/* Left: Create (+), Compact Hub Menu, Optional Owner Console */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <motion.button
+              type="button"
+              whileTap={effectiveReducedMotion ? undefined : { scale: 0.9 }}
+              onClick={() => {
+                soundService.playClick();
+                setIsCreateSheetOpen(true);
+              }}
+              aria-label="Create Video"
+              className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors"
+            >
+              <Plus className="w-5 h-5 stroke-[2.4]" />
+            </motion.button>
 
-          {/* Right: Search, Notifications, Coin Balance, Owner Console */}
-          <div className="flex items-center gap-1.5">
+            <motion.button
+              type="button"
+              whileTap={reducedMotion ? undefined : { scale: 0.94 }}
+              onClick={() => {
+                setCustomFeedOverride(null);
+                setIsHubDrawerOpen((prev) => !prev);
+              }}
+              className="h-9 px-1.5 rounded-full hover:bg-white/10 flex items-center gap-1 transition-colors"
+              aria-label="JoyEarn Entertainment Hub"
+            >
+              <img
+                src="/icon.svg"
+                alt="JoyEarn"
+                className="w-6 h-6 rounded-md object-cover"
+              />
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-white/80 transition-transform duration-200 ${
+                  isHubDrawerOpen ? 'rotate-180 text-pink-400' : ''
+                }`}
+              />
+            </motion.button>
+
             {isOwnerLoggedIn && (
               <motion.button
                 type="button"
                 whileTap={reducedMotion ? undefined : { scale: 0.9 }}
                 onClick={onOpenOwnerConsole}
                 aria-label="Owner Admin Panel"
-                className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-300 flex items-center justify-center hover:bg-amber-500/30 transition-colors"
+                className="w-8 h-8 rounded-full bg-amber-500/20 text-amber-300 flex items-center justify-center hover:bg-amber-500/30 transition-colors"
               >
                 <Crown className="w-4 h-4" />
               </motion.button>
             )}
+          </div>
 
+          {/* Center: Pure Typography Feed Tabs (For You · Following · Explore) */}
+          <nav
+            aria-label="Reels Feeds"
+            className="flex items-center justify-center gap-4 sm:gap-7 overflow-x-auto no-scrollbar"
+          >
+            {(
+              [
+                { id: 'for_you', label: 'For You' },
+                { id: 'following', label: 'Following' },
+                { id: 'explore', label: 'Explore' },
+              ] as Array<{ id: EntertainmentTopTab; label: string }>
+            ).map((tab) => {
+              const isExploreActive =
+                tab.id === 'explore' &&
+                !customFeedOverride &&
+                (topTab === 'explore' || topTab === 'funny' || topTab === 'trending');
+              const active = (!customFeedOverride && topTab === tab.id) || isExploreActive;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    if (active && tab.id === 'for_you') {
+                      void handleRefreshFeed();
+                      return;
+                    }
+                    soundService.playClick();
+                    setCustomFeedOverride(null);
+                    setActiveSlideIndex(0);
+                    setPausedByUser(!socialSettings.autoplayVideos);
+                    setTopTab(tab.id);
+                  }}
+                  aria-current={active ? 'page' : undefined}
+                  className={`relative py-2 px-1 text-[14px] sm:text-[15px] whitespace-nowrap transition-colors tracking-tight ${
+                    active
+                      ? 'text-white font-extrabold drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]'
+                      : 'text-white/65 hover:text-white/95 font-semibold drop-shadow-[0_1px_4px_rgba(0,0,0,0.75)]'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  {active &&
+                    (effectiveReducedMotion ? (
+                      <span className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-6 h-[3px] rounded-full bg-pink-500" />
+                    ) : (
+                      <motion.span
+                        layoutId="entertainmentTopTabUnderline"
+                        transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                        className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-6 h-[3px] rounded-full bg-pink-500 shadow-[0_0_8px_rgba(236,72,153,0.7)]"
+                      />
+                    ))}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right: Clean Search & Profile/Settings */}
+          <div className="flex items-center gap-1 shrink-0">
             <motion.button
               type="button"
-              whileTap={reducedMotion ? undefined : { scale: 0.9 }}
+              whileTap={effectiveReducedMotion ? undefined : { scale: 0.9 }}
               onClick={() => {
                 soundService.playClick();
                 setIsSearchOpen(true);
               }}
               aria-label="Search Videos & Creators"
-              className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors"
+              className="w-9 h-9 rounded-full hover:bg-white/15 flex items-center justify-center transition-colors"
             >
-              <Search className="w-4 h-4 text-white" />
+              <Search className="w-5 h-5 text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.8)]" />
             </motion.button>
 
             <motion.button
               type="button"
-              whileTap={reducedMotion ? undefined : { scale: 0.9 }}
-              onClick={onOpenNotifications}
-              aria-label="Notifications"
-              className="relative w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors"
-            >
-              <motion.div
-                animate={
-                  unreadNotificationsCount > 0 && !reducedMotion
-                    ? { rotate: [0, -10, 10, -6, 6, 0] }
-                    : { rotate: 0 }
+              whileTap={effectiveReducedMotion ? undefined : { scale: 0.9 }}
+              onClick={() => {
+                soundService.playClick();
+                if (onOpenProfile) {
+                  onOpenProfile();
+                } else {
+                  onOpenAuth();
                 }
-                transition={{
-                  duration: 0.65,
-                  repeat: unreadNotificationsCount > 0 && !reducedMotion ? Infinity : 0,
-                  repeatDelay: 4.5,
-                }}
-              >
-                <Bell className="w-4 h-4 text-white" />
-              </motion.div>
-              {unreadNotificationsCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 flex h-2 w-2">
-                  {!reducedMotion && (
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-pink-400 opacity-75" />
-                  )}
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-pink-500 ring-2 ring-black" />
-                </span>
-              )}
-            </motion.button>
-
-            <motion.button
-              type="button"
-              whileTap={reducedMotion ? undefined : { scale: 0.93 }}
-              onClick={onOpenWallet}
-              aria-label="JoyPoints Coin Balance"
-              className="relative overflow-hidden h-9 px-2.5 rounded-xl bg-gradient-to-r from-pink-600/35 to-purple-600/35 border border-pink-500/45 flex items-center gap-1.5 text-xs font-black text-amber-300 hover:border-pink-400 transition-colors"
+              }}
+              aria-label="Profile and Settings"
+              className="w-9 h-9 rounded-full hover:bg-white/15 flex items-center justify-center transition-colors relative"
             >
-              {!reducedMotion && (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-white/20 to-transparent animate-arcade-gold-shine"
+              {currentUser?.photoURL ? (
+                <img
+                  src={currentUser.photoURL}
+                  alt={currentUser.displayName || 'Profile'}
+                  className="w-7 h-7 rounded-full object-cover ring-1 ring-white/50"
                 />
+              ) : (
+                <User className="w-5 h-5 text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.8)]" />
               )}
-              <Coins className="w-3.5 h-3.5 text-amber-400 shrink-0 relative z-10" />
-              <AnimatedNumber
-                value={points}
-                reducedMotion={reducedMotion}
-                className="relative z-10 tabular-nums"
-              />
+              {unreadNotificationsCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-pink-500 ring-2 ring-black" />
+              )}
             </motion.button>
           </div>
         </div>
 
-        {/* Feed Mode Tabs: For You · Following · Funny · Trending · Live */}
-        <nav className="mt-2 flex items-center justify-between gap-1 overflow-x-auto no-scrollbar">
-          <div className="flex items-center gap-1">
-            {(
-              [
-                { id: 'for_you', label: 'For You' },
-                { id: 'following', label: 'Following' },
-                { id: 'funny', label: 'Funny' },
-                { id: 'trending', label: 'Trending' },
-                { id: 'live', label: 'Live' },
-              ] as Array<{ id: EntertainmentTopTab; label: string }>
-            ).map((tab) => {
-              const active = !customFeedOverride && topTab === tab.id;
-              return (
-                <motion.button
-                  key={tab.id}
-                  type="button"
-                  whileTap={reducedMotion ? undefined : { scale: 0.94 }}
-                  onClick={() => {
-                    soundService.playClick();
-                    setCustomFeedOverride(null);
-                    setActiveSlideIndex(0);
-                    setPausedByUser(false);
-                    if (tab.id === 'live') {
-                      onOpenLiveRooms();
-                      return;
-                    }
-                    setTopTab(tab.id);
-                  }}
-                  className={`relative px-3 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap transition-colors ${
-                    active
-                      ? 'text-white'
-                      : 'text-slate-300 hover:text-white hover:bg-white/10'
-                  }`}
-                >
-                  {active &&
-                    (reducedMotion ? (
-                      <span className="absolute inset-0 rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 shadow-md shadow-pink-600/30" />
-                    ) : (
-                      <motion.span
-                        layoutId="entertainmentTopTabPill"
-                        transition={{ type: 'spring', stiffness: 460, damping: 32 }}
-                        className="absolute inset-0 rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 shadow-md shadow-pink-600/30"
-                      />
-                    ))}
-                  <span className="relative z-10 inline-flex items-center">
-                    {tab.id === 'live' && (
-                      <span
-                        className={`inline-block w-1.5 h-1.5 rounded-full bg-rose-400 mr-1.5 ${
-                          reducedMotion ? '' : 'animate-pulse'
-                        }`}
-                      />
-                    )}
-                    {tab.label}
-                  </span>
-                </motion.button>
-              );
-            })}
-          </div>
-
-          <motion.button
-            type="button"
-            whileTap={reducedMotion ? undefined : { scale: 0.92 }}
-            whileHover={reducedMotion ? undefined : { scale: 1.03 }}
-            onClick={() => {
-              soundService.playClick();
-              setIsCreateSheetOpen(true);
-            }}
-            aria-label="Create Video"
-            className="relative overflow-hidden px-3 py-1.5 rounded-xl bg-white text-black font-black text-xs flex items-center gap-1 shadow-md hover:bg-pink-50 shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5 stroke-[3]" />
-            <span>Create</span>
-          </motion.button>
-        </nav>
-
-        {/* Active Custom Feed Pill */}
+        {/* Active Custom Feed Indicator */}
         <AnimatePresence>
           {customFeedOverride && (
             <motion.div
-              initial={reducedMotion ? false : { opacity: 0, y: -8 }}
+              initial={reducedMotion ? false : { opacity: 0, y: -6 }}
               animate={{ opacity: 1, y: 0 }}
               exit={reducedMotion ? undefined : { opacity: 0, y: -6 }}
-              transition={{ duration: 0.18 }}
-              className="mt-2 flex items-center justify-between bg-pink-600/20 border border-pink-500/40 rounded-xl px-3 py-1.5 text-[11px]"
+              transition={{ duration: 0.16 }}
+              className="max-w-md mx-auto mt-1 flex items-center justify-between bg-black/75 backdrop-blur-md border border-pink-500/35 rounded-xl px-3 py-1 text-[11px] pointer-events-auto"
             >
               <span className="font-bold text-pink-200 truncate">
-                Playing curated selection ({customFeedOverride.length} clips)
+                Curated playlist ({customFeedOverride.length} reels)
               </span>
-              <motion.button
+              <button
                 type="button"
-                whileTap={reducedMotion ? undefined : { scale: 0.94 }}
                 onClick={() => {
                   setCustomFeedOverride(null);
                   setActiveSlideIndex(0);
                 }}
-                className="font-black text-white hover:text-pink-200 ml-2 shrink-0"
+                className="font-black text-white hover:text-pink-300 ml-2 shrink-0"
               >
                 Back to For You
-              </motion.button>
+              </button>
             </motion.div>
           )}
         </AnimatePresence>
@@ -870,38 +1156,37 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
         <AnimatePresence>
           {activeAnnouncement && (
             <motion.div
-              initial={reducedMotion ? false : { opacity: 0, y: -8 }}
+              initial={reducedMotion ? false : { opacity: 0, y: -6 }}
               animate={{ opacity: 1, y: 0 }}
               exit={reducedMotion ? undefined : { opacity: 0, y: -6 }}
-              transition={{ duration: 0.18 }}
-              className="mt-2 flex items-center justify-between gap-2 bg-purple-950/90 border border-purple-500/40 rounded-xl px-3 py-1.5 text-[11px]"
+              transition={{ duration: 0.16 }}
+              className="max-w-lg mx-auto mt-1 flex items-center justify-between gap-2 bg-black/75 backdrop-blur-md border border-white/15 rounded-xl px-3 py-1 text-[11px] pointer-events-auto"
             >
-              <div className="min-w-0">
-                <span className="font-black text-pink-300 mr-1.5">{activeAnnouncement.badge || 'Notice'}:</span>
-                <span className="text-slate-100 truncate">{activeAnnouncement.title} — {activeAnnouncement.message}</span>
+              <div className="min-w-0 truncate">
+                <span className="font-black text-pink-400 mr-1.5">{activeAnnouncement.badge || 'Notice'}:</span>
+                <span className="text-slate-100">{activeAnnouncement.title} — {activeAnnouncement.message}</span>
               </div>
-              <motion.button
+              <button
                 type="button"
-                whileTap={reducedMotion ? undefined : { scale: 0.85 }}
                 onClick={() => setDismissedAnnouncementId(activeAnnouncement.id)}
                 className="text-slate-400 hover:text-white shrink-0"
                 aria-label="Dismiss announcement"
               >
                 <X className="w-3.5 h-3.5" />
-              </motion.button>
+              </button>
             </motion.div>
           )}
         </AnimatePresence>
       </header>
 
-      {/* Collapsible JoyEarn Hub Drawer (Preserves 1-tap access to Chest, Learn A-Z, Games, Vlogs, Invite, Sponsors) */}
+      {/* Collapsible JoyEarn Hub Drawer (1-tap access to Notifications, Wallet, Chest, Learn A-Z, Games, Vlogs, Invite, Sponsors) */}
       <AnimatePresence>
         {isHubDrawerOpen && (
           <motion.div
             initial={{ opacity: 0, y: -12 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -12 }}
-            className="absolute top-24 inset-x-3 z-40 rounded-3xl bg-[#0d0d17]/95 backdrop-blur-xl border border-pink-500/35 p-4 shadow-2xl space-y-3"
+            className="absolute top-14 left-3 right-3 max-w-lg mx-auto z-40 rounded-3xl bg-[#0d0d17]/95 backdrop-blur-xl border border-pink-500/35 p-4 shadow-2xl space-y-3"
           >
             <div className="flex items-center justify-between">
               <div>
@@ -1021,58 +1306,127 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
               </motion.button>
             </div>
 
-            <div className="flex items-center justify-between text-[11px] pt-1 border-t border-white/10 gap-2 flex-wrap">
-              <motion.button
+            <div className="flex items-center justify-between text-[11px] pt-2 border-t border-white/10 gap-2 flex-wrap">
+              <button
                 type="button"
-                whileTap={reducedMotion ? undefined : { scale: 0.94 }}
+                onClick={() => {
+                  setIsHubDrawerOpen(false);
+                  onOpenWallet();
+                }}
+                className="font-bold text-amber-300 flex items-center gap-1"
+              >
+                <Coins className="w-3.5 h-3.5" />
+                <AnimatedNumber value={points} reducedMotion={effectiveReducedMotion} className="tabular-nums" /> JP
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsHubDrawerOpen(false);
+                  onOpenNotifications();
+                }}
+                className="font-bold text-slate-200 flex items-center gap-1"
+              >
+                <Bell className="w-3.5 h-3.5 text-pink-400" /> Alerts
+                {unreadNotificationsCount > 0 ? ` (${unreadNotificationsCount})` : ''}
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setIsHubDrawerOpen(false);
                   onOpenLiveRooms();
                 }}
                 className="font-bold text-rose-400 flex items-center gap-1"
               >
-                <Radio className="w-3.5 h-3.5" /> Live Rooms
-              </motion.button>
+                <Radio className="w-3.5 h-3.5" /> Live
+              </button>
               {onOpenActivityStats && (
-                <motion.button
+                <button
                   type="button"
-                  whileTap={reducedMotion ? undefined : { scale: 0.94 }}
                   onClick={() => {
                     setIsHubDrawerOpen(false);
                     onOpenActivityStats();
                   }}
                   className="font-bold text-pink-300"
                 >
-                  Earnings &amp; Stats
-                </motion.button>
+                  Stats
+                </button>
               )}
-              <motion.button
+              <button
                 type="button"
-                whileTap={reducedMotion ? undefined : { scale: 0.94 }}
                 onClick={() => {
                   setIsHubDrawerOpen(false);
-                  onOpenSponsorPortal();
+                  if (onOpenAdvertiserPortal) {
+                    onOpenAdvertiserPortal();
+                  } else {
+                    onOpenSponsorPortal();
+                  }
                 }}
-                className="font-bold text-amber-300"
+                className="font-bold text-emerald-300"
               >
-                Sponsors →
-              </motion.button>
+                {onOpenAdvertiserPortal ? 'Advertise →' : 'Sponsors →'}
+              </button>
             </div>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* BODY: FUNNY WORLD VS FULL-SCREEN VERTICAL VIDEO FEED */}
-      {topTab === 'funny' && !customFeedOverride ? (
-        <FunnyWorldSheet
-          videos={feedVideos}
-          tasteProfile={tasteProfile}
-          selectedFunnyCategory={selectedFunnyCategory}
-          onSelectCategory={setSelectedFunnyCategory}
-          onPlayVideo={handleSelectFunnyVideoToPlay}
-          reducedMotion={reducedMotion}
-        />
-      ) : displayedSlides.length === 0 ? (
+      {/* BODY: EXPLORE HUB / FUNNY WORLD VS FULL-SCREEN VERTICAL VIDEO FEED */}
+      {(topTab === 'explore' || topTab === 'funny') && !customFeedOverride ? (
+        <div className="h-full overflow-y-auto pt-14 sm:pt-16 pb-20 max-w-5xl mx-auto">
+          <div className="px-3 sm:px-5 pb-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                soundService.playClick();
+                setTopTab('trending');
+                setActiveSlideIndex(0);
+              }}
+              className="px-3 py-1.5 rounded-full bg-pink-600 hover:bg-pink-500 text-xs font-extrabold text-white inline-flex items-center gap-1.5"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Play Trending Reels</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundService.playClick();
+                onOpenLiveRooms();
+              }}
+              className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/15 text-xs font-bold text-rose-200 inline-flex items-center gap-1"
+            >
+              <Radio className="w-3.5 h-3.5 text-rose-400" />
+              <span>Live Rooms</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundService.playClick();
+                setIsSearchOpen(true);
+              }}
+              className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/15 text-xs font-bold text-white inline-flex items-center gap-1"
+            >
+              <Compass className="w-3.5 h-3.5 text-pink-400" />
+              <span>Search Creators</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenVlogsCatalog}
+              className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/15 text-xs font-bold text-slate-200 inline-flex items-center gap-1"
+            >
+              <Video className="w-3.5 h-3.5" />
+              <span>All Vlogs</span>
+            </button>
+          </div>
+          <FunnyWorldSheet
+            videos={playableFeedVideos}
+            tasteProfile={tasteProfile}
+            selectedFunnyCategory={selectedFunnyCategory}
+            onSelectCategory={setSelectedFunnyCategory}
+            onPlayVideo={handleSelectFunnyVideoToPlay}
+            reducedMotion={effectiveReducedMotion}
+          />
+        </div>
+      ) : feedSlots.length === 0 ? (
         <motion.div
           initial={reducedMotion ? false : { opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
@@ -1085,19 +1439,31 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
             transition={{ type: 'spring', stiffness: 360, damping: 24 }}
             className="w-16 h-16 rounded-3xl bg-gradient-to-br from-pink-600/30 to-purple-600/30 border border-pink-500/40 flex items-center justify-center"
           >
-            <Video className="w-8 h-8 text-pink-400" />
+            {loadingFeed ? (
+              <Loader2 className="w-8 h-8 text-pink-400 animate-spin" />
+            ) : (
+              <Video className="w-8 h-8 text-pink-400" />
+            )}
           </motion.div>
           <div className="space-y-1">
             <h3 className="text-base font-black text-white">
-              {topTab === 'following' ? 'No Creators Followed Yet' : 'Loading Videos...'}
+              {topTab === 'following'
+                ? 'No Creators Followed Yet'
+                : loadingFeed
+                ? 'Loading Videos...'
+                : Object.keys(errorVideoIds).length > 0
+                ? 'Unavailable Videos Filtered Out'
+                : 'No Playable Videos Available'}
             </h3>
             <p className="text-xs text-slate-400 max-w-xs">
               {topTab === 'following'
                 ? 'Follow your favorite funny creators in For You to build your personal feed.'
-                : 'Fetching fresh viral and comedy videos for you.'}
+                : loadingFeed
+                ? 'Fetching fresh viral and comedy videos for you.'
+                : 'Blank or unreachable streams were automatically hidden so your Reels stay smooth.'}
             </p>
           </div>
-          {topTab === 'following' && (
+          {topTab === 'following' ? (
             <motion.button
               type="button"
               whileTap={reducedMotion ? undefined : { scale: 0.94 }}
@@ -1107,16 +1473,110 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
             >
               Explore For You
             </motion.button>
+          ) : (
+            !loadingFeed && (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <motion.button
+                  type="button"
+                  whileTap={reducedMotion ? undefined : { scale: 0.94 }}
+                  onClick={() => {
+                    setErrorVideoIds({});
+                    setCustomFeedOverride(null);
+                    setActiveSlideIndex(0);
+                    void loadEntertainmentData();
+                  }}
+                  className="px-4 py-2.5 rounded-2xl bg-gradient-to-r from-pink-600 to-purple-600 text-xs font-black text-white inline-flex items-center gap-1.5 shadow-lg shadow-pink-600/25"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" /> Reload Feed
+                </motion.button>
+                <motion.button
+                  type="button"
+                  whileTap={reducedMotion ? undefined : { scale: 0.94 }}
+                  onClick={() => setIsCreateSheetOpen(true)}
+                  className="px-4 py-2.5 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-black text-white inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Upload Video
+                </motion.button>
+              </div>
+            )
           )}
         </motion.div>
       ) : (
         <div
           ref={scrollContainerRef}
-          className="h-full w-full overflow-y-scroll snap-y snap-mandatory no-scrollbar"
+          onTouchStart={(e) => {
+            if (scrollContainerRef.current && scrollContainerRef.current.scrollTop <= 2) {
+              touchPullStartYRef.current = e.touches[0]?.clientY ?? null;
+            } else {
+              touchPullStartYRef.current = null;
+            }
+          }}
+          onTouchMove={(e) => {
+            if (touchPullStartYRef.current === null) return;
+            const curY = e.touches[0]?.clientY ?? touchPullStartYRef.current;
+            const delta = curY - touchPullStartYRef.current;
+            if (delta > 8 && scrollContainerRef.current && scrollContainerRef.current.scrollTop <= 2) {
+              setPullOffsetPx(Math.min(72, Math.round(delta * 0.45)));
+            } else {
+              setPullOffsetPx(0);
+            }
+          }}
+          onTouchEnd={() => {
+            if (pullOffsetPx >= 48) {
+              void handleRefreshFeed();
+            }
+            touchPullStartYRef.current = null;
+            setPullOffsetPx(0);
+          }}
+          className="h-full w-full overflow-y-scroll snap-y snap-mandatory no-scrollbar relative"
         >
-          {displayedSlides.map((vid, idx) => {
+          {pullOffsetPx > 12 && (
+            <div
+              className="pointer-events-none sticky top-20 z-30 flex justify-center"
+              style={{ transform: `translateY(${Math.min(20, pullOffsetPx / 3)}px)` }}
+            >
+              <span className="px-3 py-1 rounded-full bg-black/80 border border-pink-500/40 text-[11px] font-bold text-pink-200 inline-flex items-center gap-1.5 shadow-lg">
+                <RefreshCw className={`w-3 h-3 ${pullOffsetPx >= 48 ? 'animate-spin text-pink-400' : ''}`} />
+                {pullOffsetPx >= 48 ? 'Release to refresh feed' : 'Pull down to refresh'}
+              </span>
+            </div>
+          )}
+          {feedSlots.map((slot, idx) => {
+            if (slot.kind === 'sponsored') {
+              const isSponsoredActive =
+                idx === activeSlideIndex && isVerticalFeedActive && !anyOverlayOpen && !documentHidden;
+              return (
+                <section
+                  key={slot.key}
+                  data-slide-index={idx}
+                  className="relative w-full h-full snap-start snap-always bg-black flex items-center justify-center overflow-hidden"
+                >
+                  <SponsoredReelSlide
+                    campaign={slot.campaign}
+                    isActive={isSponsoredActive}
+                    isMuted={
+                      !socialSettings.startWithSound ||
+                      (autoplayFallbackMuted && !userGestureUnlockedRef.current)
+                    }
+                    onToggleMute={() => {
+                      userGestureUnlockedRef.current = true;
+                      setAutoplayFallbackMuted((prev) => !prev);
+                    }}
+                    viewerUid={currentUser?.uid}
+                    onHideAd={(cid) => {
+                      setHiddenAdIds((prev) => (prev.includes(cid) ? prev : [...prev, cid]));
+                      showToast('Sponsored reel hidden.');
+                    }}
+                    onOpenAdvertiserPortal={onOpenAdvertiserPortal || onOpenSponsorPortal}
+                  />
+                </section>
+              );
+            }
+
+            const vid = slot.item;
             const isActive = idx === activeSlideIndex;
-            const mediaSrc = playableUrlMap[vid.id] || vid.videoUrl || '';
+            const candidateSrc = playableUrlMap[vid.id] || vid.videoUrl || '';
+            const mediaSrc = isValidPlayableMediaUrl(candidateSrc) ? candidateSrc : '';
             const isLiked = likedIds.has(vid.id);
             const currentLikeCount = likeCounts[vid.id] ?? vid.likeCount ?? 0;
             const currentShareCount = shareCounts[vid.id] ?? vid.shareCount ?? 0;
@@ -1125,6 +1585,12 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
             const progress = progressByVideo[vid.id] || { current: 0, duration: 0 };
             const pct = progress.duration > 0 ? Math.min(100, (progress.current / progress.duration) * 100) : 0;
             const entCat = inferEntertainmentCategory(vid);
+            const audioTrackStatus = audioTrackMap[vid.id] || 'unknown';
+            const isNearSlide = Math.abs(idx - activeSlideIndex) <= 2;
+            const detectedOrientation = videoAspectMap[vid.id] || 'portrait';
+            const resolvedFit =
+              aspectFitOverride[vid.id] || (detectedOrientation === 'landscape' ? 'contain' : 'cover');
+            const objectFitClass = resolvedFit === 'contain' ? 'object-contain' : 'object-cover';
 
             return (
               <section
@@ -1132,494 +1598,411 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
                 data-slide-index={idx}
                 className="relative w-full h-full snap-start snap-always bg-black flex items-center justify-center overflow-hidden"
               >
-                {/* Video Stage */}
+                {/* Centered TikTok Theater Stage Container */}
                 <div
-                  onClick={(e) => handleTapStage(e, vid)}
-                  className="relative w-full h-full flex items-center justify-center cursor-pointer"
+                  className={`relative w-full h-full mx-auto flex items-center justify-center ${
+                    detectedOrientation === 'landscape' ? 'md:max-w-[780px]' : 'md:max-w-[480px]'
+                  }`}
                 >
-                  {mediaSrc ? (
-                    <video
-                      ref={(el) => {
-                        videoElementsRef.current[vid.id] = el;
-                      }}
-                      src={mediaSrc}
-                      poster={vid.thumbnail}
-                      playsInline
-                      loop
-                      muted={isMuted}
-                      preload={Math.abs(idx - activeSlideIndex) <= 1 ? 'metadata' : 'none'}
-                      onLoadStart={() =>
-                        setBufferingIds((prev) => ({ ...prev, [vid.id]: true }))
-                      }
-                      onCanPlay={() =>
-                        setBufferingIds((prev) => ({ ...prev, [vid.id]: false }))
-                      }
-                      onPlaying={() =>
-                        setBufferingIds((prev) => ({ ...prev, [vid.id]: false }))
-                      }
-                      onWaiting={() =>
-                        setBufferingIds((prev) => ({ ...prev, [vid.id]: true }))
-                      }
-                      onError={() => {
-                        setBufferingIds((prev) => ({ ...prev, [vid.id]: false }));
-                        setErrorVideoIds((prev) => ({ ...prev, [vid.id]: true }));
-                      }}
-                      onTimeUpdate={(e) => handleTimeUpdate(vid, e.currentTarget)}
-                      className="w-full h-full object-cover max-w-[540px] mx-auto"
-                    />
-                  ) : (
-                    <img
-                      src={vid.thumbnail}
-                      alt={vid.title}
-                      className="w-full h-full object-cover max-w-[540px] mx-auto opacity-80"
-                    />
-                  )}
-
-                  {/* Gradient readability vignette */}
-                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/90 via-transparent to-black/45" />
-
-                  {/* Buffering Spinner */}
-                  <AnimatePresence>
-                    {isActive && bufferingIds[vid.id] && !errorVideoIds[vid.id] && (
-                      <motion.div
-                        initial={reducedMotion ? false : { opacity: 0, scale: 0.85 }}
-                        animate={{ opacity: 1, scale: 1 }}
-                        exit={reducedMotion ? undefined : { opacity: 0, scale: 0.85 }}
-                        className="pointer-events-none absolute inset-0 flex items-center justify-center"
-                      >
-                        <div className="w-12 h-12 rounded-full bg-black/60 backdrop-blur-md flex items-center justify-center border border-pink-500/30">
-                          <Loader2 className="w-6 h-6 text-pink-400 animate-spin" />
-                        </div>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-
-                  {/* Stream Error Recovery */}
-                  {errorVideoIds[vid.id] && (
-                    <motion.div
-                      initial={reducedMotion ? false : { opacity: 0, scale: 0.94 }}
-                      animate={{ opacity: 1, scale: 1 }}
-                      onClick={(e) => e.stopPropagation()}
-                      className="absolute inset-x-8 rounded-3xl bg-black/85 border border-pink-500/40 p-5 text-center space-y-3"
-                    >
-                      <AlertCircle className="w-7 h-7 text-pink-400 mx-auto" />
-                      <p className="text-xs font-bold text-white">Video stream interrupted</p>
-                      <motion.button
-                        type="button"
-                        whileTap={reducedMotion ? undefined : { scale: 0.94 }}
-                        onClick={() => {
-                          setErrorVideoIds((prev) => ({ ...prev, [vid.id]: false }));
-                          const el = videoElementsRef.current[vid.id];
-                          if (el) {
-                            el.load();
-                            el.play().catch(() => {});
+                  {/* Video Stage (Adaptive Landscape Contain vs Portrait Cover) */}
+                  <div
+                    onClick={(e) => handleTapStage(e, vid)}
+                    className="relative w-full h-full flex items-center justify-center cursor-pointer"
+                  >
+                    {mediaSrc && isNearSlide ? (
+                      <video
+                        ref={(el) => {
+                          videoElementsRef.current[vid.id] = el;
+                        }}
+                        src={mediaSrc}
+                        poster={vid.thumbnail}
+                        playsInline
+                        loop
+                        muted={
+                          !socialSettings.startWithSound ||
+                          (autoplayFallbackMuted && !userGestureUnlockedRef.current)
+                        }
+                        preload={Math.abs(idx - activeSlideIndex) <= 1 ? 'metadata' : 'none'}
+                        onLoadStart={() =>
+                          setBufferingIds((prev) => ({ ...prev, [vid.id]: true }))
+                        }
+                        onLoadedMetadata={(e) => {
+                          const vEl = e.currentTarget;
+                          if (vEl.videoWidth > 0 && vEl.videoHeight > 0) {
+                            const orientation: 'landscape' | 'portrait' =
+                              vEl.videoWidth > vEl.videoHeight * 1.08 ? 'landscape' : 'portrait';
+                            setVideoAspectMap((prev) =>
+                              prev[vid.id] === orientation ? prev : { ...prev, [vid.id]: orientation }
+                            );
                           }
                         }}
-                        className="px-4 py-2 rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 text-xs font-extrabold inline-flex items-center gap-1.5"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" /> Retry Playback
-                      </motion.button>
-                    </motion.div>
-                  )}
+                        onLoadedData={(e) => {
+                          setBufferingIds((prev) => ({ ...prev, [vid.id]: false }));
+                          inspectAudioTrack(vid.id, e.currentTarget);
+                        }}
+                        onCanPlay={() =>
+                          setBufferingIds((prev) => ({ ...prev, [vid.id]: false }))
+                        }
+                        onPlaying={(e) => {
+                          setBufferingIds((prev) => ({ ...prev, [vid.id]: false }));
+                          inspectAudioTrack(vid.id, e.currentTarget);
+                        }}
+                        onWaiting={() =>
+                          setBufferingIds((prev) => ({ ...prev, [vid.id]: true }))
+                        }
+                        onError={() => {
+                          setBufferingIds((prev) => ({ ...prev, [vid.id]: false }));
+                          setErrorVideoIds((prev) => ({ ...prev, [vid.id]: true }));
+                        }}
+                        onTimeUpdate={(e) => handleTimeUpdate(vid, e.currentTarget)}
+                        className={`w-full h-full ${objectFitClass} transition-all`}
+                      />
+                    ) : (
+                      <img
+                        src={vid.thumbnail}
+                        alt={vid.title}
+                        className={`w-full h-full ${objectFitClass} opacity-85`}
+                      />
+                    )}
 
-                  {/* Paused Indicator */}
-                  <AnimatePresence>
-                    {isActive && pausedByUser && !errorVideoIds[vid.id] && (
+                    {/* Clean Edge Scrims for Legibility */}
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/35" />
+
+                    {/* Accessible Captions Overlay when enabled */}
+                    {socialSettings.captionsEnabled && vid.captionsText && (
+                      <div className="pointer-events-none absolute bottom-32 left-4 right-16 z-20 flex justify-center">
+                        <span className="px-3 py-1.5 rounded-xl bg-black/80 text-xs font-semibold text-white text-center shadow-lg max-w-sm inline-flex items-center gap-1.5">
+                          <Captions className="w-3.5 h-3.5 text-pink-400 shrink-0" />
+                          <span>{vid.captionsText}</span>
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Buffering Spinner */}
+                    <AnimatePresence>
+                      {isActive && bufferingIds[vid.id] && !errorVideoIds[vid.id] && (
+                        <motion.div
+                          initial={reducedMotion ? false : { opacity: 0, scale: 0.85 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={reducedMotion ? undefined : { opacity: 0, scale: 0.85 }}
+                          className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                        >
+                          <div className="w-12 h-12 rounded-full bg-black/55 backdrop-blur-md flex items-center justify-center">
+                            <Loader2 className="w-6 h-6 text-pink-400 animate-spin" />
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+
+                    {/* Stream Error Recovery */}
+                    {errorVideoIds[vid.id] && (
                       <motion.div
-                        initial={reducedMotion ? false : { opacity: 0, scale: 0.65 }}
+                        initial={reducedMotion ? false : { opacity: 0, scale: 0.94 }}
                         animate={{ opacity: 1, scale: 1 }}
-                        exit={reducedMotion ? undefined : { opacity: 0, scale: 1.2 }}
-                        transition={{ type: 'spring', stiffness: 420, damping: 26 }}
-                        className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute inset-x-8 rounded-3xl bg-black/85 border border-pink-500/40 p-5 text-center space-y-3"
                       >
-                        <div className="w-16 h-16 rounded-full bg-black/55 backdrop-blur-md border border-white/20 flex items-center justify-center shadow-2xl">
-                          <Play className="w-8 h-8 text-white fill-white ml-1" />
-                        </div>
+                        <AlertCircle className="w-7 h-7 text-pink-400 mx-auto" />
+                        <p className="text-xs font-bold text-white">Video stream interrupted</p>
+                        <motion.button
+                          type="button"
+                          whileTap={reducedMotion ? undefined : { scale: 0.94 }}
+                          onClick={() => {
+                            setErrorVideoIds((prev) => ({ ...prev, [vid.id]: false }));
+                            const el = videoElementsRef.current[vid.id];
+                            if (el) {
+                              el.load();
+                              el.play().catch(() => {});
+                            }
+                          }}
+                          className="px-4 py-2 rounded-xl bg-pink-600 text-xs font-extrabold inline-flex items-center gap-1.5"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" /> Retry Playback
+                        </motion.button>
                       </motion.div>
                     )}
-                  </AnimatePresence>
 
-                  {/* Double-tap floating hearts */}
-                  {!reducedMotion &&
-                    doubleTapHearts.map((h) => (
-                      <motion.div
-                        key={h.id}
-                        initial={{ scale: 0.4, opacity: 1, y: 0 }}
-                        animate={{ scale: 1.7, opacity: 0, y: -70 }}
-                        transition={{ duration: 0.75 }}
-                        style={{ left: h.x - 24, top: h.y - 24 }}
-                        className="pointer-events-none absolute z-20"
-                      >
-                        <Heart className="w-12 h-12 text-pink-500 fill-pink-500 drop-shadow-[0_0_16px_rgba(236,0,120,0.8)]" />
-                      </motion.div>
-                    ))}
-                </div>
-
-                {/* RIGHT VERTICAL INTERACTION TOOLBAR (44px+ Touch Targets) */}
-                <motion.div
-                  initial={false}
-                  animate={
-                    reducedMotion
-                      ? undefined
-                      : isActive
-                      ? { opacity: 1, x: 0 }
-                      : { opacity: 0.65, x: 10 }
-                  }
-                  transition={{ duration: 0.25, ease: 'easeOut' }}
-                  className="absolute right-2.5 bottom-20 z-20 flex flex-col items-center gap-3.5"
-                >
-                  {/* Creator Avatar + Follow */}
-                  <div className="relative mb-1">
-                    <motion.button
-                      type="button"
-                      whileTap={reducedMotion ? undefined : { scale: 0.9 }}
-                      whileHover={reducedMotion ? undefined : { scale: 1.05 }}
-                      onClick={() => onOpenCreatorProfile(vid.uid, vid.creatorName, vid.creatorPhotoURL)}
-                      aria-label={`Open ${vid.creatorName} channel`}
-                      className="w-12 h-12 rounded-full p-0.5 bg-gradient-to-tr from-pink-500 to-purple-500 overflow-hidden shadow-lg shadow-pink-500/25 block"
-                    >
-                      {vid.creatorPhotoURL ? (
-                        <img
-                          src={vid.creatorPhotoURL}
-                          alt={vid.creatorName}
-                          className="w-full h-full rounded-full object-cover bg-black"
-                        />
-                      ) : (
-                        <div className="w-full h-full rounded-full bg-slate-900 flex items-center justify-center font-black text-sm text-white">
-                          {(vid.creatorName || 'J').charAt(0).toUpperCase()}
-                        </div>
+                    {/* Paused Indicator */}
+                    <AnimatePresence>
+                      {isActive && pausedByUser && !errorVideoIds[vid.id] && (
+                        <motion.div
+                          initial={reducedMotion ? false : { opacity: 0, scale: 0.65 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={reducedMotion ? undefined : { opacity: 0, scale: 1.2 }}
+                          transition={{ type: 'spring', stiffness: 420, damping: 26 }}
+                          className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                        >
+                          <div className="w-16 h-16 rounded-full bg-black/45 backdrop-blur-xs flex items-center justify-center shadow-2xl">
+                            <Play className="w-8 h-8 text-white fill-white ml-1" />
+                          </div>
+                        </motion.div>
                       )}
-                    </motion.button>
-                    {currentUser?.uid !== vid.uid && (
+                    </AnimatePresence>
+
+                    {/* Double-tap floating hearts */}
+                    {!reducedMotion &&
+                      doubleTapHearts.map((h) => (
+                        <motion.div
+                          key={h.id}
+                          initial={{ scale: 0.4, opacity: 1, y: 0 }}
+                          animate={{ scale: 1.7, opacity: 0, y: -70 }}
+                          transition={{ duration: 0.75 }}
+                          style={{ left: h.x - 24, top: h.y - 24 }}
+                          className="pointer-events-none absolute z-20"
+                        >
+                          <Heart className="w-12 h-12 text-pink-500 fill-pink-500 drop-shadow-[0_0_16px_rgba(236,0,120,0.8)]" />
+                        </motion.div>
+                      ))}
+                  </div>
+
+                  {/* CLEAN RIGHT ACTION RAIL (Creator + Like + Comment + Share + More + Disc) */}
+                  <motion.div
+                    initial={false}
+                    animate={
+                      reducedMotion
+                        ? undefined
+                        : isActive
+                        ? { opacity: 1, x: 0 }
+                        : { opacity: 0.65, x: 8 }
+                    }
+                    transition={{ duration: 0.22, ease: 'easeOut' }}
+                    className="absolute right-2.5 bottom-5 [@media(max-height:480px)]:bottom-2.5 z-20 flex flex-col items-center gap-3.5 [@media(max-height:480px)]:gap-1"
+                  >
+                    {/* Creator Avatar + Follow */}
+                    <div className="relative mb-1 [@media(max-height:480px)]:mb-0">
                       <motion.button
                         type="button"
-                        whileTap={reducedMotion ? undefined : { scale: 0.8 }}
+                        whileTap={reducedMotion ? undefined : { scale: 0.9 }}
+                        onClick={() => onOpenCreatorProfile(vid.uid, vid.creatorName, vid.creatorPhotoURL)}
+                        aria-label={`Open ${vid.creatorName} channel`}
+                        className="w-11 h-11 [@media(max-height:480px)]:w-9 [@media(max-height:480px)]:h-9 rounded-full ring-2 ring-white overflow-hidden shadow-lg block bg-slate-900"
+                      >
+                        {vid.creatorPhotoURL ? (
+                          <img
+                            src={vid.creatorPhotoURL}
+                            alt={vid.creatorName}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full bg-slate-900 flex items-center justify-center font-black text-sm text-white">
+                            {(vid.creatorName || 'J').charAt(0).toUpperCase()}
+                          </div>
+                        )}
+                      </motion.button>
+                      {currentUser?.uid !== vid.uid && (
+                        <motion.button
+                          type="button"
+                          whileTap={reducedMotion ? undefined : { scale: 0.8 }}
+                          onClick={() => handleFollow(vid)}
+                          aria-label={isFollowing ? 'Unfollow Creator' : 'Follow Creator'}
+                          className={`-mt-2.5 mx-auto w-5 h-5 rounded-full flex items-center justify-center shadow-md transition-colors ${
+                            isFollowing ? 'bg-emerald-500 text-white' : 'bg-pink-500 text-white'
+                          }`}
+                        >
+                          {isFollowing ? (
+                            <Check className="w-3 h-3 stroke-[3]" />
+                          ) : (
+                            <Plus className="w-3 h-3 stroke-[3]" />
+                          )}
+                        </motion.button>
+                      )}
+                    </div>
+
+                    {/* Like */}
+                    <motion.button
+                      type="button"
+                      whileTap={reducedMotion ? undefined : { scale: 0.85 }}
+                      onClick={() => handleToggleLike(vid)}
+                      aria-label="Like Video"
+                      className="flex flex-col items-center gap-0.5 min-w-[44px] min-h-[44px] [@media(max-height:480px)]:min-h-[34px] justify-center"
+                    >
+                      <motion.div
                         animate={
-                          !isFollowing && isActive && !reducedMotion
-                            ? { scale: [1, 1.14, 1] }
+                          isLiked && !reducedMotion
+                            ? { scale: [1, 1.28, 0.94, 1.08, 1] }
                             : { scale: 1 }
                         }
-                        transition={{
-                          duration: 1.8,
-                          repeat: !isFollowing && isActive && !reducedMotion ? Infinity : 0,
-                          repeatDelay: 2.2,
-                        }}
-                        onClick={() => handleFollow(vid)}
-                        aria-label={isFollowing ? 'Unfollow Creator' : 'Follow Creator'}
-                        className={`-mt-2.5 mx-auto w-6 h-6 rounded-full flex items-center justify-center border-2 border-black shadow-md transition-colors ${
-                          isFollowing ? 'bg-emerald-500 text-white' : 'bg-pink-600 text-white'
-                        }`}
+                        transition={{ duration: 0.35 }}
                       >
-                        {isFollowing ? <Check className="w-3.5 h-3.5 stroke-[3]" /> : <Plus className="w-3.5 h-3.5 stroke-[3]" />}
-                      </motion.button>
-                    )}
-                  </div>
-
-                  {/* Like */}
-                  <motion.button
-                    type="button"
-                    whileTap={reducedMotion ? undefined : { scale: 0.85 }}
-                    onClick={() => handleToggleLike(vid)}
-                    aria-label="Like Video"
-                    className="flex flex-col items-center gap-0.5 min-w-[44px] min-h-[44px] justify-center"
-                  >
-                    <motion.div
-                      animate={
-                        isLiked && !reducedMotion
-                          ? { scale: [1, 1.28, 0.94, 1.08, 1] }
-                          : { scale: 1 }
-                      }
-                      transition={{ duration: 0.35 }}
-                      className={`w-11 h-11 rounded-full backdrop-blur-md flex items-center justify-center transition-colors ${
-                        isLiked ? 'bg-pink-600/35 border border-pink-400/60 shadow-lg shadow-pink-600/30' : 'bg-black/45 border border-white/15'
-                      }`}
-                    >
-                      <Heart
-                        className={`w-6 h-6 transition-colors ${isLiked ? 'text-pink-500 fill-pink-500' : 'text-white'}`}
-                      />
-                    </motion.div>
-                    <AnimatedNumber
-                      value={currentLikeCount}
-                      reducedMotion={reducedMotion}
-                      durationMs={260}
-                      className="text-[11px] font-extrabold text-white drop-shadow tabular-nums"
-                    />
-                  </motion.button>
-
-                  {/* Comments */}
-                  <motion.button
-                    type="button"
-                    whileTap={reducedMotion ? undefined : { scale: 0.88 }}
-                    onClick={() => openCommentsFor(vid)}
-                    aria-label="Comments"
-                    className="flex flex-col items-center gap-0.5 min-w-[44px] min-h-[44px] justify-center"
-                  >
-                    <div className="w-11 h-11 rounded-full bg-black/45 backdrop-blur-md border border-white/15 flex items-center justify-center hover:border-white/30 transition-colors">
-                      <MessageCircle className="w-6 h-6 text-white" />
-                    </div>
-                    <span className="text-[11px] font-extrabold text-white drop-shadow tabular-nums">
-                      {vid.commentCount || 0}
-                    </span>
-                  </motion.button>
-
-                  {/* Bookmark / Favorites */}
-                  <motion.button
-                    type="button"
-                    whileTap={reducedMotion ? undefined : { scale: 0.88 }}
-                    onClick={() => handleBookmark(vid)}
-                    aria-label="Bookmark Video"
-                    className="flex flex-col items-center gap-0.5 min-w-[44px] min-h-[44px] justify-center"
-                  >
-                    <motion.div
-                      animate={
-                        isBookmarked && !reducedMotion
-                          ? { scale: [1, 1.24, 1], rotate: [0, -8, 6, 0] }
-                          : { scale: 1, rotate: 0 }
-                      }
-                      transition={{ duration: 0.3 }}
-                      className={`w-11 h-11 rounded-full backdrop-blur-md flex items-center justify-center transition-colors ${
-                        isBookmarked ? 'bg-purple-600/40 border border-purple-400/60 shadow-md shadow-purple-500/25' : 'bg-black/45 border border-white/15'
-                      }`}
-                    >
-                      <Bookmark
-                        className={`w-5 h-5 ${isBookmarked ? 'text-amber-300 fill-amber-300' : 'text-white'}`}
-                      />
-                    </motion.div>
-                    <span className="text-[10px] font-bold text-slate-200 drop-shadow">Save</span>
-                  </motion.button>
-
-                  {/* Share */}
-                  <motion.button
-                    type="button"
-                    whileTap={reducedMotion ? undefined : { scale: 0.88, rotate: -8 }}
-                    onClick={() => handleShare(vid)}
-                    aria-label="Share Video"
-                    className="flex flex-col items-center gap-0.5 min-w-[44px] min-h-[44px] justify-center"
-                  >
-                    <div className="w-11 h-11 rounded-full bg-black/45 backdrop-blur-md border border-white/15 flex items-center justify-center hover:border-white/30 transition-colors">
-                      <Share2 className="w-5 h-5 text-white" />
-                    </div>
-                    <span className="text-[11px] font-extrabold text-white drop-shadow tabular-nums">
-                      {currentShareCount > 0 ? currentShareCount : 'Share'}
-                    </span>
-                  </motion.button>
-
-                  {/* Gifts */}
-                  <motion.button
-                    type="button"
-                    whileTap={reducedMotion ? undefined : { scale: 0.88 }}
-                    animate={
-                      isActive && !reducedMotion
-                        ? { y: [0, -3, 0] }
-                        : { y: 0 }
-                    }
-                    transition={{
-                      duration: 2.2,
-                      repeat: isActive && !reducedMotion ? Infinity : 0,
-                      ease: 'easeInOut',
-                    }}
-                    onClick={() => setIsGiftPickerOpen(true)}
-                    aria-label="Send Gift"
-                    className="flex flex-col items-center gap-0.5 min-w-[44px] min-h-[44px] justify-center"
-                  >
-                    <div className="w-11 h-11 rounded-full bg-gradient-to-tr from-pink-600/85 to-purple-600/85 border border-pink-400/55 flex items-center justify-center shadow-lg shadow-pink-600/30">
-                      <Gift className="w-5 h-5 text-white" />
-                    </div>
-                    <span className="text-[10px] font-bold text-pink-200 drop-shadow">Gift</span>
-                  </motion.button>
-
-                  {/* Spinning Audio / Vinyl Disc */}
-                  <motion.div
-                    animate={
-                      isActive && !pausedByUser && !reducedMotion
-                        ? { rotate: 360 }
-                        : { rotate: 0 }
-                    }
-                    transition={
-                      isActive && !pausedByUser && !reducedMotion
-                        ? { duration: 4.5, repeat: Infinity, ease: 'linear' }
-                        : { duration: 0.25 }
-                    }
-                    className="w-9 h-9 rounded-full bg-gradient-to-tr from-slate-900 via-pink-950 to-slate-800 border-2 border-pink-400/50 flex items-center justify-center shadow-md"
-                    aria-hidden="true"
-                  >
-                    <Disc3 className="w-4 h-4 text-pink-300" />
-                  </motion.div>
-                </motion.div>
-
-                {/* BOTTOM LEFT METADATA, TAGS, CONTROLS & SEEK BAR */}
-                <motion.div
-                  initial={false}
-                  animate={
-                    reducedMotion
-                      ? undefined
-                      : isActive
-                      ? { opacity: 1, y: 0 }
-                      : { opacity: 0.6, y: 8 }
-                  }
-                  transition={{ duration: 0.24, ease: 'easeOut' }}
-                  className="absolute left-3 right-16 bottom-4 z-20 space-y-2"
-                >
-                  {/* Player utility pills + Category badge */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {entCat && (
-                      <motion.button
-                        type="button"
-                        whileTap={reducedMotion ? undefined : { scale: 0.92 }}
-                        onClick={() => {
-                          setSelectedFunnyCategory(entCat);
-                          setTopTab('funny');
-                          setCustomFeedOverride(null);
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-pink-600/80 to-purple-600/80 text-[10px] font-black text-white backdrop-blur-md"
-                      >
-                        {entCat}
-                      </motion.button>
-                    )}
-
-                    <motion.button
-                      type="button"
-                      whileTap={reducedMotion ? undefined : { scale: 0.92 }}
-                      onClick={() => setIsMuted((m) => !m)}
-                      aria-label={isMuted ? 'Unmute Audio' : 'Mute Audio'}
-                      className="px-2 py-1 rounded-lg bg-black/55 border border-white/15 text-[10px] font-bold text-slate-200 flex items-center gap-1"
-                    >
-                      {isMuted ? <VolumeX className="w-3.5 h-3.5 text-pink-400" /> : <Volume2 className="w-3.5 h-3.5 text-emerald-400" />}
-                      <span>{isMuted ? 'Muted' : 'Sound'}</span>
-                    </motion.button>
-
-                    <motion.button
-                      type="button"
-                      whileTap={reducedMotion ? undefined : { scale: 0.92 }}
-                      onClick={() => setPausedByUser((p) => !p)}
-                      aria-label={pausedByUser ? 'Play' : 'Pause'}
-                      className="px-2 py-1 rounded-lg bg-black/55 border border-white/15 text-[10px] font-bold text-slate-200 flex items-center gap-1"
-                    >
-                      {pausedByUser ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
-                    </motion.button>
-
-                    <motion.button
-                      type="button"
-                      whileTap={reducedMotion ? undefined : { scale: 0.92 }}
-                      onClick={() => {
-                        const el = videoElementsRef.current[vid.id];
-                        if (el && el.requestFullscreen) {
-                          el.requestFullscreen().catch(() => {});
-                        }
-                      }}
-                      aria-label="Fullscreen"
-                      className="px-2 py-1 rounded-lg bg-black/55 border border-white/15 text-[10px] font-bold text-slate-200 flex items-center"
-                    >
-                      <Maximize className="w-3 h-3" />
-                    </motion.button>
-
-                    <motion.button
-                      type="button"
-                      whileTap={reducedMotion ? undefined : { scale: 0.92 }}
-                      onClick={() => handleReportVideo(vid)}
-                      aria-label="Report Video"
-                      className="px-2 py-1 rounded-lg bg-black/55 border border-white/15 text-[10px] font-bold text-slate-300 hover:text-rose-400 flex items-center gap-1"
-                    >
-                      <Flag className="w-3 h-3" />
-                    </motion.button>
-                  </div>
-
-                  {/* Creator Handle */}
-                  <div className="flex items-center gap-2">
-                    <motion.button
-                      type="button"
-                      whileTap={reducedMotion ? undefined : { scale: 0.95 }}
-                      onClick={() => onOpenCreatorProfile(vid.uid, vid.creatorName, vid.creatorPhotoURL)}
-                      className="text-sm font-black text-white hover:text-pink-300 transition-colors"
-                    >
-                      @{vid.creatorName.replace(/\s+/g, '').toLowerCase()}
-                    </motion.button>
-                    {currentUser?.uid && currentUser.uid !== vid.uid && (
-                      <motion.button
-                        type="button"
-                        whileTap={reducedMotion ? undefined : { scale: 0.92 }}
-                        onClick={() => handleBlockCreator(vid)}
-                        className="text-[10px] text-slate-400 hover:text-rose-400"
-                      >
-                        Block
-                      </motion.button>
-                    )}
-                  </div>
-
-                  {/* Title & Expandable Description + Hashtags */}
-                  <div
-                    onClick={() =>
-                      setExpandedDescIds((prev) => ({ ...prev, [vid.id]: !prev[vid.id] }))
-                    }
-                    className="cursor-pointer"
-                  >
-                    <p className="text-xs sm:text-sm font-bold text-white leading-snug">
-                      {vid.title}
-                    </p>
-                    {vid.description && (
-                      <p
-                        className={`text-xs text-slate-200/90 mt-0.5 leading-relaxed ${
-                          expandedDescIds[vid.id] ? '' : 'line-clamp-2'
-                        }`}
-                      >
-                        {vid.description}
-                      </p>
-                    )}
-                  </div>
-
-                  {Array.isArray(vid.hashtags) && vid.hashtags.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {vid.hashtags.slice(0, 5).map((tag) => (
-                        <motion.button
-                          key={tag}
-                          type="button"
-                          whileTap={reducedMotion ? undefined : { scale: 0.92 }}
-                          onClick={() => setIsSearchOpen(true)}
-                          className="text-[11px] font-extrabold text-pink-300 hover:text-pink-200"
-                        >
-                          {tag.startsWith('#') ? tag : `#${tag}`}
-                        </motion.button>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Original Sound Ticker with Live Equalizer Bars */}
-                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-pink-200/90">
-                    <Music2 className="w-3 h-3 text-pink-400 shrink-0" />
-                    <div className="flex items-end gap-[2px] h-3 shrink-0" aria-hidden="true">
-                      {[0, 1, 2].map((barIdx) => (
-                        <motion.span
-                          key={barIdx}
-                          className="w-[2px] h-3 rounded-full bg-pink-400 origin-bottom"
-                          animate={
-                            isActive && !pausedByUser && !reducedMotion
-                              ? {
-                                  scaleY:
-                                    barIdx === 0
-                                      ? [0.35, 1, 0.45, 0.85, 0.35]
-                                      : barIdx === 1
-                                      ? [0.85, 0.35, 1, 0.5, 0.85]
-                                      : [0.45, 0.9, 0.3, 1, 0.45],
-                                }
-                              : { scaleY: 0.4 }
-                          }
-                          transition={
-                            isActive && !pausedByUser && !reducedMotion
-                              ? {
-                                  duration: 0.85 + barIdx * 0.14,
-                                  repeat: Infinity,
-                                  ease: 'easeInOut',
-                                }
-                              : { duration: 0.2 }
-                          }
+                        <Heart
+                          className={`w-7 h-7 [@media(max-height:480px)]:w-5 [@media(max-height:480px)]:h-5 drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)] transition-colors ${
+                            isLiked ? 'text-pink-500 fill-pink-500' : 'text-white fill-white/10'
+                          }`}
                         />
-                      ))}
-                    </div>
-                    <span className="truncate">Original Sound — JoyEarn</span>
-                  </div>
+                      </motion.div>
+                      <AnimatedNumber
+                        value={currentLikeCount}
+                        reducedMotion={reducedMotion}
+                        durationMs={260}
+                        className="text-[11px] font-bold text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] tabular-nums"
+                      />
+                    </motion.button>
 
-                  {/* Seekable Video Progress Bar */}
-                  <div className="pt-0.5 flex items-center gap-2">
+                    {/* Comments */}
+                    <motion.button
+                      type="button"
+                      whileTap={reducedMotion ? undefined : { scale: 0.88 }}
+                      onClick={() => openCommentsFor(vid)}
+                      aria-label="Comments"
+                      className="flex flex-col items-center gap-0.5 min-w-[44px] min-h-[44px] [@media(max-height:480px)]:min-h-[34px] justify-center"
+                    >
+                      <MessageCircle className="w-7 h-7 [@media(max-height:480px)]:w-5 [@media(max-height:480px)]:h-5 text-white fill-white/10 drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]" />
+                      <span className="text-[11px] font-bold text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] tabular-nums">
+                        {vid.commentCount || 0}
+                      </span>
+                    </motion.button>
+
+                    {/* Share */}
+                    <motion.button
+                      type="button"
+                      whileTap={reducedMotion ? undefined : { scale: 0.88 }}
+                      onClick={() => handleShare(vid)}
+                      aria-label="Share Video"
+                      className="flex flex-col items-center gap-0.5 min-w-[44px] min-h-[44px] [@media(max-height:480px)]:min-h-[34px] justify-center"
+                    >
+                      <Share2 className="w-6 h-6 [@media(max-height:480px)]:w-5 [@media(max-height:480px)]:h-5 text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]" />
+                      <span className="text-[11px] font-bold text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] tabular-nums">
+                        {currentShareCount > 0 ? currentShareCount : 'Share'}
+                      </span>
+                    </motion.button>
+
+                    {/* More Options (··· — houses Save, Gift, Fit/Fill, Fullscreen, Hide, Report, Restrict, Block) */}
+                    <motion.button
+                      type="button"
+                      whileTap={effectiveReducedMotion ? undefined : { scale: 0.88 }}
+                      onClick={() => {
+                        soundService.playClick();
+                        setMoreOptionsVlog(vid);
+                      }}
+                      aria-label="More Video Options"
+                      className="flex flex-col items-center justify-center min-w-[44px] min-h-[38px] [@media(max-height:480px)]:min-h-[30px]"
+                    >
+                      <MoreHorizontal className="w-6 h-6 [@media(max-height:480px)]:w-5 [@media(max-height:480px)]:h-5 text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]" />
+                    </motion.button>
+
+                    {/* Compact Spinning Audio / Vinyl Disc */}
+                    <motion.div
+                      animate={
+                        isActive && !pausedByUser && !reducedMotion
+                          ? { rotate: 360 }
+                          : { rotate: 0 }
+                      }
+                      transition={
+                        isActive && !pausedByUser && !reducedMotion
+                          ? { duration: 4.5, repeat: Infinity, ease: 'linear' }
+                          : { duration: 0.25 }
+                      }
+                      className="hidden [@media(min-height:481px)]:flex w-9 h-9 rounded-full bg-gradient-to-tr from-slate-900 via-zinc-800 to-slate-950 ring-2 ring-white/25 items-center justify-center shadow-lg"
+                      aria-hidden="true"
+                    >
+                      <Disc3 className="w-4 h-4 text-pink-400" />
+                    </motion.div>
+                  </motion.div>
+
+                  {/* CLEAN BOTTOM-LEFT METADATA (Handle, Caption, Hashtags, Sound Label) */}
+                  <motion.div
+                    initial={false}
+                    animate={
+                      reducedMotion
+                        ? undefined
+                        : isActive
+                        ? { opacity: 1, y: 0 }
+                        : { opacity: 0.65, y: 6 }
+                    }
+                    transition={{ duration: 0.22, ease: 'easeOut' }}
+                    className="absolute left-3.5 right-16 bottom-3.5 [@media(max-height:480px)]:bottom-2.5 [@media(max-height:480px)]:max-w-[62%] z-20 space-y-1 [@media(max-height:480px)]:space-y-0.5"
+                  >
+                    {/* Creator Handle & Conditional Verified Badge */}
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onOpenCreatorProfile(vid.uid, vid.creatorName, vid.creatorPhotoURL)}
+                        className="text-[15px] font-extrabold text-white hover:text-pink-300 transition-colors inline-flex items-center gap-1 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]"
+                      >
+                        <span>@{vid.creatorName.replace(/\s+/g, '').toLowerCase()}</span>
+                        {((vid as any).verifiedCreator || (vid as any).verifiedAdPartner) && (
+                          <BadgeCheck className="w-4 h-4 text-pink-400 shrink-0" aria-label="Verified Creator" />
+                        )}
+                      </button>
+                    </div>
+
+                    {/* Title & Expandable Description */}
+                    <div
+                      onClick={() =>
+                        setExpandedDescIds((prev) => ({ ...prev, [vid.id]: !prev[vid.id] }))
+                      }
+                      className="cursor-pointer"
+                    >
+                      <p className="text-[13px] font-medium text-white/95 leading-snug drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] line-clamp-2 [@media(max-height:480px)]:line-clamp-1">
+                        {vid.title}
+                        {vid.description && expandedDescIds[vid.id] ? ` — ${vid.description}` : ''}
+                      </p>
+                    </div>
+
+                    {/* Clean Inline Hashtags */}
+                    {Array.isArray(vid.hashtags) && vid.hashtags.length > 0 && (
+                      <div className="flex flex-wrap gap-x-2 gap-y-0.5 [@media(max-height:480px)]:hidden">
+                        {vid.hashtags.slice(0, 4).map((tag) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => setIsSearchOpen(true)}
+                            className="text-[12px] font-bold text-white/90 hover:text-pink-300 drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]"
+                          >
+                            {tag.startsWith('#') ? tag : `#${tag}`}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Original Sound Ticker */}
+                    <div className="flex items-center gap-1.5 text-[12px] font-medium text-white/90 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
+                      <Music2 className="w-3.5 h-3.5 text-white shrink-0" />
+                      <div className="flex items-end gap-[2px] h-3 shrink-0" aria-hidden="true">
+                        {[0, 1, 2].map((barIdx) => (
+                          <motion.span
+                            key={barIdx}
+                            className="w-[2px] h-2.5 rounded-full bg-pink-400 origin-bottom"
+                            animate={
+                              isActive && !pausedByUser && !reducedMotion && audioTrackStatus !== 'silent'
+                                ? {
+                                    scaleY:
+                                      barIdx === 0
+                                        ? [0.35, 1, 0.45, 0.85, 0.35]
+                                        : barIdx === 1
+                                        ? [0.85, 0.35, 1, 0.5, 0.85]
+                                        : [0.45, 0.9, 0.3, 1, 0.45],
+                                  }
+                                : { scaleY: 0.4 }
+                            }
+                            transition={
+                              isActive && !pausedByUser && !reducedMotion && audioTrackStatus !== 'silent'
+                                ? {
+                                    duration: 0.85 + barIdx * 0.14,
+                                    repeat: Infinity,
+                                    ease: 'easeInOut',
+                                  }
+                                : { duration: 0.2 }
+                            }
+                          />
+                        ))}
+                      </div>
+                      <span className="truncate">
+                        {audioTrackStatus === 'silent'
+                          ? 'Original Video · Visual Clip'
+                          : vid.audioTrack || 'Original Sound — JoyEarn'}
+                      </span>
+                    </div>
+                  </motion.div>
+
+                  {/* Thin TikTok-Style Bottom Video Progress Scrubber */}
+                  <div className="absolute bottom-0 inset-x-0 z-20 h-3 flex items-end group">
+                    <div className="w-full h-[2.5px] group-hover:h-1 bg-white/20 overflow-hidden transition-all">
+                      <div
+                        className="h-full bg-gradient-to-r from-pink-500 to-rose-400"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
                     <input
                       type="range"
                       min={0}
@@ -1633,13 +2016,10 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
                         }
                       }}
                       aria-label="Seek video timeline"
-                      className="w-full h-1 accent-pink-500 cursor-pointer bg-white/25 rounded-full"
+                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                     />
-                    <span className="text-[10px] font-mono text-slate-300 shrink-0 tabular-nums">
-                      {Math.round(pct)}%
-                    </span>
                   </div>
-                </motion.div>
+                </div>
               </section>
             );
           })}
@@ -1978,17 +2358,19 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
       <SearchDiscoveryModal
         isOpen={isSearchOpen}
         onClose={() => setIsSearchOpen(false)}
-        videos={feedVideos}
+        videos={playableFeedVideos}
         followedCreators={followedCreators}
         onToggleFollow={(targetUid) => {
-          if (!currentUser?.uid || currentUser.uid === 'guest') {
-            onOpenAuth();
-            return;
-          }
-          const res = toggleFollowCreator(targetUid, currentUser.uid);
-          setFollowedCreators(res.creators);
+          void ensureAuthenticatedFirebaseUser(currentUser?.uid, 'follow creators').then((authCheck) => {
+            if (!authCheck.ok || !authCheck.user) {
+              onOpenAuth();
+              return;
+            }
+            const res = toggleFollowCreator(targetUid, authCheck.user.uid);
+            setFollowedCreators(res.creators);
+          });
         }}
-        onSelectVideo={(vid) => handleSelectFunnyVideoToPlay(vid, feedVideos)}
+        onSelectVideo={(vid) => handleSelectFunnyVideoToPlay(vid, playableFeedVideos)}
         onOpenCreator={onOpenCreatorProfile}
       />
 
@@ -1997,6 +2379,254 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
           Refreshing feed...
         </div>
       )}
+
+      {/* MORE OPTIONS BOTTOM SHEET (Save, Cheer Gift, Fit/Fill, Fullscreen, Refresh, Hide, Report, Restrict, Block) */}
+      <AnimatePresence>
+        {moreOptionsVlog && (
+          <motion.div
+            initial={effectiveReducedMotion ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={effectiveReducedMotion ? undefined : { opacity: 0 }}
+            onClick={() => setMoreOptionsVlog(null)}
+            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-end justify-center p-4"
+          >
+            <motion.div
+              initial={effectiveReducedMotion ? false : { y: '100%' }}
+              animate={{ y: 0 }}
+              exit={effectiveReducedMotion ? undefined : { y: '100%' }}
+              transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md max-h-[82dvh] overflow-y-auto rounded-3xl bg-[#10101c] border border-white/15 p-5 space-y-2 text-left"
+            >
+              <div className="flex items-center justify-between pb-2 border-b border-white/10">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-black text-white truncate">{moreOptionsVlog.title}</h3>
+                  <p className="text-[11px] text-slate-400 truncate">by {moreOptionsVlog.creatorName}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMoreOptionsVlog(null)}
+                  className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-white"
+                  aria-label="Close options"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  handleBookmark(moreOptionsVlog);
+                  setMoreOptionsVlog(null);
+                }}
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-bold text-white flex items-center gap-2.5"
+              >
+                <Bookmark className="w-4 h-4 text-amber-300" />
+                <span>
+                  {bookmarkedIds.includes(moreOptionsVlog.id) ? 'Remove from Saved' : 'Save to Favorites'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOptionsVlog(null);
+                  setIsGiftPickerOpen(true);
+                }}
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-bold text-pink-200 flex items-center gap-2.5"
+              >
+                <Gift className="w-4 h-4 text-pink-400" />
+                <span>Send Cheer Gift</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const currentFit =
+                    aspectFitOverride[moreOptionsVlog.id] ||
+                    ((videoAspectMap[moreOptionsVlog.id] || 'portrait') === 'landscape' ? 'contain' : 'cover');
+                  setAspectFitOverride((prev) => ({
+                    ...prev,
+                    [moreOptionsVlog.id]: currentFit === 'contain' ? 'cover' : 'contain',
+                  }));
+                  setMoreOptionsVlog(null);
+                }}
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-bold text-white flex items-center gap-2.5"
+              >
+                <SlidersHorizontal className="w-4 h-4 text-purple-300" />
+                <span>
+                  Frame Mode:{' '}
+                  {(aspectFitOverride[moreOptionsVlog.id] ||
+                    ((videoAspectMap[moreOptionsVlog.id] || 'portrait') === 'landscape' ? 'contain' : 'cover')) ===
+                  'contain'
+                    ? 'Switch to Fullscreen Fill'
+                    : 'Fit Full Frame'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const el = videoElementsRef.current[moreOptionsVlog.id];
+                  if (el && el.requestFullscreen) {
+                    el.requestFullscreen().catch(() => {});
+                  }
+                  setMoreOptionsVlog(null);
+                }}
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-bold text-white flex items-center gap-2.5"
+              >
+                <Maximize className="w-4 h-4 text-slate-300" />
+                <span>Fullscreen Video</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOptionsVlog(null);
+                  void handleRefreshFeed();
+                }}
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-bold text-white flex items-center gap-2.5"
+              >
+                <RefreshCw className="w-4 h-4 text-emerald-300" />
+                <span>Refresh Reels Feed</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  void handleShare(moreOptionsVlog);
+                  setMoreOptionsVlog(null);
+                }}
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-bold text-white flex items-center gap-2.5"
+              >
+                <Share2 className="w-4 h-4 text-sky-300" />
+                <span>Copy Link &amp; Share</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleHideVideo(moreOptionsVlog)}
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-bold text-slate-200 flex items-center gap-2.5"
+              >
+                <EyeOff className="w-4 h-4 text-slate-300" />
+                <span>Not Interested / Hide Video</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = moreOptionsVlog;
+                  setMoreOptionsVlog(null);
+                  setReportTargetVlog(target);
+                }}
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-amber-500/15 hover:bg-amber-500/25 text-xs font-bold text-amber-200 flex items-center gap-2.5"
+              >
+                <Flag className="w-4 h-4 text-amber-400" />
+                <span>Report Video</span>
+              </button>
+
+              {currentUser?.uid !== moreOptionsVlog.uid && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleRestrictCreator(moreOptionsVlog)}
+                    className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-bold text-slate-200 flex items-center gap-2.5"
+                  >
+                    <ShieldAlert className="w-4 h-4 text-purple-300" />
+                    <span>Restrict Creator ({moreOptionsVlog.creatorName})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleBlockCreator(moreOptionsVlog)}
+                    className="w-full px-3.5 py-2.5 rounded-2xl bg-rose-500/15 hover:bg-rose-500/25 text-xs font-bold text-rose-300 flex items-center gap-2.5"
+                  >
+                    <Lock className="w-4 h-4 text-rose-400" />
+                    <span>Block Creator</span>
+                  </button>
+                </>
+              )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* REPORT VIDEO SAFETY REASON MODAL */}
+      <AnimatePresence>
+        {reportTargetVlog && (
+          <motion.div
+            initial={effectiveReducedMotion ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={effectiveReducedMotion ? undefined : { opacity: 0 }}
+            onClick={() => setReportTargetVlog(null)}
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-end sm:items-center justify-center p-4"
+          >
+            <motion.div
+              initial={effectiveReducedMotion ? false : { y: 24, opacity: 0.9 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={effectiveReducedMotion ? undefined : { y: 24, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-3xl bg-[#10101c] border border-amber-500/35 p-5 space-y-3"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-black text-white flex items-center gap-1.5">
+                  <Flag className="w-4 h-4 text-amber-400" />
+                  <span>Report Video for Family Safety</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setReportTargetVlog(null)}
+                  className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="space-y-1.5">
+                {[
+                  'Inappropriate or not family-friendly',
+                  'Spam, scam, or misleading information',
+                  'Harassment, bullying, or hate speech',
+                  'Copyright or unauthorized re-upload',
+                  'Other safety concern',
+                ].map((r) => (
+                  <label
+                    key={r}
+                    className={`flex items-center gap-2 p-2.5 rounded-xl border text-xs cursor-pointer ${
+                      reportReasonChoice === r
+                        ? 'border-pink-500 bg-pink-600/20 text-white'
+                        : 'border-white/10 bg-white/5 text-slate-300'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="reel-report-reason"
+                      checked={reportReasonChoice === r}
+                      onChange={() => setReportReasonChoice(r)}
+                      className="accent-pink-500"
+                    />
+                    <span>{r}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setReportTargetVlog(null)}
+                  className="flex-1 py-2.5 rounded-xl bg-white/10 text-xs font-bold text-slate-200"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleReportVideo(reportTargetVlog, reportReasonChoice)}
+                  className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-black text-white"
+                >
+                  Submit Report &amp; Hide
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

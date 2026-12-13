@@ -11,7 +11,8 @@ export type ArcadeArtworkId =
   | 'rainbow_memory'
   | 'lucky_wheel'
   | 'virtual_garden'
-  | 'kids';
+  | 'kids'
+  | 'car_racing';
 
 interface GameArcadeArtworkProps {
   gameId: ArcadeArtworkId;
@@ -34,6 +35,19 @@ export const GameArcadeArtwork: React.FC<GameArcadeArtworkProps> = ({
             className={`w-full h-full object-cover object-[28%_18%] scale-[1.12] ${floatCls}`}
           />
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-transparent via-[#1b0848]/35 to-[#16063d]/90" />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-[#120434]/95 to-transparent" />
+        </div>
+      );
+
+    case 'car_racing':
+      return (
+        <div className="relative w-full h-full overflow-hidden bg-[#1e0b4e]">
+          <img
+            src="/assets/aistudio/JoyEarn_Coastal_Nitro_Race_dc42beef.png"
+            alt="JoyEarn Car Racing"
+            className={`w-full h-full object-cover object-center scale-[1.08] ${floatCls}`}
+          />
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-transparent via-[#1b0848]/30 to-[#16063d]/88" />
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-[#120434]/95 to-transparent" />
         </div>
       );
