@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, X } from 'lucide-react';
 import { soundService } from '../services/soundService';
+import { acceptUgcTerms } from '../services/taskMarketplaceService';
 
 interface CommunitySafetyModalProps {
   isOpen: boolean;
@@ -25,6 +26,7 @@ export const CommunitySafetyModal: React.FC<CommunitySafetyModalProps> = ({
 
   const handleConfirm = () => {
     soundService.playClick();
+    acceptUgcTerms();
     if (onConfirm) {
       onConfirm();
     }
@@ -123,10 +125,10 @@ export const CommunitySafetyModal: React.FC<CommunitySafetyModalProps> = ({
           {/* Rule 5 */}
           <div className="p-3 bg-slate-950/80 border border-slate-800 rounded-2xl space-y-1">
             <h4 className="font-black text-white text-xs flex items-center gap-1.5 text-emerald-400">
-              <span>🛡️</span> 5. Pre-Moderation & Automated Safety Review
+              <span>🛡️</span> 5. Moderation, Reporting &amp; Creator Appeals
             </h4>
             <p className="text-[11px] text-slate-400">
-              Every submitted vlog is held in a review queue before public visibility. Submissions with suspicious words or 3+ user reports are automatically quarantined.
+              Automated keyword filtering assists moderation and is not 100% accurate. Community reports, creator blocking, repeat-offender flagging, and creator appeals are reviewed before final enforcement.
             </p>
           </div>
         </div>

@@ -44,7 +44,7 @@ import { ensureAuthenticatedFirebaseUser, waitForAuthReady } from '../services/g
 import { ChunkedUploadController } from '../services/platformApiService';
 import { checkVlogContentSafety } from '../services/vlogService';
 import { deleteStudioDraft, saveStudioDraft } from '../services/vlogStudioService';
-import { checkVlogContentSafety } from '../services/vlogService';
+import { acceptUgcTerms, hasAcceptedUgcTerms } from '../services/taskMarketplaceService';
 import {
   VoiceFilterId,
   VOICE_FILTER_PRESETS,
@@ -221,9 +221,12 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   const [isFlashing, setIsFlashing] = useState(false);
 
   // Community Safety Gate State
-  const [, setHasAcknowledgedSafety] = useState(() => {
+  const [hasAcknowledgedSafety, setHasAcknowledgedSafety] = useState(() => {
     try {
-      return localStorage.getItem('joyearn_camera_safety_acknowledged') === 'true';
+      return (
+        hasAcceptedUgcTerms() ||
+        localStorage.getItem('joyearn_camera_safety_acknowledged') === 'true'
+      );
     } catch {
       return false;
     }
@@ -1012,6 +1015,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   const handleConfirmSafetyGate = () => {
     setHasAcknowledgedSafety(true);
     setShowSafetyGate(false);
+    acceptUgcTerms();
     try {
       localStorage.setItem('joyearn_camera_safety_acknowledged', 'true');
     } catch {}
@@ -1885,6 +1889,11 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     if (!recordedVideoUrl || isPublishing || publishLockRef.current) return;
     const cleanTitle = videoTitle.trim() || 'My JoyEarn Video';
     const cleanDesc = videoDescription.trim() || cleanTitle;
+    if (!hasAcknowledgedSafety && !hasAcceptedUgcTerms()) {
+      setPublishError('Please accept the Terms of Use & Community Guidelines before uploading.');
+      return;
+    }
+    acceptUgcTerms();
     const safety = checkVlogContentSafety(cleanTitle, cleanDesc);
     if (!safety.isSafe) {
       setPublishError(
@@ -1909,17 +1918,6 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     adMobManager.setWorkflowBusy('upload', true);
 
     const secs = recordingSecondsRef.current || recordingSeconds;
-
-    const safety = checkVlogContentSafety(cleanTitle, cleanDesc);
-    if (!safety.isSafe) {
-      publishLockRef.current = false;
-      setIsPublishing(false);
-      setUploadStatus('error');
-      setPublishError(
-        safety.flaggedReason || 'Video metadata violates our Clean Content Policy.'
-      );
-      return;
-    }
 
     try {
       const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid);
@@ -3257,6 +3255,31 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                         Private (Only Me)
                       </button>
                     </div>
+                  </div>
+
+                  <div className="pt-1 border-t border-slate-800 space-y-1">
+                    <label className="flex items-start gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={hasAcknowledgedSafety}
+                        disabled={isPublishing}
+                        onChange={(e) => {
+                          setHasAcknowledgedSafety(e.target.checked);
+                          if (e.target.checked) acceptUgcTerms();
+                        }}
+                        className="mt-0.5 rounded w-4 h-4 accent-[#ec0078] shrink-0"
+                      />
+                      <span className="text-[11px] text-slate-300 leading-snug">
+                        I accept the JoyEarn{' '}
+                        <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-pink-400 underline font-bold">
+                          Terms of Use &amp; Community Guidelines
+                        </a>{' '}
+                        and confirm my video is family-friendly.
+                      </span>
+                    </label>
+                    <p className="text-[10px] text-slate-400">
+                      Automated keyword filtering assists moderation and is not 100% accurate.
+                    </p>
                   </div>
                 </div>
 

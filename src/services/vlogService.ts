@@ -25,7 +25,6 @@ import { safeLog } from '../utils/safeLogger';
 import { validateSelectedMediaFile } from './cameraPermissionService';
 import { getLocalDateKey } from './learningStreakService';
 import { FAMILY_SAFE_PROHIBITED_TERMS, screenFamilySafeContent } from '../../shared/adPlatformValidation';
-import { FAMILY_SAFE_PROHIBITED_TERMS, screenFamilySafeContent } from '../../shared/adPlatformValidation';
 
 export type VlogCategory =
   | 'cooking'

@@ -55,6 +55,12 @@ import { adMobManager } from '../services/adMobService';
 import type { VerifiedRewardedAdCallbackPayload } from './AdMobRewardedModal';
 import { AdBannerSlot } from './AdBannerSlot';
 import { ADMIN_EMAIL } from './AdminWithdrawalModal';
+import {
+  LOYALTY_PERKS_CATALOG,
+  getRedeemedPerkIds,
+  saveRedeemedPerkId,
+  type LoyaltyPerkItem,
+} from '../services/loyaltyPerksService';
 
 export {
   DAILY_MAX_POINTS,
@@ -93,6 +99,7 @@ interface WalletPageProps {
   onEarnPoints: (points: number, reason: string) => void;
   onVerifiedRewardedAd?: (verified: VerifiedRewardedAdCallbackPayload) => void;
   onDeductPoints?: (points: number, reason: string) => void;
+  onSpendPoints?: (points: number, reason: string) => boolean;
   onWithdrawalSubmitted?: (cashAmount: number, pointsDeducted: number, trackingId: string) => void;
   seniorMode: boolean;
   currentUser: AppUser | null;
@@ -116,6 +123,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
   onEarnPoints: _onEarnPoints,
   onVerifiedRewardedAd,
   onDeductPoints,
+  onSpendPoints,
   onWithdrawalSubmitted,
   seniorMode,
   currentUser,
@@ -130,6 +138,14 @@ export const WalletPage: React.FC<WalletPageProps> = ({
 
   // Tab: 'overview' | 'withdraw' | 'history'
   const [activeTab, setActiveTab] = useState<'overview' | 'withdraw' | 'history'>('overview');
+  const [redeemedPerkIds, setRedeemedPerkIds] = useState<string[]>(() =>
+    getRedeemedPerkIds(currentUser?.uid)
+  );
+  const [perkMessage, setPerkMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRedeemedPerkIds(getRedeemedPerkIds(currentUser?.uid));
+  }, [currentUser?.uid]);
   const [walletSearchOpen, setWalletSearchOpen] = useState(false);
   const [walletSearchQuery, setWalletSearchQuery] = useState('');
   const tabContentRef = React.useRef<HTMLDivElement | null>(null);
@@ -645,6 +661,43 @@ export const WalletPage: React.FC<WalletPageProps> = ({
         return sum + gross;
       }, 0);
   }, [userWithdrawals, activePointsPerDollar]);
+
+  const totalSpentJoyPoints = useMemo(() => {
+    return transactions.reduce((sum, tx) => {
+      if (typeof tx.points === 'number' && tx.points < 0) {
+        return sum + Math.abs(tx.points);
+      }
+      return sum;
+    }, 0);
+  }, [transactions]);
+
+  const handleRedeemLoyaltyPerk = (perk: LoyaltyPerkItem) => {
+    if (redeemedPerkIds.includes(perk.id)) return;
+    if (points < perk.costJoyPoints) {
+      warning();
+      setPerkMessage(`Need ${(perk.costJoyPoints - points).toLocaleString()} more JoyPoints for ${perk.title}.`);
+      setTimeout(() => setPerkMessage(null), 3500);
+      return;
+    }
+    let spent = true;
+    if (onSpendPoints) {
+      spent = onSpendPoints(perk.costJoyPoints, `Loyalty Perk: ${perk.title} (Non-Cash)`);
+    } else if (onDeductPoints) {
+      onDeductPoints(perk.costJoyPoints, `Loyalty Perk: ${perk.title} (Non-Cash)`);
+    }
+    if (!spent) {
+      warning();
+      setPerkMessage('Insufficient JoyPoints balance.');
+      setTimeout(() => setPerkMessage(null), 3500);
+      return;
+    }
+    soundService.playFanfare();
+    success();
+    const updated = saveRedeemedPerkId(perk.id, currentUser?.uid);
+    setRedeemedPerkIds(updated);
+    setPerkMessage(`✓ Unlocked non-cash perk: ${perk.title}`);
+    setTimeout(() => setPerkMessage(null), 4000);
+  };
 
   const filteredTransactions = useMemo(() => {
     const q = walletSearchQuery.trim().toLowerCase();
@@ -1226,6 +1279,90 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                   style={{ width: `${Math.min(100, Math.max(2, balanceProgressPercentage))}%` }}
                 />
               </div>
+            </div>
+          </div>
+
+          {/* JoyPoints Loyalty Economy & Non-Cash Perks Store */}
+          <div className="bg-white rounded-3xl p-4 border border-pink-100 shadow-2xs space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="font-black text-xs sm:text-sm text-slate-900 flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-[#ec0078]" />
+                  <span>{seniorMode ? 'جوائے پوائنٹس غیر نقدی اسٹور' : 'JoyPoints Loyalty Perks Store'}</span>
+                </h3>
+                <p className="text-[10.5px] text-slate-500 mt-0.5">
+                  Non-cash, non-transferable in-app rewards ($0.00 cash). Saved legacy USD stays protected.
+                </p>
+              </div>
+              <span className="text-[10px] font-black bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full shrink-0">
+                Non-Cash
+              </span>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1.5 text-center">
+              <div className="p-2 rounded-xl bg-pink-50/70 border border-pink-100">
+                <span className="text-[9.5px] text-slate-500 font-bold block">Available</span>
+                <span className="text-xs font-black text-[#ec0078] tabular-nums">{points.toLocaleString()}</span>
+              </div>
+              <div className="p-2 rounded-xl bg-slate-50 border border-slate-100">
+                <span className="text-[9.5px] text-slate-500 font-bold block">Earned</span>
+                <span className="text-xs font-black text-slate-800 tabular-nums">{effectiveLifetimePoints.toLocaleString()}</span>
+              </div>
+              <div className="p-2 rounded-xl bg-slate-50 border border-slate-100">
+                <span className="text-[9.5px] text-slate-500 font-bold block">Spent</span>
+                <span className="text-xs font-black text-slate-800 tabular-nums">{totalSpentJoyPoints.toLocaleString()}</span>
+              </div>
+              <div className="p-2 rounded-xl bg-amber-50/70 border border-amber-100">
+                <span className="text-[9.5px] text-slate-500 font-bold block">Pending</span>
+                <span className="text-xs font-black text-amber-700 tabular-nums">
+                  {userWithdrawals.filter((w) => w.status === 'Pending' || w.status === 'Submitted' || w.status === 'Under review').length}
+                </span>
+              </div>
+            </div>
+
+            {perkMessage && (
+              <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 font-bold">
+                {perkMessage}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {LOYALTY_PERKS_CATALOG.map((perk) => {
+                const isOwned = redeemedPerkIds.includes(perk.id);
+                return (
+                  <div
+                    key={perk.id}
+                    className="p-3 rounded-2xl border border-pink-100 bg-[#fdf2f8]/70 flex flex-col justify-between gap-2"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[9.5px] font-black uppercase text-[#9d174d] bg-[#fce7f3] px-2 py-0.5 rounded-full">
+                          {perk.badgeText}
+                        </span>
+                        <span className="text-[11px] font-black text-[#ec0078]">
+                          {perk.costJoyPoints.toLocaleString()} Pts
+                        </span>
+                      </div>
+                      <h4 className="font-extrabold text-xs text-slate-900 mt-1.5">{perk.title}</h4>
+                      <p className="text-[10.5px] text-slate-600 mt-0.5 leading-snug">{perk.description}</p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isOwned || points < perk.costJoyPoints}
+                      onClick={() => handleRedeemLoyaltyPerk(perk)}
+                      className={`w-full py-1.5 rounded-xl text-[11px] font-black transition-all ${
+                        isOwned
+                          ? 'bg-emerald-100 text-emerald-700 cursor-default'
+                          : points >= perk.costJoyPoints
+                          ? 'bg-[#ec0078] hover:bg-[#d1006a] text-white tap-bounce'
+                          : 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                      }`}
+                    >
+                      {isOwned ? 'Unlocked ✓' : points >= perk.costJoyPoints ? 'Redeem (Non-Cash)' : `Need ${(perk.costJoyPoints - points).toLocaleString()} Pts`}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </div>
 

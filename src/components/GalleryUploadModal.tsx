@@ -50,6 +50,7 @@ import {
   FUNNY_ENTERTAINMENT_CATEGORIES,
   mapEntertainmentCategoryToVlogCategory,
 } from '../data/entertainmentCategories';
+import { acceptUgcTerms, hasAcceptedUgcTerms } from '../services/taskMarketplaceService';
 
 interface GalleryUploadModalProps {
   isOpen: boolean;
@@ -114,6 +115,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
   const [uploadProgress, setUploadProgress] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [acceptedTerms, setAcceptedTerms] = useState<boolean>(() => hasAcceptedUgcTerms());
 
   const revokePreview = (url: string | null) => {
     if (previewVideoRef.current) {
@@ -378,6 +380,12 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
       setErrorMsg('Please enter a video title before posting.');
       return;
     }
+
+    if (!acceptedTerms) {
+      setErrorMsg('Please accept the JoyEarn Terms of Use & Community Guidelines before uploading.');
+      return;
+    }
+    acceptUgcTerms();
 
     const preSafety = checkVlogContentSafety(cleanTitle, description.trim() || cleanTitle, {
       hashtags: [
@@ -866,6 +874,32 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
                           <span>Private (Only Me)</span>
                         </button>
                       </div>
+                    </div>
+
+                    {/* Terms of Use & Community Guidelines Acceptance Gate */}
+                    <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/20 p-3 space-y-1.5">
+                      <label className="flex items-start gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={acceptedTerms}
+                          disabled={isUploading}
+                          onChange={(e) => {
+                            setAcceptedTerms(e.target.checked);
+                            if (e.target.checked) acceptUgcTerms();
+                          }}
+                          className="mt-0.5 rounded w-4 h-4 accent-[#ec0078] shrink-0"
+                        />
+                        <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 leading-snug">
+                          I accept the JoyEarn{' '}
+                          <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-[#ec0078] underline font-bold">
+                            Terms of Use &amp; Community Guidelines
+                          </a>{' '}
+                          and confirm this video is original and family-friendly.
+                        </span>
+                      </label>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Automated keyword filtering assists moderation and is not 100% accurate.
+                      </p>
                     </div>
                   </>
                 )}

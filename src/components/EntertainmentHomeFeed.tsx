@@ -140,12 +140,12 @@ interface EntertainmentHomeFeedProps {
   onOpenSponsorPortal: () => void;
   onOpenAdvertiserPortal?: () => void;
   hasAdFree?: boolean;
-  onOpenProfile?: () => void;
   onOpenActivityStats?: () => void;
   onEarnActivityPoints: (points: number, reason: string) => void;
   anyExternalModalOpen?: boolean;
   refreshTrigger?: number;
   reducedMotion?: boolean;
+  onOpenDemoTrade?: () => void;
 }
 
 const GIFT_ITEMS = [
@@ -183,12 +183,12 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
   onOpenSponsorPortal,
   onOpenAdvertiserPortal,
   hasAdFree = false,
-  onOpenProfile,
   onOpenActivityStats,
   onEarnActivityPoints,
   anyExternalModalOpen = false,
   refreshTrigger = 0,
   reducedMotion = false,
+  onOpenDemoTrade,
 }) => {
   const { light, success, warning } = useHaptics();
   const uid = currentUser?.uid || 'guest';
@@ -1349,6 +1349,18 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
                   className="font-bold text-pink-300"
                 >
                   Stats
+                </button>
+              )}
+              {onOpenDemoTrade && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsHubDrawerOpen(false);
+                    onOpenDemoTrade();
+                  }}
+                  className="font-bold text-fuchsia-300 flex items-center gap-1"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-fuchsia-400" /> Trade Demo
                 </button>
               )}
               <button

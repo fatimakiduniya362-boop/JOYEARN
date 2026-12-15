@@ -49,6 +49,7 @@ export interface BlockBlastSavedState {
   comboStreak: number;
   totalLinesCleared: number;
   rescueAdsUsedThisGame: number;
+  refreshesRemaining: number;
   gamesPlayed: number;
   coins: number;
   boosters: number;
@@ -83,6 +84,7 @@ export function createFreshBlockBlastState(): BlockBlastSavedState {
     comboStreak: 0,
     totalLinesCleared: 0,
     rescueAdsUsedThisGame: 0,
+    refreshesRemaining: 3,
     gamesPlayed: 0,
     coins: 0,
     boosters: 0,
@@ -135,6 +137,10 @@ export function loadBlockBlastState(uid?: string): BlockBlastSavedState {
       comboStreak: typeof parsed.comboStreak === 'number' ? Math.max(0, parsed.comboStreak) : 0,
       totalLinesCleared: typeof parsed.totalLinesCleared === 'number' ? Math.max(0, parsed.totalLinesCleared) : 0,
       rescueAdsUsedThisGame: typeof parsed.rescueAdsUsedThisGame === 'number' ? Math.max(0, parsed.rescueAdsUsedThisGame) : 0,
+      refreshesRemaining:
+        typeof parsed.refreshesRemaining === 'number' && Number.isFinite(parsed.refreshesRemaining)
+          ? Math.max(0, Math.min(5, parsed.refreshesRemaining))
+          : 3,
       gamesPlayed: typeof parsed.gamesPlayed === 'number' ? Math.max(0, parsed.gamesPlayed) : 0,
       coins: typeof parsed.coins === 'number' ? Math.max(0, parsed.coins) : 0,
       boosters: typeof parsed.boosters === 'number' ? Math.max(0, parsed.boosters) : 0,

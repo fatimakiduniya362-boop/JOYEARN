@@ -32,6 +32,17 @@ import {
   AdMobRewardedModal,
   type VerifiedRewardedAdCallbackPayload,
 } from './AdMobRewardedModal';
+import {
+  fetchMarketplaceTasks,
+  startMarketplaceTask,
+  submitMarketplaceTask,
+  hasAcceptedUgcTerms,
+  acceptUgcTerms,
+} from '../services/taskMarketplaceService';
+import type {
+  MarketplaceTaskCampaign,
+  UserTaskSubmissionRecord,
+} from '../../shared/taskMarketplaceTypes';
 
 type TasksSectionTab = 'all' | 'daily' | 'weekly' | 'new' | 'completed' | 'history';
 
@@ -124,6 +135,107 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   const [claimingCheckin, setClaimingCheckin] = useState(false);
   const [focusPerkModalOpen, setFocusPerkModalOpen] = useState(false);
   const [focusPerkUnlocked, setFocusPerkUnlocked] = useState(false);
+
+  // Genuine Server-Backed Sponsored & Partner Task Marketplace
+  const [countryFilter, setCountryFilter] = useState<string>('ALL');
+  const [marketplaceCampaigns, setMarketplaceCampaigns] = useState<MarketplaceTaskCampaign[]>([]);
+  const [marketplaceSubmissions, setMarketplaceSubmissions] = useState<UserTaskSubmissionRecord[]>([]);
+  const [marketplaceLoading, setMarketplaceLoading] = useState(false);
+  const [selectedMarketplaceTask, setSelectedMarketplaceTask] = useState<MarketplaceTaskCampaign | null>(null);
+  const [marketplaceProofText, setMarketplaceProofText] = useState('');
+  const [marketplaceTermsAccepted, setMarketplaceTermsAccepted] = useState<boolean>(() => hasAcceptedUgcTerms());
+  const [marketplaceActionBusy, setMarketplaceActionBusy] = useState(false);
+  const [marketplaceActionError, setMarketplaceActionError] = useState<string | null>(null);
+
+  const loadMarketplace = React.useCallback(async () => {
+    setMarketplaceLoading(true);
+    try {
+      const data = await fetchMarketplaceTasks(countryFilter);
+      setMarketplaceCampaigns(data.campaigns);
+      setMarketplaceSubmissions(data.submissions);
+      for (const sub of data.submissions) {
+        if (sub.state === 'REWARD_CREDITED') {
+          const camp = data.campaigns.find((c) => c.id === sub.taskId);
+          const dedupeKey = `joyearn_mkt_credited_${sub.id}`;
+          try {
+            if (camp && onEarnPoints && localStorage.getItem(dedupeKey) !== 'true') {
+              localStorage.setItem(dedupeKey, 'true');
+              void Promise.resolve(onEarnPoints(camp.rewardJoyPoints, `Verified Task: ${camp.title}`));
+            }
+          } catch {
+            // Ignore local storage errors
+          }
+        }
+      }
+    } finally {
+      setMarketplaceLoading(false);
+    }
+  }, [countryFilter, onEarnPoints]);
+
+  React.useEffect(() => {
+    void loadMarketplace();
+  }, [loadMarketplace]);
+
+  const submissionByTaskId = useMemo(() => {
+    const map = new Map<string, UserTaskSubmissionRecord>();
+    for (const s of marketplaceSubmissions) {
+      map.set(s.taskId, s);
+    }
+    return map;
+  }, [marketplaceSubmissions]);
+
+  const handleStartMarketplaceTask = async (task: MarketplaceTaskCampaign) => {
+    if (marketplaceActionBusy) return;
+    soundService.playClick();
+    setMarketplaceActionError(null);
+    setSelectedMarketplaceTask(task);
+    const existing = submissionByTaskId.get(task.id);
+    if (!existing) {
+      setMarketplaceActionBusy(true);
+      const res = await startMarketplaceTask(task.id, countryFilter);
+      setMarketplaceActionBusy(false);
+      if (res.ok && res.submission) {
+        setMarketplaceSubmissions((prev) => [res.submission!, ...prev.filter((s) => s.taskId !== task.id)]);
+      } else if (res.error) {
+        setMarketplaceActionError(res.error);
+      }
+    }
+  };
+
+  const handleSubmitMarketplaceProof = async () => {
+    if (!selectedMarketplaceTask || marketplaceActionBusy) return;
+    if (!marketplaceTermsAccepted) {
+      setMarketplaceActionError('Please accept the Terms of Use & Community Guidelines first.');
+      return;
+    }
+    if (marketplaceProofText.trim().length < 3) {
+      setMarketplaceActionError('Please provide honest verification details (min 3 chars).');
+      return;
+    }
+    acceptUgcTerms();
+    setMarketplaceActionBusy(true);
+    setMarketplaceActionError(null);
+    const res = await submitMarketplaceTask(selectedMarketplaceTask.id, {
+      proofText: marketplaceProofText.trim(),
+      country: countryFilter,
+      termsAccepted: true,
+    });
+    setMarketplaceActionBusy(false);
+    if (!res.ok) {
+      setMarketplaceActionError(res.error || 'Could not submit verification details.');
+      return;
+    }
+    if (res.submission) {
+      setMarketplaceSubmissions((prev) => [
+        res.submission!,
+        ...prev.filter((s) => s.taskId !== selectedMarketplaceTask.id),
+      ]);
+    }
+    setMarketplaceProofText('');
+    setSelectedMarketplaceTask(null);
+    setTaskSuccessNotice('✓ Submission queued for verification (PENDING_VERIFICATION).');
+    setTimeout(() => setTaskSuccessNotice(null), 4000);
+  };
 
   const completedDailyCount = completedDailyTaskIds.length;
   const isWatchDone = completedDailyTaskIds.includes('daily_video');
@@ -1121,11 +1233,120 @@ export const TasksPage: React.FC<TasksPageProps> = ({
             </div>
           </section>
 
+          {/* Genuine Sponsored & Partner Task Marketplace */}
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#ec0078]" />
+                <h2 className="font-extrabold text-slate-900 text-sm">
+                  {seniorMode ? 'تصدیق شدہ پارٹنر ٹاسک مارکیٹ' : 'Sponsored & Partner Task Marketplace'}
+                </h2>
+              </div>
+              <select
+                aria-label="Filter tasks by region"
+                value={countryFilter}
+                onChange={(e) => setCountryFilter(e.target.value)}
+                className="text-[11px] font-bold bg-pink-50 border border-pink-200 rounded-full px-2.5 py-1 text-[#831843] outline-none"
+              >
+                <option value="ALL">All Regions</option>
+                <option value="US">United States (US)</option>
+                <option value="PK">Pakistan (PK)</option>
+                <option value="GB">United Kingdom (GB)</option>
+                <option value="CA">Canada (CA)</option>
+                <option value="AE">UAE (AE)</option>
+              </select>
+            </div>
+
+            {marketplaceLoading ? (
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-500 text-center font-semibold">
+                Loading verified marketplace tasks...
+              </div>
+            ) : marketplaceCampaigns.length === 0 ? (
+              <div className="p-4 rounded-2xl bg-pink-50/50 border border-pink-100 text-xs text-slate-600 text-center space-y-1">
+                <p className="font-bold text-slate-800">No active sponsored marketplace campaigns right now.</p>
+                <p className="text-[11px] text-slate-500">
+                  Real sponsor &amp; educational partner campaigns appear here once approved and funded by JoyEarn administration.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {marketplaceCampaigns.map((camp) => {
+                  const sub = submissionByTaskId.get(camp.id);
+                  const stateLabel = sub?.state || 'AVAILABLE';
+                  const remainingSlots = Math.max(0, camp.maxCompletions - camp.completedCount);
+                  return (
+                    <div
+                      key={camp.id}
+                      className="p-3.5 rounded-[22px] border border-pink-200 bg-white shadow-2xs space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[10px] font-black uppercase text-[#9d174d] bg-[#fce7f3] px-2 py-0.5 rounded-full">
+                              {camp.taskType.replace('_', ' ')}
+                            </span>
+                            <span className="text-[10px] font-bold text-slate-500">
+                              {camp.advertiserName}
+                            </span>
+                            <span
+                              className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                                stateLabel === 'REWARD_CREDITED' || stateLabel === 'APPROVED'
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : stateLabel === 'REJECTED'
+                                  ? 'bg-rose-100 text-rose-700'
+                                  : stateLabel === 'PENDING_VERIFICATION'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              {stateLabel}
+                            </span>
+                          </div>
+                          <h3 className="font-extrabold text-sm text-slate-900 mt-1">{camp.title}</h3>
+                          <p className="text-[11px] text-slate-600 mt-0.5">{camp.description}</p>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <span className="text-xs font-black text-[#ec0078] block">
+                            +{camp.rewardJoyPoints} JoyPts
+                          </span>
+                          <span className="text-[10px] text-slate-400 font-semibold">
+                            {remainingSlots} slots left
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 text-[10px] text-slate-500">
+                        <span>
+                          Ends {camp.endDate} • {camp.verificationMethod.replace('_', ' ')}
+                        </span>
+                        {stateLabel === 'REWARD_CREDITED' ? (
+                          <span className="font-black text-emerald-600 flex items-center gap-1">
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Credited
+                          </span>
+                        ) : stateLabel === 'PENDING_VERIFICATION' ? (
+                          <span className="font-black text-amber-700">Under Verification</span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleStartMarketplaceTask(camp)}
+                            className="px-3.5 py-1.5 bg-[#ec0078] hover:bg-[#d1006a] text-white rounded-full font-extrabold text-xs tap-bounce"
+                          >
+                            {stateLabel === 'STARTED' || stateLabel === 'REJECTED' ? 'Submit Proof' : 'Start Task'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
           {/* Honest Anti-Scam Fair Play Footer Note */}
           <div className="bg-pink-50/70 border border-pink-100 rounded-2xl p-3 text-[11.5px] text-[#831843] flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-[#ec0078] shrink-0" />
             <span className="font-semibold">
-              Strict Anti-Scam Standard: Zero paid app installs, fake clicks, or pyramid schemes.
+              Strict Anti-Scam Standard: Zero fake clicks, VPN spoofing, or guaranteed cash claims. Sponsored tasks verify honestly before JoyPoints credit.
             </span>
           </div>
 
@@ -1139,6 +1360,105 @@ export const TasksPage: React.FC<TasksPageProps> = ({
         </div>
         )}
       </div>
+
+      {/* Sponsored Marketplace Task Workflow Modal */}
+      {selectedMarketplaceTask && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-fadeIn">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-3.5 shadow-2xl border border-pink-200">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-black uppercase text-[#9d174d] bg-[#fce7f3] px-2.5 py-0.5 rounded-full">
+                {selectedMarketplaceTask.advertiserName} • {selectedMarketplaceTask.taskType}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedMarketplaceTask(null);
+                  setMarketplaceActionError(null);
+                }}
+                className="w-7 h-7 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center font-bold text-xs"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div>
+              <h3 className="font-black text-base text-slate-900">{selectedMarketplaceTask.title}</h3>
+              <p className="text-xs text-slate-600 mt-1 leading-relaxed">{selectedMarketplaceTask.description}</p>
+            </div>
+
+            {selectedMarketplaceTask.destinationUrl && (
+              <a
+                href={selectedMarketplaceTask.destinationUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block w-full py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-blue-700 text-center underline"
+              >
+                Open Partner Instructions Link ↗
+              </a>
+            )}
+
+            <div>
+              <label className="text-xs font-extrabold text-slate-800 block mb-1">
+                Completion Proof / Reference Note
+              </label>
+              <textarea
+                rows={3}
+                maxLength={400}
+                value={marketplaceProofText}
+                onChange={(e) => setMarketplaceProofText(e.target.value)}
+                placeholder="Describe completed activity or confirmation code..."
+                className="w-full rounded-xl border border-pink-200 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-[#ec0078]"
+              />
+            </div>
+
+            <label className="flex items-start gap-2 cursor-pointer select-none p-2 rounded-xl bg-pink-50/70 border border-pink-100">
+              <input
+                type="checkbox"
+                checked={marketplaceTermsAccepted}
+                onChange={(e) => {
+                  setMarketplaceTermsAccepted(e.target.checked);
+                  if (e.target.checked) acceptUgcTerms();
+                }}
+                className="mt-0.5 w-4 h-4 accent-[#ec0078] shrink-0"
+              />
+              <span className="text-[11px] text-slate-700 leading-snug">
+                I accept the{' '}
+                <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-[#ec0078] font-bold underline">
+                  Terms of Use &amp; Community Guidelines
+                </a>{' '}
+                and submit genuine completion proof.
+              </span>
+            </label>
+
+            {marketplaceActionError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-700 font-bold">
+                {marketplaceActionError}
+              </div>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedMarketplaceTask(null);
+                  setMarketplaceActionError(null);
+                }}
+                className="flex-1 py-2.5 bg-slate-100 text-slate-700 rounded-full font-bold text-xs"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                disabled={marketplaceActionBusy}
+                onClick={() => void handleSubmitMarketplaceProof()}
+                className="flex-1 py-2.5 bg-[#ec0078] hover:bg-[#d1006a] text-white rounded-full font-black text-xs disabled:opacity-60"
+              >
+                {marketplaceActionBusy ? 'Submitting...' : 'Submit for Verification'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Task Completion Workflow Modal */}
       {activeTaskModal && (

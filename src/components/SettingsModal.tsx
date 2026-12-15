@@ -727,53 +727,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
               </div>
 
-              {/* My Safety Reports & Support History */}
-              <div className="bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-2xl p-3 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
-                    <History className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>My Safety Reports &amp; Support History</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void refreshReportHistory()}
-                    className="text-[10px] font-bold text-indigo-600 hover:underline"
-                  >
-                    {loadingReportHistory ? 'Refreshing...' : 'Refresh'}
-                  </button>
-                </div>
-                {reportHistory.length === 0 ? (
-                  <p className="text-[10px] text-slate-500">
-                    No safety reports or support tickets submitted yet. Any content report or support inquiry appears here with review status.
-                  </p>
-                ) : (
-                  <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
-                    {reportHistory.slice(0, 10).map((item) => (
-                      <div
-                        key={item.id}
-                        className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-2 space-y-0.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-extrabold text-[11px] text-slate-900 dark:text-white truncate flex items-center gap-1">
-                            <Flag className="w-3 h-3 text-pink-500 shrink-0" />
-                            <span className="truncate">{item.title}</span>
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 shrink-0">
-                            {item.status.replace(/_/g, ' ')}
-                          </span>
-                        </div>
-                        <p className="text-[10px] text-slate-500 truncate">{item.reason}</p>
-                        {item.ownerReply && (
-                          <p className="text-[10px] text-emerald-700 dark:text-emerald-300 font-semibold">
-                            Reply: {item.ownerReply}
-                          </p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
               <div className="bg-gradient-to-r from-rose-50 to-pink-50 dark:from-slate-800 dark:to-slate-850 border-2 border-rose-200/90 dark:border-rose-900/50 rounded-2xl p-3.5 space-y-3 shadow-xs">
                 {currentUser ? (
                   <>
@@ -791,84 +744,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <div className="w-12 h-12 rounded-full bg-gradient-to-tr from-rose-500 to-pink-500 text-white font-black text-lg flex items-center justify-center">
                           {currentUser.displayName ? currentUser.displayName[0] : 'U'}
                         </div>
-
-                {/* Strict Family-Safe Filter */}
-                <label className="flex items-center justify-between cursor-pointer pt-2 border-t border-slate-200/70 dark:border-slate-700">
-                  <div>
-                    <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Strict Family-Safe Filter</span>
-                    </div>
-                    <div className="text-[10px] text-slate-500">
-                      Automatically hides borderline pranks, shock clips, and clickbait from Reels
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={socialSettings.strictSafeMode}
-                    onChange={(e) =>
-                      updateSocial(
-                        { strictSafeMode: e.target.checked },
-                        e.target.checked
-                          ? 'Strict Family-Safe Filter enabled.'
-                          : 'Standard Family-Safe Filter active.'
-                      )
-                    }
-                    className="w-4 h-4 accent-emerald-600"
-                  />
-                </label>
-
-                {/* Hidden Videos Manager */}
-                <div className="space-y-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-700">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                      <EyeOff className="w-3.5 h-3.5 text-slate-500" />
-                      <span>Hidden Videos ({hiddenVideoIds.length})</span>
-                    </div>
-                    {hiddenVideoIds.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          hiddenVideoIds.forEach((id) => unhideVideoForUser(id));
-                          setHiddenVideoIds([]);
-                          setSocialSavedFeedback('All hidden videos restored to your Reels feed.');
-                          setTimeout(() => setSocialSavedFeedback(null), 2600);
-                        }}
-                        className="text-[10px] font-extrabold text-purple-600 hover:underline"
-                      >
-                        Restore All
-                      </button>
-                    )}
-                  </div>
-                  {hiddenVideoIds.length === 0 ? (
-                    <p className="text-[10px] text-slate-500">
-                      Videos you hide from Reels (&ldquo;Not Interested&rdquo;) appear here so you can restore them anytime.
-                    </p>
-                  ) : (
-                    <div className="flex flex-wrap gap-1.5">
-                      {hiddenVideoIds.map((vidId) => (
-                        <span
-                          key={vidId}
-                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold"
-                        >
-                          <span className="truncate max-w-[120px]">{vidId}</span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = unhideVideoForUser(vidId);
-                              setHiddenVideoIds(next);
-                              setSocialSavedFeedback('Video restored to feed.');
-                              setTimeout(() => setSocialSavedFeedback(null), 2200);
-                            }}
-                            className="text-purple-600 font-black hover:underline"
-                          >
-                            Unhide
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
                       )}
                       <div className="flex-1 min-w-0">
                         <div className="font-extrabold text-sm text-slate-900 dark:text-white truncate">
@@ -2584,6 +2459,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <span className="text-[10px] text-slate-400 font-mono">joyearnlearner@gmail.com</span>
                 </button>
 
+                <div className="grid grid-cols-3 gap-1.5 pt-1">
+                  <a
+                    href="/privacy"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="py-1.5 px-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-center text-slate-700 dark:text-slate-200 hover:underline"
+                  >
+                    /privacy
+                  </a>
+                  <a
+                    href="/terms"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="py-1.5 px-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-center text-slate-700 dark:text-slate-200 hover:underline"
+                  >
+                    /terms
+                  </a>
+                  <a
+                    href="/delete-account"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="py-1.5 px-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-[10px] font-bold text-center text-rose-700 dark:text-rose-300 hover:underline"
+                  >
+                    /delete-account
+                  </a>
+                </div>
+
                 {onOpenRateApp && (
                   <button
                     type="button"
@@ -2651,7 +2553,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* Store Version Badge */}
           <div className="text-[10px] text-slate-400 text-center pt-1">
-            JoyEarn v{APP_VERSION} (Build {APP_VERSION_CODE}) • Google Play 64-bit Ready (Target SDK 34) • Certified Safe
+            JoyEarn v{APP_VERSION} (Build {APP_VERSION_CODE}) • Google Play 64-bit Ready (Target SDK 35) • Certified Safe
           </div>
         </div>
 
@@ -2675,16 +2577,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   🗑️
                 </div>
                 <h3 className="font-black text-slate-900 dark:text-white text-base">
-                  Delete Account & Data
+                  Delete Account &amp; Data
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Per Google Play User Data policies, requesting account deletion will permanently erase your JoyPoints, quiz progress, bookmarks, and profile from our servers.
+                  Per Google Play User Data policies, requesting deletion permanently erases your profile, creator channel, uploaded vlogs, notifications, and non-cash JoyPoints. Verified payout ledgers and fraud audit logs may be retained up to 5 years for legal/financial compliance.
                 </p>
                 <div className="p-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-[10px] text-slate-500 break-all">
-                  Web Deletion URL:{' '}
-                  <span className="text-blue-600 font-semibold underline">
+                  Web Deletion Portal:{' '}
+                  <a
+                    href="/delete-account"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-blue-600 font-semibold underline"
+                  >
                     https://joyearn.fatimakiduniya362.workers.dev/delete-account
-                  </span>
+                  </a>
                 </div>
                 <div className="flex gap-2 pt-1">
                   <button
@@ -2803,13 +2710,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <strong>1. Educational & Family Purpose:</strong> JoyEarn is designed for educational enrichment, daily family quizzes, and wholesome knowledge discovery.
                   </p>
                   <p>
-                    <strong>2. Ad-Funded Rewards & Cash Withdrawals:</strong> Rewards depend on ad revenue, are reviewed manually and are not guaranteed. Amounts may be very small. Fake, duplicate or invalid activity will be rejected.
+                    <strong>2. Non-Cash JoyPoints vs. Ads:</strong> Ongoing JoyPoints unlock digital Perks Store items (themes, badges, avatar frames, study packs). Watching ads never earns wallet points or cash ($0.00). Existing saved USD balances remain protected.
                   </p>
                   <p>
-                    <strong>3. Fair Use & Anti-Cheat:</strong> Points must be earned honestly through gameplay, quizzes, streaks, and viewing optional rewarded ads. Automated bots, clicking tricks, duplicate accounts, and fraudulent activity are prohibited.
+                    <strong>3. Fair Use &amp; Anti-Cheat:</strong> Points must be earned honestly through quizzes, streaks, and verified marketplace tasks. Bots, VPN spoofing, duplicate accounts, and fraudulent claims are prohibited.
                   </p>
                   <p>
-                    <strong>4. Contact & Support:</strong> For payment inquiries or account support, contact us at <code>joyearnlearner@gmail.com</code>.
+                    <strong>4. Contact &amp; Support:</strong> For privacy, copyright, or account inquiries, contact <code>joyearnlearner@gmail.com</code> or visit <code>/terms</code>.
                   </p>
                 </div>
                 <button
@@ -2868,10 +2775,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                   <div className="p-2.5 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-xl space-y-1">
                     <h4 className="font-black text-blue-900 dark:text-blue-200 text-[11px]">
-                      🎬 2. Curated & Approved Educational Videos
+                      🎬 2. Reporting, Blocking &amp; Moderation Accuracy
                     </h4>
                     <p className="text-[11px]">
-                      All curriculum videos use privacy-enhanced embeds and moderation review. You can report any video or ad at any time.
+                      Automated keyword filtering assists moderation and is not 100% accurate. Users can report any video, comment, user, or advertisement and block creators immediately, with creator appeal review supported.
                     </p>
                   </div>
                   <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl space-y-1">
@@ -2887,7 +2794,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       📹 4. Community Vlogs & Video Sharing Safety
                     </h4>
                     <p className="text-[11px]">
-                      Only upload videos you own or have permission to share. Every video is moderated before public discovery.
+                      Only upload videos you own or have permission to share. Repeat violations result in account flagging.
                     </p>
                   </div>
                 </div>

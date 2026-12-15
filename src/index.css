@@ -279,6 +279,190 @@
     will-change: transform;
   }
 
+  /* Treasure Maze Escape — Strict 60FPS Compositor Menu Animations */
+  @keyframes maze-boy-jump {
+    0%, 100% { transform: translate3d(0px, 0px, 0) rotate(-0.8deg); }
+    25% { transform: translate3d(2px, -5px, 0) rotate(0.5deg); }
+    50% { transform: translate3d(3px, -11px, 0) rotate(1.4deg); }
+    75% { transform: translate3d(1px, -4px, 0) rotate(0deg); }
+  }
+
+  @keyframes maze-boy-shadow {
+    0%, 100% { transform: scaleX(1) scaleY(1); opacity: 0.72; }
+    50% { transform: scaleX(0.76) scaleY(0.8); opacity: 0.38; }
+  }
+
+  @keyframes maze-boy-leg-front {
+    0%, 100% { transform: rotate(-10deg); }
+    50% { transform: rotate(11deg); }
+  }
+
+  @keyframes maze-boy-leg-back {
+    0%, 100% { transform: rotate(11deg); }
+    50% { transform: rotate(-10deg); }
+  }
+
+  @keyframes maze-boy-arm-front {
+    0%, 100% { transform: rotate(12deg); }
+    50% { transform: rotate(-11deg); }
+  }
+
+  @keyframes maze-boy-arm-back {
+    0%, 100% { transform: rotate(-11deg); }
+    50% { transform: rotate(12deg); }
+  }
+
+  @keyframes maze-cat-jump {
+    0%, 100% { transform: translate3d(0px, 0px, 0) scale(1.02, 0.98); }
+    20% { transform: translate3d(0px, 2px, 0) scale(1.04, 0.95); }
+    52% { transform: translate3d(2px, -12px, 0) scale(0.97, 1.04); }
+    84% { transform: translate3d(0px, 1px, 0) scale(1.03, 0.96); }
+  }
+
+  @keyframes maze-cat-blink {
+    0%, 88%, 95%, 100% { transform: scaleY(0.05); opacity: 0; }
+    91.5% { transform: scaleY(1); opacity: 1; }
+  }
+
+  @keyframes maze-cat-tail {
+    0%, 100% { transform: rotate(-10deg); }
+    50% { transform: rotate(14deg); }
+  }
+
+  @keyframes maze-coin-spin {
+    0% { transform: translate3d(0, 0px, 0) scaleX(1) rotate(-3deg); }
+    25% { transform: translate3d(0, -4px, 0) scaleX(0.28) rotate(0deg); }
+    50% { transform: translate3d(0, -6px, 0) scaleX(1) rotate(3deg); }
+    75% { transform: translate3d(0, -3px, 0) scaleX(0.28) rotate(0deg); }
+    100% { transform: translate3d(0, 0px, 0) scaleX(1) rotate(-3deg); }
+  }
+
+  @keyframes maze-sparkle-twinkle {
+    0%, 100% { transform: scale(0.45) rotate(0deg); opacity: 0.2; }
+    50% { transform: scale(1.15) rotate(45deg); opacity: 1; }
+  }
+
+  @keyframes maze-diamond-glow {
+    0%, 100% {
+      transform: translate3d(0, 0px, 0) scale(1);
+      filter: drop-shadow(0 0 8px rgba(236, 72, 153, 0.85)) hue-rotate(0deg);
+    }
+    50% {
+      transform: translate3d(0, -5px, 0) scale(1.07);
+      filter: drop-shadow(0 0 14px rgba(56, 189, 248, 0.95)) hue-rotate(28deg);
+    }
+  }
+
+  @keyframes maze-chest-rays {
+    0%, 100% { transform: scale(0.95) rotate(-4deg); opacity: 0.65; }
+    50% { transform: scale(1.12) rotate(5deg); opacity: 1; }
+  }
+
+  @keyframes maze-play-pulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.036); }
+  }
+
+  @keyframes maze-play-aura {
+    0%, 100% { transform: scale(0.98); opacity: 0.52; }
+    50% { transform: scale(1.06); opacity: 0.92; }
+  }
+
+  @keyframes maze-sunbeam {
+    0%, 100% { transform: translate3d(-12px, 0, 0) skewX(-18deg); opacity: 0.24; }
+    50% { transform: translate3d(18px, 4px, 0) skewX(-18deg); opacity: 0.44; }
+  }
+
+  @keyframes maze-flag-wave {
+    0%, 100% { transform: skewY(0deg) scaleX(1); }
+    50% { transform: skewY(-6deg) scaleX(0.92); }
+  }
+
+  .animate-maze-boy-jump {
+    animation: maze-boy-jump 1.65s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .animate-maze-boy-shadow {
+    animation: maze-boy-shadow 1.65s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-maze-boy-leg-front {
+    animation: maze-boy-leg-front 0.56s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .animate-maze-boy-leg-back {
+    animation: maze-boy-leg-back 0.56s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .animate-maze-boy-arm-front {
+    animation: maze-boy-arm-front 0.56s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .animate-maze-boy-arm-back {
+    animation: maze-boy-arm-back 0.56s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .animate-maze-cat-jump {
+    animation: maze-cat-jump 1.45s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .animate-maze-cat-blink {
+    animation: maze-cat-blink 3.6s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-maze-cat-tail {
+    animation: maze-cat-tail 0.9s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .animate-maze-coin-spin {
+    animation: maze-coin-spin 2.4s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .animate-maze-sparkle-twinkle {
+    animation: maze-sparkle-twinkle 1.9s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-maze-diamond-glow {
+    animation: maze-diamond-glow 2.8s ease-in-out infinite;
+    will-change: transform, filter;
+  }
+
+  .animate-maze-chest-rays {
+    animation: maze-chest-rays 2.8s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-maze-play-pulse {
+    animation: maze-play-pulse 2.2s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .animate-maze-play-aura {
+    animation: maze-play-aura 2.2s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-maze-sunbeam {
+    animation: maze-sunbeam 5.5s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-maze-flag-wave {
+    animation: maze-flag-wave 1.6s ease-in-out infinite;
+    will-change: transform;
+  }
+
   /* Fantasy Games Hub & Per-Game GPU Animations (transform & opacity only) */
   @keyframes arcade-screen-in {
     from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.99); }
@@ -365,6 +549,75 @@
   .animate-ludo-dice-tumble {
     animation: ludo-dice-tumble 0.45s ease-in-out infinite;
     will-change: transform;
+  }
+
+  /* JoyEarn Trading UI — Smooth 60FPS Neon & Interactive Animations */
+  @keyframes trade-aura-breathe {
+    0%, 100% { opacity: 0.72; transform: scale(1); }
+    50% { opacity: 1; transform: scale(1.012); }
+  }
+
+  @keyframes trade-sheen-sweep {
+    0% { transform: translate3d(-140%, 0, 0) skewX(-24deg); opacity: 0; }
+    16% { opacity: 0.48; }
+    42% { transform: translate3d(240%, 0, 0) skewX(-24deg); opacity: 0; }
+    100% { transform: translate3d(240%, 0, 0) skewX(-24deg); opacity: 0; }
+  }
+
+  @keyframes trade-live-sonar {
+    0% { transform: scale(0.85); opacity: 0.9; }
+    70% { transform: scale(2.15); opacity: 0; }
+    100% { transform: scale(2.15); opacity: 0; }
+  }
+
+  @keyframes trade-vs-ember {
+    0%, 100% { transform: scale(1) rotate(-2deg); opacity: 0.92; }
+    50% { transform: scale(1.08) rotate(2deg); opacity: 1; }
+  }
+
+  @keyframes trade-float-icon {
+    0%, 100% { transform: translate3d(0, 0px, 0); }
+    50% { transform: translate3d(0, -3px, 0); }
+  }
+
+  @keyframes trade-row-slide {
+    from { opacity: 0; transform: translate3d(-10px, 0, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+
+  .animate-trade-aura {
+    animation: trade-aura-breathe 3.4s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-trade-sheen {
+    animation: trade-sheen-sweep 4.2s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-trade-sheen-delayed {
+    animation: trade-sheen-sweep 4.2s ease-in-out 1.8s infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-trade-live-sonar {
+    animation: trade-live-sonar 1.75s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-trade-vs-ember {
+    animation: trade-vs-ember 2.1s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-trade-float-icon {
+    animation: trade-float-icon 3s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .animate-trade-row-slide {
+    animation: trade-row-slide 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+    will-change: transform, opacity;
   }
 }
 

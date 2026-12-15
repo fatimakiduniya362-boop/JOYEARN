@@ -426,11 +426,20 @@ async function runTests() {
       path.join(root, 'src/components/TreasureMazeGameModal.tsx'),
       'utf8'
     );
+    const menuSceneSrc = fs.readFileSync(
+      path.join(root, 'src/components/TreasureMazeAnimatedMenuScene.tsx'),
+      'utf8'
+    );
+    const combinedSrc = `${mazeModalSrc}\n${menuSceneSrc}`;
     const indexCssSrc = fs.readFileSync(path.join(root, 'src/index.css'), 'utf8');
 
     assert.ok(
-      mazeModalSrc.includes('/assets/aistudio/Treasure_Maze_Escape_Game_Menu_1bf18499.png'),
-      'TreasureMazeGameModal must embed the Menu reference artwork'
+      menuSceneSrc.includes('/assets/aistudio/file_00000000dae48211a0e18da58347a68d_c765e85b.gif'),
+      'TreasureMazeAnimatedMenuScene must reference the provided animated reference asset'
+    );
+    assert.ok(
+      fs.existsSync(path.join(root, 'public/assets/aistudio/file_00000000dae48211a0e18da58347a68d_c765e85b.gif')),
+      'Provided animated reference image asset must exist on disk'
     );
     assert.ok(
       mazeModalSrc.includes('/assets/aistudio/Treasure_Maze_Escape_Adventure_d8eb6bec.png'),
@@ -442,24 +451,29 @@ async function runTests() {
     );
 
     for (const label of [
-      'Levels',
-      'Best Score',
+      'Player',
+      'Full',
+      'Treasure',
+      'Maze',
+      'Find the Treasure &amp; Win!',
+      'Play',
+      'More',
+      'Daily',
       'Rewards',
+      'Spin',
+      'Win',
+      'Score',
       'Daily Tasks',
-      'Game',
-      'Rules',
       'Leaderboard',
       'Achievements',
       'Watch Ad',
-      'Play Now',
       'Level',
-      'Score',
       'Coins',
       'Restart',
       'Hint',
       'Skip Level',
     ]) {
-      assert.ok(mazeModalSrc.includes(label), `TreasureMazeGameModal must include "${label}"`);
+      assert.ok(combinedSrc.includes(label), `Treasure Maze Escape must include "${label}"`);
     }
 
     // Banner is rendered ONLY when screen !== 'play' (separated in Level Select modal, never during active play)
@@ -468,6 +482,16 @@ async function runTests() {
     assert.ok(!mazeModalSrc.includes('BottomNav'), 'TreasureMazeGameModal must have NO bottom nav bar');
 
     for (const animClass of [
+      'animate-maze-boy-jump',
+      'animate-maze-boy-leg-front',
+      'animate-maze-cat-blink',
+      'animate-maze-cat-tail',
+      'animate-maze-cat-jump',
+      'animate-maze-coin-spin',
+      'animate-maze-diamond-glow',
+      'animate-maze-chest-rays',
+      'animate-maze-play-pulse',
+      'animate-maze-sunbeam',
       'animate-maze-explorer-hop',
       'animate-maze-coin-float',
       'animate-maze-gem-pulse',

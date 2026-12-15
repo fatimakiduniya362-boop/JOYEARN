@@ -56,6 +56,7 @@ import {
 import { generateVideoThumbnail, getVideoMetadata } from '../services/videoStorageService';
 import { CommunitySafetyModal } from './CommunitySafetyModal';
 import { soundService } from '../services/soundService';
+import { acceptUgcTerms, hasAcceptedUgcTerms } from '../services/taskMarketplaceService';
 import { useHaptics } from '../hooks/useHaptics';
 import { WatchPage } from './WatchPage';
 import { ReelsViewer } from './ReelsViewer';
@@ -663,11 +664,12 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
     }
 
     // Mandatory Community Safety acknowledgment checkbox
-    if (!hasPermission) {
-      setFormError('You must confirm that your video follows Community Safety Guidelines and contains no vulgar, harmful or inappropriate content.');
+    if (!hasPermission && !hasAcceptedUgcTerms()) {
+      setFormError('You must confirm that your video follows Terms of Use and Community Safety Guidelines.');
       warning();
       return;
     }
+    acceptUgcTerms();
 
     setSubmitting(true);
     setUploadProgress(hasNative ? 5 : 0);
@@ -1651,11 +1653,18 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                         <input
                           type="checkbox"
                           checked={hasPermission}
-                          onChange={(e) => setHasPermission(e.target.checked)}
+                          onChange={(e) => {
+                            setHasPermission(e.target.checked);
+                            if (e.target.checked) acceptUgcTerms();
+                          }}
                           className="mt-0.5 rounded text-pink-600 focus:ring-0 w-4 h-4 cursor-pointer accent-pink-600 shrink-0"
                         />
                         <span className="text-[11px] text-slate-400 leading-snug">
-                          Family-friendly content compliant with Community Safety Guidelines.
+                          Family-friendly content compliant with{' '}
+                          <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-pink-400 underline font-bold">
+                            Terms of Use &amp; Community Safety Guidelines
+                          </a>
+                          . Automated keyword filtering assists moderation and is not 100% accurate.
                         </span>
                       </label>
                     </div>

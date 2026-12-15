@@ -10,7 +10,18 @@
 export const BOARD_SIZE = 8;
 export const RESCUE_SIZE = 3;
 
-export type BlockColorKey = 'turquoise' | 'cyan' | 'aqua' | 'sky' | 'teal' | 'gold';
+export type BlockColorKey =
+  | 'blue'
+  | 'yellow'
+  | 'green'
+  | 'red'
+  | 'purple'
+  | 'turquoise'
+  | 'cyan'
+  | 'aqua'
+  | 'sky'
+  | 'teal'
+  | 'gold';
 
 export type BoardGrid = (BlockColorKey | null)[][];
 
@@ -71,31 +82,32 @@ export interface BlockBlastDailyChallenge {
 
 export const BLOCK_SHAPES: BlockShapeDef[] = [
   // Single & 2-block bars
-  { id: 'dot_1', name: 'Single Gem', cells: [[0, 0]], color: 'turquoise' },
-  { id: 'h_2', name: 'Horizontal 2', cells: [[0, 0], [0, 1]], color: 'cyan' },
-  { id: 'v_2', name: 'Vertical 2', cells: [[0, 0], [1, 0]], color: 'aqua' },
+  { id: 'dot_1', name: 'Single Gem', cells: [[0, 0]], color: 'blue' },
+  { id: 'h_2', name: 'Horizontal 2', cells: [[0, 0], [0, 1]], color: 'yellow' },
+  { id: 'v_2', name: 'Vertical 2', cells: [[0, 0], [1, 0]], color: 'green' },
 
   // 3-block bars & L-shapes
-  { id: 'h_3', name: 'Horizontal 3', cells: [[0, 0], [0, 1], [0, 2]], color: 'turquoise' },
-  { id: 'v_3', name: 'Vertical 3', cells: [[0, 0], [1, 0], [2, 0]], color: 'sky' },
-  { id: 'l_small_1', name: 'Mini L', cells: [[0, 0], [1, 0], [1, 1]], color: 'aqua' },
-  { id: 'l_small_2', name: 'Mini L Right', cells: [[0, 1], [1, 0], [1, 1]], color: 'cyan' },
-  { id: 'l_small_3', name: 'Mini L Top', cells: [[0, 0], [0, 1], [1, 0]], color: 'teal' },
-  { id: 'l_small_4', name: 'Mini L Flip', cells: [[0, 0], [0, 1], [1, 1]], color: 'turquoise' },
+  { id: 'h_3', name: 'Horizontal 3', cells: [[0, 0], [0, 1], [0, 2]], color: 'red' },
+  { id: 'v_3', name: 'Vertical 3', cells: [[0, 0], [1, 0], [2, 0]], color: 'purple' },
+  { id: 'l_small_1', name: 'Mini L', cells: [[0, 0], [1, 0], [1, 1]], color: 'yellow' },
+  { id: 'l_small_2', name: 'Mini L Right', cells: [[0, 1], [1, 0], [1, 1]], color: 'blue' },
+  { id: 'l_small_3', name: 'Mini L Top', cells: [[0, 0], [0, 1], [1, 0]], color: 'green' },
+  { id: 'l_small_4', name: 'Mini L Flip', cells: [[0, 0], [0, 1], [1, 1]], color: 'red' },
 
   // 4-block shapes: bars, square, T, L, Z
-  { id: 'h_4', name: 'Horizontal 4', cells: [[0, 0], [0, 1], [0, 2], [0, 3]], color: 'sky' },
-  { id: 'v_4', name: 'Vertical 4', cells: [[0, 0], [1, 0], [2, 0], [3, 0]], color: 'cyan' },
-  { id: 'sq_2x2', name: '2x2 Square', cells: [[0, 0], [0, 1], [1, 0], [1, 1]], color: 'turquoise' },
-  { id: 't_4', name: 'T-Block', cells: [[0, 0], [0, 1], [0, 2], [1, 1]], color: 'teal' },
-  { id: 'l_4', name: 'Tall L', cells: [[0, 0], [1, 0], [2, 0], [2, 1]], color: 'aqua' },
-  { id: 'z_4', name: 'Z-Block', cells: [[0, 0], [0, 1], [1, 1], [1, 2]], color: 'gold' },
+  { id: 'h_4', name: 'Horizontal 4', cells: [[0, 0], [0, 1], [0, 2], [0, 3]], color: 'blue' },
+  { id: 'v_4', name: 'Vertical 4', cells: [[0, 0], [1, 0], [2, 0], [3, 0]], color: 'purple' },
+  { id: 'sq_2x2', name: '2x2 Square', cells: [[0, 0], [0, 1], [1, 0], [1, 1]], color: 'yellow' },
+  { id: 't_4', name: 'T-Block', cells: [[0, 1], [1, 0], [1, 1], [1, 2]], color: 'purple' },
+  { id: 'l_4', name: 'Tall L', cells: [[0, 1], [1, 1], [2, 0], [2, 1]], color: 'yellow' },
+  { id: 'l_4_left', name: 'Tall L Left', cells: [[0, 0], [1, 0], [2, 0], [2, 1]], color: 'red' },
+  { id: 'z_4', name: 'Z-Block', cells: [[0, 1], [0, 2], [1, 0], [1, 1]], color: 'green' },
 
   // 5-block & 3x3 power shapes
-  { id: 'h_5', name: 'Horizontal 5', cells: [[0, 0], [0, 1], [0, 2], [0, 3], [0, 4]], color: 'turquoise' },
-  { id: 'v_5', name: 'Vertical 5', cells: [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0]], color: 'sky' },
-  { id: 'l_big', name: 'Big 3x3 L', cells: [[0, 0], [1, 0], [2, 0], [2, 1], [2, 2]], color: 'cyan' },
-  { id: 'sq_3x3', name: '3x3 Mega Square', cells: [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2], [2, 0], [2, 1], [2, 2]], color: 'gold' },
+  { id: 'h_5', name: 'Horizontal 5', cells: [[0, 0], [0, 1], [0, 2], [0, 3], [0, 4]], color: 'blue' },
+  { id: 'v_5', name: 'Vertical 5', cells: [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0]], color: 'red' },
+  { id: 'l_big', name: 'Big 3x3 L', cells: [[0, 0], [1, 0], [2, 0], [2, 1], [2, 2]], color: 'green' },
+  { id: 'sq_3x3', name: '3x3 Mega Square', cells: [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2], [2, 0], [2, 1], [2, 2]], color: 'purple' },
 ];
 
 export function createEmptyBoard(): BoardGrid {
@@ -163,6 +175,56 @@ export function hasAnyValidMove(board: BoardGrid, tray: (TrayBlock | null)[]): b
     }
   }
   return false;
+}
+
+export interface GridAnchor {
+  row: number;
+  col: number;
+}
+
+export function findValidPlacementsForBlock(
+  board: BoardGrid,
+  cells: [number, number][]
+): GridAnchor[] {
+  const valid: GridAnchor[] = [];
+  for (let r = 0; r < BOARD_SIZE; r++) {
+    for (let c = 0; c < BOARD_SIZE; c++) {
+      if (canPlaceShape(board, cells, r, c)) {
+        valid.push({ row: r, col: c });
+      }
+    }
+  }
+  return valid;
+}
+
+export function findNextPlacementCursor(
+  board: BoardGrid,
+  block: TrayBlock,
+  current: GridAnchor | null,
+  direction: -1 | 1 = 1
+): GridAnchor | null {
+  const valid = findValidPlacementsForBlock(board, block.cells);
+  if (valid.length === 0) return null;
+  if (!current) {
+    // Pick a natural center-most valid anchor first
+    const targetR = Math.max(0, Math.floor((BOARD_SIZE - block.rows) / 2));
+    const targetC = Math.max(0, Math.floor((BOARD_SIZE - block.cols) / 2));
+    let best = valid[0];
+    let bestDist = Infinity;
+    for (const pos of valid) {
+      const d = Math.abs(pos.row - targetR) + Math.abs(pos.col - targetC);
+      if (d < bestDist) {
+        bestDist = d;
+        best = pos;
+      }
+    }
+    return best;
+  }
+
+  const idx = valid.findIndex((p) => p.row === current.row && p.col === current.col);
+  if (idx === -1) return valid[0];
+  const nextIdx = (idx + direction + valid.length) % valid.length;
+  return valid[nextIdx];
 }
 
 /**

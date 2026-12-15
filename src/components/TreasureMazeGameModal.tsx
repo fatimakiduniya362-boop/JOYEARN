@@ -54,6 +54,10 @@ import {
   showTreasureMazeRewardedAd,
 } from '../services/treasureMazeAdService';
 
+import {
+  TreasureMazeAnimatedMenuScene,
+} from './TreasureMazeAnimatedMenuScene';
+
 interface TreasureMazeGameModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -76,23 +80,13 @@ type MazeSubModal =
   | 'leaderboard'
   | 'achievements'
   | 'bonus_ad'
+  | 'spin_win'
   | 'settings'
   | 'levels'
   | 'pause'
   | 'skip_ad';
 
-const MENU_ART_SRC = '/assets/aistudio/Treasure_Maze_Escape_Game_Menu_1bf18499.png';
 const GAMEPLAY_ART_SRC = '/assets/aistudio/Treasure_Maze_Escape_Adventure_d8eb6bec.png';
-
-const AMBIENT_SPARKLES = [
-  { top: '18%', left: '12%', delay: '0s', size: 5, color: '#fde047' },
-  { top: '26%', left: '41%', delay: '0.7s', size: 6, color: '#fef08a' },
-  { top: '36%', left: '22%', delay: '1.4s', size: 4, color: '#7dd3fc' },
-  { top: '54%', left: '53%', delay: '0.4s', size: 5, color: '#fde047' },
-  { top: '48%', left: '84%', delay: '1.1s', size: 5, color: '#c4b5fd' },
-  { top: '69%', left: '72%', delay: '1.9s', size: 4, color: '#fde047' },
-  { top: '29%', left: '89%', delay: '2.2s', size: 4, color: '#7dd3fc' },
-];
 
 function getMidnightCountdownString(now: Date = new Date()): string {
   const nextMidnight = new Date(
@@ -150,6 +144,8 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
   const [chestOpenFlashId, setChestOpenFlashId] = useState<string | null>(null);
   const [levelTransitioning, setLevelTransitioning] = useState(false);
   const [pickupCallout, setPickupCallout] = useState<{ text: string; id: number } | null>(null);
+  const [spinAngle, setSpinAngle] = useState(0);
+  const [spinningWheel, setSpinningWheel] = useState(false);
 
   const sessionWinsRef = useRef(0);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -662,487 +658,44 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
         </div>
       )}
 
-      {/* Portrait Mobile Container — No Bottom Nav Bar */}
-      <div className="w-full max-w-[430px] h-full max-h-[932px] relative flex flex-col overflow-hidden bg-gradient-to-b from-[#07153f] via-[#131854] to-[#1a0f44] shadow-[0_0_50px_rgba(0,0,0,0.85)]">
+      {/* Adaptive Game Viewport Container — No Bottom Nav Bar */}
+      <div
+        className={
+          screen === 'menu'
+            ? 'w-full h-full relative flex flex-col overflow-hidden'
+            : 'w-full max-w-[430px] h-full max-h-[932px] relative flex flex-col overflow-hidden bg-gradient-to-b from-[#07153f] via-[#131854] to-[#1a0f44] shadow-[0_0_50px_rgba(0,0,0,0.85)]'
+        }
+      >
         {/* ================================================================= */}
-        {/* SCREEN 1: MAIN MENU (EXACT REFERENCE VISUAL MATCH)                */}
+        {/* SCREEN 1: ANIMATED MAIN MENU (EXACT REFERENCE VISUAL MATCH)       */}
         {/* ================================================================= */}
         {screen === 'menu' && (
-          <div className="relative flex-1 flex flex-col justify-between overflow-hidden">
-            {/* Bottom Crystal & Stone Floor Artwork Layer */}
-            <div
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-[28%] z-0"
-              style={{
-                backgroundImage: `url('${MENU_ART_SRC}')`,
-                backgroundSize: '100% auto',
-                backgroundPosition: 'bottom center',
-                backgroundRepeat: 'no-repeat',
-              }}
-            />
-
-            {/* Subtle Crystal Glow Shimmer Overlays */}
-            {!effectiveReducedMotion && (
-              <>
-                <div
-                  className="pointer-events-none absolute bottom-[6%] left-[3%] w-16 h-16 rounded-full bg-fuchsia-400/25 blur-xl animate-maze-crystal z-0"
-                  aria-hidden="true"
-                />
-                <div
-                  className="pointer-events-none absolute bottom-[6%] right-[3%] w-16 h-16 rounded-full bg-cyan-400/25 blur-xl animate-maze-crystal z-0"
-                  style={{ animationDelay: '1.1s' }}
-                  aria-hidden="true"
-                />
-              </>
-            )}
-
-            {/* Ambient Magical Fireflies */}
-            {!effectiveReducedMotion && (
-              <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden" aria-hidden="true">
-                {AMBIENT_SPARKLES.map((sp, i) => (
-                  <span
-                    key={i}
-                    className="absolute rounded-full animate-maze-sparkle"
-                    style={{
-                      top: sp.top,
-                      left: sp.left,
-                      width: `${sp.size}px`,
-                      height: `${sp.size}px`,
-                      backgroundColor: sp.color,
-                      boxShadow: `0 0 8px ${sp.color}`,
-                      animationDelay: sp.delay,
-                    }}
-                  />
-                ))}
-              </div>
-            )}
-
-            {/* --------------------------------------------------------------- */}
-            {/* TOP ARTWORK HERO (Explorer + Glowing Key + Wooden Crown Sign    */}
-            {/* + Purple Ribbon + Stone Ruins Archway + Top Navigation Header)  */}
-            {/* --------------------------------------------------------------- */}
-            <div
-              className="relative w-full aspect-[941/696] shrink-0 z-10 overflow-hidden"
-              style={{
-                backgroundImage: `url('${MENU_ART_SRC}')`,
-                backgroundSize: '100% auto',
-                backgroundPosition: 'top center',
-                backgroundRepeat: 'no-repeat',
-              }}
-            >
-              {/* Soft Animated Light Overlays on Hero Artwork */}
-              {!effectiveReducedMotion && (
-                <>
-                  {/* Golden Key Glow Halo */}
-                  <div
-                    className="pointer-events-none absolute top-[14%] left-[34%] w-[12%] h-[22%] rounded-full bg-amber-300/35 blur-md animate-maze-key-glow"
-                    aria-hidden="true"
-                  />
-                  {/* Left & Right Castle Torches Glow */}
-                  <div
-                    className="pointer-events-none absolute top-[69%] left-[42%] w-[7%] h-[12%] rounded-full bg-amber-400/45 blur-md animate-maze-torch"
-                    aria-hidden="true"
-                  />
-                  <div
-                    className="pointer-events-none absolute top-[72%] left-[90%] w-[7%] h-[12%] rounded-full bg-amber-400/45 blur-md animate-maze-torch"
-                    style={{ animationDelay: '0.8s' }}
-                    aria-hidden="true"
-                  />
-                  {/* Glowing Archway Portal Aura */}
-                  <div
-                    className="pointer-events-none absolute top-[74%] left-[63%] w-[15%] h-[19%] rounded-t-full bg-amber-300/30 blur-lg animate-maze-torch"
-                    style={{ animationDelay: '0.4s' }}
-                    aria-hidden="true"
-                  />
-                </>
-              )}
-
-              {/* Interactive Top Bar Overlay (Preserves Exact Reference Spacing) */}
-              {/* 1. Back Button (<) */}
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Back to JoyEarn"
-                className="absolute top-[3.4%] left-[2.2%] w-[10.4%] h-[12.8%] rounded-full flex items-center justify-center active:scale-90 transition-transform duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
-              >
-                <span className="sr-only">Back</span>
-              </button>
-
-              {/* 2. Dynamic Coin Balance Pill + Green (+) Button */}
-              <div
-                onClick={() => {
-                  setAdFeedback(null);
-                  setSubModal('bonus_ad');
-                }}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    setAdFeedback(null);
-                    setSubModal('bonus_ad');
-                  }
-                }}
-                aria-label="Treasure Coins Balance — Watch Ad for Bonus"
-                className="absolute top-[4.4%] left-[53%] w-[32.2%] h-[10.4%] rounded-full bg-gradient-to-b from-[#3d1c91] via-[#260e68] to-[#1a084a] border-[1.5px] border-[#8273ff] shadow-[0_3px_10px_rgba(7,2,30,0.75),inset_0_1px_1px_rgba(255,255,255,0.35)] flex items-center justify-between pl-1 pr-0.5 cursor-pointer active:scale-95 transition-transform duration-150"
-              >
-                {/* Gold Star Coin Icon */}
-                <span className="w-6 h-6 rounded-full bg-gradient-to-b from-[#ffe96e] via-[#ffb81c] to-[#d97706] border border-[#fff5b8] flex items-center justify-center shadow-xs shrink-0">
-                  <Star className="w-3.5 h-3.5 text-[#9a4800] fill-[#fff4a8]" />
-                </span>
-                <span className="text-white font-black text-[13px] tracking-tight tabular-nums drop-shadow-xs px-1 truncate">
-                  {profile.coins.toLocaleString()}
-                </span>
-                {/* Glossy Green Plus (+) Circle */}
-                <span className="w-6 h-6 rounded-full bg-gradient-to-b from-[#49f36f] to-[#0ca92e] border border-[#b4ffbf] flex items-center justify-center text-white font-black text-base leading-none shadow-[0_0_8px_rgba(34,197,94,0.6)] shrink-0">
-                  +
-                </span>
-              </div>
-
-              {/* 3. Settings Gear Button */}
-              <button
-                type="button"
-                onClick={() => setSubModal('settings')}
-                aria-label="Game Settings"
-                className="absolute top-[3.4%] right-[2.2%] w-[10.4%] h-[12.8%] rounded-full flex items-center justify-center active:scale-90 transition-transform duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
-              >
-                <span className="sr-only">Settings</span>
-              </button>
-            </div>
-
-            {/* --------------------------------------------------------------- */}
-            {/* MIDDLE STACK: STATS ROW, DAILY TASKS PANEL, 4 ACTION BUTTONS    */}
-            {/* --------------------------------------------------------------- */}
-            <div className="relative z-10 flex-1 flex flex-col justify-between px-3 pb-2.5 -mt-2 min-h-0">
-              {/* Row 1: Levels | Best Score | Rewards */}
-              <div className="grid grid-cols-3 gap-2">
-                {/* Levels (120+) */}
-                <button
-                  type="button"
-                  onClick={() => setSubModal('levels')}
-                  className="rounded-[15px] border-[1.5px] border-[#786fff]/85 bg-gradient-to-b from-[#4e26ac]/95 via-[#321576]/95 to-[#210b54]/95 px-2 py-2 flex items-center gap-1.5 shadow-[0_6px_14px_rgba(6,2,28,0.75),inset_0_1px_1px_rgba(255,255,255,0.35)] active:scale-95 transition-transform duration-150 text-left"
-                >
-                  {/* Gamepad Icon */}
-                  <svg viewBox="0 0 36 36" className="w-8 h-8 shrink-0 drop-shadow" aria-hidden="true">
-                    <path
-                      d="M9 12c-3.5 0-6 3.2-6 7.5 0 3.2 1.8 5.2 4 4.5 1.8-.6 3-2.5 4.8-2.5h12.4c1.8 0 3 1.9 4.8 2.5 2.2.7 4-1.3 4-4.5 0-4.3-2.5-7.5-6-7.5H9z"
-                      fill="url(#mazeGamepadGrad)"
-                      stroke="#e9d5ff"
-                      strokeWidth="1.5"
-                    />
-                    <defs>
-                      <linearGradient id="mazeGamepadGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#c4b5fd" />
-                        <stop offset="100%" stopColor="#7c3aed" />
-                      </linearGradient>
-                    </defs>
-                    <path d="M10 15.5v5M7.5 18h5" stroke="#2e1065" strokeWidth="2" strokeLinecap="round" />
-                    <circle cx="24.5" cy="16.5" r="1.4" fill="#fef08a" />
-                    <circle cx="27" cy="19" r="1.4" fill="#67e8f9" />
-                  </svg>
-                  <div className="min-w-0 leading-tight">
-                    <div className="text-[11px] font-bold text-white/95 truncate">Levels</div>
-                    <div className="text-[15px] font-black text-[#ffd84d] drop-shadow-xs tabular-nums">
-                      120+
-                    </div>
-                  </div>
-                </button>
-
-                {/* Best Score */}
-                <button
-                  type="button"
-                  onClick={() => setSubModal('leaderboard')}
-                  className="rounded-[15px] border-[1.5px] border-[#786fff]/85 bg-gradient-to-b from-[#4e26ac]/95 via-[#321576]/95 to-[#210b54]/95 px-2 py-2 flex items-center gap-1.5 shadow-[0_6px_14px_rgba(6,2,28,0.75),inset_0_1px_1px_rgba(255,255,255,0.35)] active:scale-95 transition-transform duration-150 text-left"
-                >
-                  {/* Gold Trophy Icon */}
-                  <svg viewBox="0 0 36 36" className="w-8 h-8 shrink-0 drop-shadow" aria-hidden="true">
-                    <path
-                      d="M11 7h14v9c0 4.5-3.1 7.5-7 7.5s-7-3-7-7.5V7z"
-                      fill="url(#mazeTrophyGold)"
-                      stroke="#fef9c3"
-                      strokeWidth="1.2"
-                    />
-                    <path d="M11 9H7.5c0 4.5 2 6.5 3.5 6.8M25 9h3.5c0 4.5-2 6.5-3.5 6.8" fill="none" stroke="#fbbf24" strokeWidth="2" />
-                    <path d="M15.5 23.5h5v3.5h-5zM12 27h12v3H12z" fill="#f59e0b" stroke="#fef08a" strokeWidth="1" />
-                    <defs>
-                      <linearGradient id="mazeTrophyGold" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#fef08a" />
-                        <stop offset="100%" stopColor="#d97706" />
-                      </linearGradient>
-                    </defs>
-                  </svg>
-                  <div className="min-w-0 leading-tight">
-                    <div className="text-[11px] font-bold text-white/95 truncate">Best Score</div>
-                    <div className="text-[15px] font-black text-[#ffd84d] tabular-nums drop-shadow-xs truncate">
-                      {profile.bestScore.toLocaleString()}
-                    </div>
-                  </div>
-                </button>
-
-                {/* Rewards */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAdFeedback(null);
-                    setSubModal('bonus_ad');
-                  }}
-                  className="rounded-[15px] border-[1.5px] border-[#786fff]/85 bg-gradient-to-b from-[#4e26ac]/95 via-[#321576]/95 to-[#210b54]/95 px-2 py-2 flex items-center gap-1.5 shadow-[0_6px_14px_rgba(6,2,28,0.75),inset_0_1px_1px_rgba(255,255,255,0.35)] active:scale-95 transition-transform duration-150 text-left"
-                >
-                  {/* Red & Gold Gift Box */}
-                  <svg viewBox="0 0 36 36" className="w-8 h-8 shrink-0 drop-shadow" aria-hidden="true">
-                    <rect x="7" y="15" width="22" height="15" rx="2.5" fill="#e11d48" stroke="#fecdd3" strokeWidth="1.2" />
-                    <rect x="5.5" y="11.5" width="25" height="5" rx="1.5" fill="#f43f5e" stroke="#ffe4e6" strokeWidth="1.2" />
-                    <rect x="16" y="11.5" width="4" height="18.5" fill="#fde047" />
-                    <path d="M18 11.5c-2.5-3.5-6.5-3-6.5-.5s4 1 6.5.5zm0 0c2.5-3.5 6.5-3 6.5-.5s-4 1-6.5.5z" fill="#fde047" stroke="#ca8a04" strokeWidth="0.9" />
-                  </svg>
-                  <div className="min-w-0 leading-tight">
-                    <div className="text-[11px] font-bold text-white/95 truncate">Rewards</div>
-                    <div className="text-[11px] font-black text-white leading-tight truncate">
-                      Up to 500 Pts
-                    </div>
-                  </div>
-                </button>
-              </div>
-
-              {/* Row 2: Daily Tasks Panel */}
-              <div className="rounded-[18px] border-2 border-[#6e64ff]/90 bg-gradient-to-b from-[#46209e]/95 via-[#2e1370]/95 to-[#1f0a50]/95 p-2.5 shadow-[0_10px_24px_rgba(6,2,28,0.82),inset_0_1px_1px_rgba(255,255,255,0.35)]">
-                {/* Daily Tasks Header */}
-                <div className="flex items-center justify-between gap-2 px-0.5 mb-2">
-                  <div className="flex items-center gap-2">
-                    {/* Calendar Icon */}
-                    <svg viewBox="0 0 28 28" className="w-6 h-6 shrink-0" aria-hidden="true">
-                      <rect x="3" y="5" width="22" height="20" rx="4" fill="#f8fafc" stroke="#cbd5e1" strokeWidth="1.2" />
-                      <path d="M3 9a4 4 0 014-4h14a4 4 0 014 4v2H3V9z" fill="#ef4444" />
-                      <rect x="7" y="13.5" width="3.5" height="3.5" rx="0.8" fill="#60a5fa" />
-                      <rect x="12.2" y="13.5" width="3.5" height="3.5" rx="0.8" fill="#60a5fa" />
-                      <rect x="17.5" y="13.5" width="3.5" height="3.5" rx="0.8" fill="#f97316" />
-                      <rect x="7" y="18.5" width="3.5" height="3.5" rx="0.8" fill="#34d399" />
-                      <rect x="12.2" y="18.5" width="3.5" height="3.5" rx="0.8" fill="#f97316" />
-                    </svg>
-                    <span className="text-white font-black text-[15px] tracking-tight drop-shadow-xs">
-                      Daily Tasks
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    {/* Gold Clock Icon */}
-                    <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
-                      <circle cx="12" cy="12" r="9.5" fill="#1e0b4e" stroke="#facc15" strokeWidth="2.2" />
-                      <path d="M12 7v5.2l3.5 2" stroke="#facc15" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
-                    <span className="text-[#ffd84d] font-extrabold text-[12px] tabular-nums">
-                      Reset in: {countdown}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Inner Task Progress Row */}
-                <div className="rounded-[14px] bg-[#1b0948]/95 border border-[#6a52dc]/80 px-2.5 py-2 flex items-center gap-2.5 shadow-inner">
-                  {/* Glowing Treasure Chest Icon (tap opens Ad-Gated Daily Reward!) */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAdFeedback(null);
-                      setSubModal('bonus_ad');
-                    }}
-                    title="Daily Treasure Reward"
-                    className={`w-12 h-12 rounded-xl bg-gradient-to-b from-[#3b1c86] to-[#230c57] border border-[#7c66f2]/80 flex items-center justify-center shrink-0 shadow-md active:scale-95 transition-transform duration-150 ${
-                      !effectiveReducedMotion ? 'animate-maze-chest-glow' : ''
-                    }`}
-                  >
-                    <svg viewBox="0 0 40 40" className="w-9 h-9" aria-hidden="true">
-                      <rect x="5" y="16" width="30" height="17" rx="3" fill="#b45309" stroke="#fde047" strokeWidth="1.8" />
-                      <path d="M5 17c0-6 5-9 15-9s15 3 15 9H5z" fill="#d97706" stroke="#fef08a" strokeWidth="1.8" />
-                      <rect x="11" y="9" width="3" height="24" fill="#fbbf24" />
-                      <rect x="26" y="9" width="3" height="24" fill="#fbbf24" />
-                      <rect x="17" y="15" width="6" height="7" rx="1.5" fill="#fef08a" stroke="#92400e" strokeWidth="1.2" />
-                      <circle cx="20" cy="18.5" r="1.3" fill="#451a03" />
-                    </svg>
-                  </button>
-
-                  {/* Title + Animated Green Progress Bar */}
-                  <div className="flex-1 min-w-0">
-                    <div className="text-white font-extrabold text-[13px] truncate leading-tight">
-                      {activeMenuTask.title}
-                    </div>
-                    <div className="mt-1.5 h-[19px] rounded-full bg-[#10052e] border border-[#654cd0] relative overflow-hidden flex items-center justify-center">
-                      <div
-                        className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-[#2fe859] via-[#1bd446] to-[#11b538] transition-all duration-500 ease-out"
-                        style={{ width: `${taskProgressPct}%` }}
-                      />
-                      <span className="relative z-10 text-white font-black text-[11px] tabular-nums drop-shadow">
-                        {activeMenuTask.currentProgress} / {activeMenuTask.targetProgress}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Coin Reward + Go/Claim Button */}
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <div className="flex items-center gap-1">
-                      <span className="w-5 h-5 rounded-full bg-gradient-to-b from-[#ffe868] to-[#e08900] border border-[#fff4ad] flex items-center justify-center shadow-xs">
-                        <Star className="w-3 h-3 text-[#8a3e00] fill-[#fff5b8]" />
-                      </span>
-                      <span className="text-white font-black text-[13px] tabular-nums">
-                        +{activeMenuTask.rewardPoints}
-                      </span>
-                    </div>
-
-                    {activeMenuTask.status === 'ready_to_claim' ? (
-                      <button
-                        type="button"
-                        onClick={() => onClaimGameTask?.(activeMenuTask.id)}
-                        className="h-[34px] px-3 rounded-full bg-gradient-to-b from-[#49f36f] to-[#0ca92e] border-2 border-[#b4ffbf] text-white font-black text-xs shadow-[0_0_12px_rgba(34,197,94,0.6)] active:scale-95 transition-transform duration-150"
-                      >
-                        Claim
-                      </button>
-                    ) : activeMenuTask.status === 'claimed' ? (
-                      <span className="h-[34px] px-2.5 rounded-full bg-emerald-600/80 border border-emerald-300 text-white font-black text-xs inline-flex items-center gap-1">
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Done
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => startMazeLevel(profile.highestUnlockedLevel)}
-                        className="h-[34px] min-w-[54px] px-3 rounded-full bg-gradient-to-b from-[#55cbff] via-[#1c82ff] to-[#0b49dc] border-[1.5px] border-[#9ee6ff] text-white font-black text-[13px] shadow-[0_0_14px_rgba(40,162,255,0.6)] active:scale-95 transition-transform duration-150"
-                      >
-                        Go
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Row 3: 4 Action Buttons */}
-              <div className="grid grid-cols-4 gap-2">
-                {/* 1. Game Rules */}
-                <button
-                  type="button"
-                  onClick={() => setSubModal('rules')}
-                  className="rounded-[16px] border-[1.5px] border-[#7f74ff]/90 bg-gradient-to-b from-[#5b2ec2]/95 via-[#3a1a86]/95 to-[#250d5d]/95 py-2 px-1 flex flex-col items-center justify-center gap-1 shadow-[0_6px_14px_rgba(6,2,28,0.8),inset_0_1px_1px_rgba(255,255,255,0.4)] active:scale-95 transition-transform duration-150"
-                >
-                  <svg viewBox="0 0 40 40" className="w-9 h-9 drop-shadow" aria-hidden="true">
-                    <path d="M8 10c4-2 8-1 12 0s8 2 12 0v20c-4 2-8 1-12 0s-8-2-12 0V10z" fill="#fde68a" stroke="#b45309" strokeWidth="1.6" />
-                    <path d="M12 18c4-3 9 5 14 2" fill="none" stroke="#92400e" strokeWidth="1.8" strokeDasharray="2.5 2.5" strokeLinecap="round" />
-                    <path d="M12 14l4 4m0-4l-4 4" stroke="#ef4444" strokeWidth="2.2" strokeLinecap="round" />
-                    <circle cx="27" cy="21" r="2.2" fill="#22c55e" />
-                  </svg>
-                  <span className="text-[10.5px] font-extrabold text-white leading-[1.15] text-center">
-                    Game
-                    <br />
-                    Rules
-                  </span>
-                </button>
-
-                {/* 2. Leaderboard */}
-                <button
-                  type="button"
-                  onClick={() => setSubModal('leaderboard')}
-                  className="rounded-[16px] border-[1.5px] border-[#7f74ff]/90 bg-gradient-to-b from-[#5b2ec2]/95 via-[#3a1a86]/95 to-[#250d5d]/95 py-2 px-1 flex flex-col items-center justify-center gap-1 shadow-[0_6px_14px_rgba(6,2,28,0.8),inset_0_1px_1px_rgba(255,255,255,0.4)] active:scale-95 transition-transform duration-150"
-                >
-                  <svg viewBox="0 0 40 40" className="w-9 h-9 drop-shadow" aria-hidden="true">
-                    <path
-                      d="M7 27l-2-13 9 6 6-10 6 10 9-6-2 13H7z"
-                      fill="url(#mazeCrownGrad)"
-                      stroke="#fef9c3"
-                      strokeWidth="1.4"
-                      strokeLinejoin="round"
-                    />
-                    <rect x="7" y="27" width="26" height="4" rx="1.5" fill="#f59e0b" stroke="#fef08a" strokeWidth="1" />
-                    <circle cx="20" cy="8.5" r="2" fill="#fef08a" />
-                    <circle cx="5" cy="13" r="1.6" fill="#fef08a" />
-                    <circle cx="35" cy="13" r="1.6" fill="#fef08a" />
-                    <defs>
-                      <linearGradient id="mazeCrownGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#fef08a" />
-                        <stop offset="100%" stopColor="#d97706" />
-                      </linearGradient>
-                    </defs>
-                  </svg>
-                  <span className="text-[10.5px] font-extrabold text-white leading-[1.15] text-center">
-                    Leaderboard
-                  </span>
-                </button>
-
-                {/* 3. Achievements */}
-                <button
-                  type="button"
-                  onClick={() => setSubModal('achievements')}
-                  className="rounded-[16px] border-[1.5px] border-[#7f74ff]/90 bg-gradient-to-b from-[#5b2ec2]/95 via-[#3a1a86]/95 to-[#250d5d]/95 py-2 px-1 flex flex-col items-center justify-center gap-1 shadow-[0_6px_14px_rgba(6,2,28,0.8),inset_0_1px_1px_rgba(255,255,255,0.4)] active:scale-95 transition-transform duration-150"
-                >
-                  <svg viewBox="0 0 40 40" className="w-9 h-9 drop-shadow" aria-hidden="true">
-                    <path d="M14 23l-3 12 6-3 3 3V23z" fill="#ef4444" stroke="#fecaca" strokeWidth="1" />
-                    <path d="M26 23l3 12-6-3-3 3V23z" fill="#dc2626" stroke="#fecaca" strokeWidth="1" />
-                    <circle cx="20" cy="16" r="10.5" fill="url(#mazeMedalGold)" stroke="#fef9c3" strokeWidth="1.6" />
-                    <path d="M20 9.5l2 4.1 4.5.6-3.2 3.1.8 4.4-4.1-2.1-4.1 2.1.8-4.4-3.2-3.1 4.5-.6z" fill="#fff7cc" />
-                    <defs>
-                      <linearGradient id="mazeMedalGold" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#fef08a" />
-                        <stop offset="100%" stopColor="#d97706" />
-                      </linearGradient>
-                    </defs>
-                  </svg>
-                  <span className="text-[10.5px] font-extrabold text-white leading-[1.15] text-center">
-                    Achievements
-                  </span>
-                </button>
-
-                {/* 4. Watch Ad & Earn Bonus */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAdFeedback(null);
-                    setSubModal('bonus_ad');
-                  }}
-                  className="rounded-[16px] border-[1.5px] border-[#7f74ff]/90 bg-gradient-to-b from-[#5b2ec2]/95 via-[#3a1a86]/95 to-[#250d5d]/95 py-2 px-1 flex flex-col items-center justify-center gap-1 shadow-[0_6px_14px_rgba(6,2,28,0.8),inset_0_1px_1px_rgba(255,255,255,0.4)] active:scale-95 transition-transform duration-150"
-                >
-                  <svg viewBox="0 0 40 40" className="w-9 h-9 drop-shadow" aria-hidden="true">
-                    <rect x="6" y="15" width="24" height="17" rx="2.5" fill="#1e293b" stroke="#cbd5e1" strokeWidth="1.2" />
-                    <path d="M6 15l2-6 22-4 2 6-26 4z" fill="#f8fafc" stroke="#475569" strokeWidth="1" />
-                    <path d="M10 9.5l3 4M17 8.2l3 4M24 6.8l3 4" stroke="#1e293b" strokeWidth="2.5" />
-                    <path d="M15 20l9 4-9 4v-8z" fill="#ffffff" />
-                    <circle cx="30" cy="27" r="6" fill="#0ea5e9" stroke="#e0f2fe" strokeWidth="1.4" />
-                    <path d="M28.5 24.5l4.5 2.5-4.5 2.5v-5z" fill="#ffffff" />
-                  </svg>
-                  <span className="text-[9.5px] font-extrabold text-white leading-[1.12] text-center">
-                    Watch Ad
-                    <br />
-                    &amp; Earn Bonus
-                  </span>
-                </button>
-              </div>
-
-              {/* Row 4: Large Gold Play Now CTA */}
-              <div className="pt-1 pb-2 flex justify-center">
-                <button
-                  type="button"
-                  onClick={() => startMazeLevel(profile.highestUnlockedLevel)}
-                  className={`w-[78%] h-[54px] rounded-full bg-gradient-to-b from-[#ffe975] via-[#ffbf18] to-[#e47900] border-[3px] border-[#fff5b3] shadow-[0_8px_22px_rgba(255,180,0,0.48),0_4px_0_#9b4800] flex items-center justify-center gap-2.5 active:scale-95 transition-transform duration-150 ${
-                    !effectiveReducedMotion ? 'animate-maze-cta-pulse' : ''
-                  }`}
-                >
-                  <span
-                    className="w-7 h-7 flex items-center justify-center"
-                    aria-hidden="true"
-                  >
-                    <svg viewBox="0 0 28 28" className="w-7 h-7 drop-shadow">
-                      <path
-                        d="M7 4.5l16 9.5-16 9.5V4.5z"
-                        fill="#4118a8"
-                        stroke="#c4b5fd"
-                        strokeWidth="1.4"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  </span>
-                  <span
-                    className="text-[24px] font-black tracking-tight text-[#33128d]"
-                    style={{ textShadow: '0 1px 0 rgba(255,255,255,0.75)' }}
-                  >
-                    Play Now
-                  </span>
-                </button>
-              </div>
-            </div>
-          </div>
+          <TreasureMazeAnimatedMenuScene
+            playerName={userName}
+            bestScore={profile.bestScore}
+            coins={profile.coins}
+            heartsLabel="5"
+            reducedMotion={effectiveReducedMotion}
+            onPlay={() => startMazeLevel(profile.highestUnlockedLevel)}
+            onOpenLevels={() => setSubModal('levels')}
+            onOpenCoinsBonus={() => {
+              setAdFeedback(null);
+              setSubModal('bonus_ad');
+            }}
+            onOpenRules={() => setSubModal('rules')}
+            onOpenSettings={() => setSubModal('settings')}
+            onMoreGames={onClose}
+            onDailyRewards={() => {
+              setAdFeedback(null);
+              setSubModal('bonus_ad');
+            }}
+            onSpinAndWin={() => {
+              setAdFeedback(null);
+              setSubModal('spin_win');
+            }}
+            onOpenScore={() => setSubModal('leaderboard')}
+            onOpenRewards={() => setSubModal('achievements')}
+          />
         )}
 
         {/* ================================================================= */}
@@ -1154,13 +707,13 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
               levelTransitioning ? 'opacity-65' : 'opacity-100'
             }`}
           >
-            {/* Bottom Crystal & Stone Floor Artwork Layer */}
+            {/* Bottom Crystal & Stone Floor Artwork Layer (cropped below baked buttons) */}
             <div
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-[14%] z-0"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-[5.5%] z-0 opacity-90"
               style={{
                 backgroundImage: `url('${GAMEPLAY_ART_SRC}')`,
                 backgroundSize: '100% auto',
-                backgroundPosition: 'bottom center',
+                backgroundPosition: '50% 99%',
                 backgroundRepeat: 'no-repeat',
               }}
             />
@@ -1792,8 +1345,9 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                 <h2 className="text-base font-black text-amber-300">
                   {subModal === 'rules' && 'Game Rules & Rewards'}
                   {subModal === 'leaderboard' && 'Maze Leaderboard'}
-                  {subModal === 'achievements' && 'Achievements'}
+                  {subModal === 'achievements' && 'Achievements & Rewards'}
                   {subModal === 'bonus_ad' && 'Daily Reward & Ad Bonus'}
+                  {subModal === 'spin_win' && 'Spin & Win + Daily Tasks'}
                   {subModal === 'settings' && 'Game Settings'}
                   {subModal === 'levels' && `Select Level (${TOTAL_MAZE_LEVELS}+ Mazes)`}
                   {subModal === 'pause' && 'Game Paused'}
@@ -2012,6 +1566,125 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                             : 'Watch Ad & Earn Bonus'}
                         </span>
                       </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* 4B. SPIN & WIN + DAILY TASKS (AD-GATED NON-CASH BONUS) */}
+                {subModal === 'spin_win' && (
+                  <div className="space-y-3">
+                    {adFeedback && (
+                      <div
+                        className={`rounded-2xl p-3 border flex items-start gap-2 ${
+                          adFeedback.tone === 'success'
+                            ? 'bg-emerald-950/70 border-emerald-400 text-emerald-100'
+                            : 'bg-rose-950/70 border-rose-400 text-rose-100'
+                        }`}
+                      >
+                        {adFeedback.tone === 'success' ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                        )}
+                        <span className="leading-snug font-semibold">{adFeedback.text}</span>
+                      </div>
+                    )}
+
+                    {/* Spin Wheel Visual */}
+                    <div className="rounded-2xl bg-[#1c0a4a] border border-pink-400/60 p-4 flex flex-col items-center gap-3 text-center">
+                      <div className="relative w-36 h-36 flex items-center justify-center">
+                        <div className="absolute -top-2 z-10 w-0 h-0 border-l-[9px] border-r-[9px] border-t-[16px] border-l-transparent border-r-transparent border-t-amber-300 drop-shadow" />
+                        <svg
+                          viewBox="0 0 120 120"
+                          className="w-full h-full drop-shadow-xl"
+                          style={{
+                            transform: `rotate(${spinAngle}deg)`,
+                            transition: effectiveReducedMotion
+                              ? 'none'
+                              : 'transform 1.4s cubic-bezier(0.16, 1, 0.3, 1)',
+                          }}
+                          aria-hidden="true"
+                        >
+                          <circle cx="60" cy="60" r="56" fill="#fde047" stroke="#ffffff" strokeWidth="3" />
+                          <path d="M60 60 L60 8 A52 52 0 0 1 105 34 Z" fill="#ec4899" />
+                          <path d="M60 60 L105 34 A52 52 0 0 1 105 86 Z" fill="#38bdf8" />
+                          <path d="M60 60 L105 86 A52 52 0 0 1 60 112 Z" fill="#22c55e" />
+                          <path d="M60 60 L60 112 A52 52 0 0 1 15 86 Z" fill="#f97316" />
+                          <path d="M60 60 L15 86 A52 52 0 0 1 15 34 Z" fill="#8b5cf6" />
+                          <path d="M60 60 L15 34 A52 52 0 0 1 60 8 Z" fill="#eab308" />
+                          <circle cx="60" cy="60" r="14" fill="#fde047" stroke="#78350f" strokeWidth="2.5" />
+                        </svg>
+                      </div>
+                      <p className="text-purple-100 leading-relaxed">
+                        Watch a verified Rewarded Ad to spin for{' '}
+                        <strong className="text-amber-300">
+                          +{TREASURE_MAZE_WATCH_AD_BONUS_COINS} Maze Coins
+                        </strong>{' '}
+                        &amp; <strong className="text-sky-300">+{TREASURE_MAZE_WATCH_AD_BONUS_XP} Non-Cash XP</strong> ({bonusAdsUsedToday}/{TREASURE_MAZE_MAX_BONUS_ADS_PER_DAY} today).
+                      </p>
+                      <button
+                        type="button"
+                        disabled={
+                          adBusy ||
+                          spinningWheel ||
+                          bonusAdsUsedToday >= TREASURE_MAZE_MAX_BONUS_ADS_PER_DAY
+                        }
+                        onClick={async () => {
+                          setSpinningWheel(true);
+                          setSpinAngle((prev) => prev + 720 + Math.floor(Math.random() * 240));
+                          await handleAdGatedBonusClaim('watch_ad_bonus');
+                          setSpinningWheel(false);
+                        }}
+                        className="w-full py-2.5 rounded-full bg-gradient-to-b from-[#f472b6] to-[#be185d] border border-[#fbcfe8] text-white font-black text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-transform disabled:opacity-55"
+                      >
+                        <PlayCircle className="w-4 h-4" />
+                        <span>
+                          {adBusy || spinningWheel
+                            ? 'Verifying AdMob Spin...'
+                            : bonusAdsUsedToday >= TREASURE_MAZE_MAX_BONUS_ADS_PER_DAY
+                            ? 'Daily Spin Limit Reached'
+                            : 'Watch Ad & Spin Wheel'}
+                        </span>
+                      </button>
+                    </div>
+
+                    {/* Daily Tasks Tracker */}
+                    <div className="rounded-2xl bg-[#1b0a47] border border-[#6852d8]/70 p-3 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="font-black text-white text-sm">Daily Tasks</span>
+                        <span className="text-[11px] font-bold text-amber-300 tabular-nums">
+                          Reset in: {countdown}
+                        </span>
+                      </div>
+                      <div className="text-xs font-bold text-purple-100">{activeMenuTask.title}</div>
+                      <div className="h-4 rounded-full bg-[#10052e] border border-[#654cd0] relative overflow-hidden flex items-center justify-center">
+                        <div
+                          className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-[#2fe859] to-[#11b538] transition-all duration-300"
+                          style={{ width: `${taskProgressPct}%` }}
+                        />
+                        <span className="relative z-10 text-[10px] font-black text-white tabular-nums">
+                          {activeMenuTask.currentProgress} / {activeMenuTask.targetProgress}
+                        </span>
+                      </div>
+                      <div className="flex justify-end">
+                        {activeMenuTask.status === 'ready_to_claim' ? (
+                          <button
+                            type="button"
+                            onClick={() => onClaimGameTask?.(activeMenuTask.id)}
+                            className="px-4 py-1.5 rounded-full bg-emerald-500 text-white font-black text-xs active:scale-95"
+                          >
+                            Claim +{activeMenuTask.rewardPoints}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => startMazeLevel(profile.highestUnlockedLevel)}
+                            className="px-4 py-1.5 rounded-full bg-sky-500 text-white font-black text-xs active:scale-95"
+                          >
+                            Play Level
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )}

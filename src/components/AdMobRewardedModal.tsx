@@ -208,22 +208,20 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
               </span>
             </button>
 
-            {(format === 'rewarded_interstitial' || lastOutcomeStatus === 'unavailable' || lastOutcomeStatus === 'dismissed_no_reward') && (
-              <button
-                type="button"
-                onClick={onClose}
-                disabled={isLoadingAd}
-                className="w-full py-2.5 rounded-xl font-bold text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 tap-bounce disabled:opacity-50"
-              >
-                {lastOutcomeStatus
-                  ? seniorMode
-                    ? 'بغیر اشتہار جاری رکھیں'
-                    : 'Continue Without Ad'
-                  : seniorMode
-                  ? 'نہیں، واپس جائیں (Decline)'
-                  : 'Decline / No Thanks'}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isLoadingAd}
+              className="w-full py-2.5 rounded-xl font-bold text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 tap-bounce disabled:opacity-50"
+            >
+              {lastOutcomeStatus
+                ? seniorMode
+                  ? 'بغیر اشتہار جاری رکھیں'
+                  : 'Continue Without Ad'
+                : seniorMode
+                ? 'نہیں، بغیر اشتہار جاری رکھیں'
+                : 'Decline / Continue Without Ad'}
+            </button>
           </div>
         ) : (
           <div className="space-y-4 py-2">

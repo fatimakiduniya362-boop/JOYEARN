@@ -77,16 +77,16 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({ onClose,
           <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl space-y-2">
             <h4 className="font-extrabold text-amber-900 flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-amber-600" />
-              4. Rewards & Wallet Policy (JoyPoints)
+              4. JoyPoints Loyalty Perks &amp; Legacy Balances
             </h4>
             <p className="text-amber-900 font-bold">
-              Points have no fixed cash value. Rewards are calculated from the real revenue received for each month, are reviewed manually, may be zero in some months and are not guaranteed.
+              Ongoing JoyPoints earned from learning, quizzes, and verified tasks are non-cash digital loyalty points with no fixed cash value.
             </p>
             <p className="text-slate-700 text-[11px] font-semibold leading-relaxed">
-              Points have no fixed cash value. Minimum withdrawal thresholds and supported payment methods are managed in wallet settings.
+              JoyPoints may be redeemed in the JoyPoints Loyalty Perks Store (in-app themes, badges, avatar frames, and study packs). Watching ads never grants wallet points or cash ($0.00).
             </p>
             <p className="text-slate-600 text-[11px] leading-relaxed">
-              JoyPoints are awarded for completing educational quizzes, viewing family-safe learning curriculum, and consistent daily study habits. After each month is published, qualifying shares are credited to your approved balance capped at $0.002 per point. Amounts may be very small. Points may also be used in-app to unlock learning themes, avatars, and badges.
+              Existing legacy USD wallet balances (10,000 legacy eligible points = $1.00 USD; minimum $100.00 USD withdrawal with manual verification) remain safely preserved and are never wiped.
             </p>
           </div>
 
@@ -107,21 +107,21 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({ onClose,
               6. Account & Data Deletion (Play Policy)
             </h4>
             <p>
-              Users may permanently delete their account and associated data directly inside Settings via the &quot;Delete My Account &amp; Personal Data&quot; option, or via our web deletion portal at:
+              Users may permanently delete their account and associated data directly inside Settings via &quot;Delete My Account &amp; Personal Data&quot;, or without signing in via our public web deletion portal at:
               <br />
               <strong className="text-blue-600">https://joyearn.fatimakiduniya362.workers.dev/delete-account</strong>
               <br />
-              or by emailing: <strong className="text-rose-600">support@joyearn.app</strong>
+              Support &amp; privacy contact: <strong className="text-rose-600">joyearnlearner@gmail.com</strong>
             </p>
           </div>
 
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl space-y-1">
             <h4 className="font-extrabold text-slate-800 flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-              7. Community Vlogs &amp; User-Shared Media Policy
+              7. Family-Friendly UGC, Moderation &amp; Safety
             </h4>
             <p>
-              Signed-in users may share family-friendly YouTube vlog links. By submitting a vlog, you certify that you own the video or have permission to share it, that it is suitable for all ages, and complies with our Community Guidelines. Submissions are limited to 2 per day and 5 pending reviews at once. Every submission is held in review and only approved vlogs appear in public feeds. Any vlog receiving 3 or more community reports is automatically hidden. Sharing or watching vlogs provides zero points, coins, or financial rewards.
+              Signed-in creators may publish family-friendly videos, reels, and vlogs via Camera Studio, Gallery Upload, or verified links only after accepting our Terms of Use and Community Guidelines. Automated keyword filtering assists moderation and is not 100% accurate. Community reports, creator blocking, repeat-offender flagging, and creator appeals protect users across all feeds.
             </p>
           </div>
         </div>

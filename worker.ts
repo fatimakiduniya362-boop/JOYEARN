@@ -29,6 +29,18 @@ import {
   AdPlatformState,
   AdPlatformCaller,
 } from './shared/adPlatformApi';
+import {
+  dispatchLegalComplianceApi,
+  matchPublicLegalHtmlPage,
+  createInitialLegalComplianceState,
+  LegalComplianceState,
+} from './shared/publicLegalPages';
+import {
+  dispatchTaskMarketplaceApi,
+  createInitialTaskMarketplaceState,
+} from './shared/taskMarketplaceApi';
+import type { TaskMarketplaceState } from './shared/taskMarketplaceTypes';
+import { getTradingMarketSnapshot } from './shared/tradingMarketApi';
 
 const FIREBASE_PROJECT_ID = 'gen-lang-client-0919717194';
 const FIREBASE_JWK_URL =
@@ -51,6 +63,7 @@ export interface WorkerEnv {
   FIREBASE_SERVICE_ACCOUNT_JSON?: string;
   FIREBASE_PROJECT_ID?: string;
   FIREBASE_DATABASE_ID?: string;
+  TASK_CALLBACK_HMAC_SECRET?: string;
 }
 
 export interface WorkerExecutionContext {
@@ -72,6 +85,8 @@ export interface WorkerSsvDeps {
 }
 
 const isolateFallbackAdState = new WeakMap<WorkerEnv, AdPlatformState>();
+const isolateFallbackTaskState = new WeakMap<WorkerEnv, TaskMarketplaceState>();
+const isolateFallbackLegalState = new WeakMap<WorkerEnv, LegalComplianceState>();
 
 let cachedFirebaseJwks: { keysByKid: Map<string, JsonWebKey>; expiresAt: number } | null = null;
 
@@ -112,7 +127,7 @@ function buildSsvCorsHeaders(request: Request): Record<string, string> {
   }
   return {
     'Access-Control-Allow-Origin': origin.trim(),
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
@@ -257,7 +272,13 @@ export async function handleAdMobWorkerRequest(
   const projectId = env.FIREBASE_PROJECT_ID || FIREBASE_PROJECT_ID;
   const corsHeaders = buildSsvCorsHeaders(request);
 
-  if ((url.pathname.startsWith('/api/v1/admob/ssv') || url.pathname.startsWith('/api/v1/ads')) && request.method === 'OPTIONS') {
+  if (
+    (url.pathname.startsWith('/api/v1/admob/ssv') ||
+      url.pathname.startsWith('/api/v1/ads') ||
+      url.pathname.startsWith('/api/v1/tasks') ||
+      url.pathname.startsWith('/api/v1/account')) &&
+    request.method === 'OPTIONS'
+  ) {
     return new Response(null, {
       status: 204,
       headers: {
@@ -513,6 +534,136 @@ export async function handleAdMobWorkerRequest(
     if (apiResult) {
       return jsonResponse(apiResult.body, apiResult.status, corsHeaders);
     }
+  }
+
+  // 3c. Genuine Task-Based Revenue Marketplace API
+  if (url.pathname.startsWith('/api/v1/tasks')) {
+    const authHeader = request.headers.get('authorization') || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const verifier = deps?.verifyFirebaseBearerToken || verifyFirebaseBearerJwt;
+    const caller = bearer ? await verifier(bearer, projectId) : null;
+
+    let body: any = undefined;
+    if (request.method === 'POST' || request.method === 'PUT' || request.method === 'PATCH') {
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: 'Invalid JSON request body.' }, 400, corsHeaders);
+      }
+    }
+
+    const query: Record<string, string | undefined> = {};
+    url.searchParams.forEach((v, k) => {
+      query[k] = v;
+    });
+
+    const kvTaskAdapter = {
+      async readState(): Promise<TaskMarketplaceState> {
+        if (env.ADMOB_SSV_KV) {
+          try {
+            const raw = await env.ADMOB_SSV_KV.get('tasks:marketplace_state');
+            if (raw) return { ...createInitialTaskMarketplaceState(), ...JSON.parse(raw) };
+          } catch {}
+        }
+        return isolateFallbackTaskState.get(env) || createInitialTaskMarketplaceState();
+      },
+      async writeState(nextState: TaskMarketplaceState): Promise<void> {
+        isolateFallbackTaskState.set(env, nextState);
+        if (env.ADMOB_SSV_KV) {
+          await env.ADMOB_SSV_KV.put('tasks:marketplace_state', JSON.stringify(nextState));
+        }
+      },
+    };
+
+    const taskCaller = caller
+      ? { uid: caller.uid, email: caller.email ?? null, emailVerified: caller.emailVerified }
+      : null;
+
+    const taskResult = await dispatchTaskMarketplaceApi({
+      pathname: url.pathname,
+      method: request.method,
+      query,
+      body,
+      caller: taskCaller,
+      adapter: kvTaskAdapter,
+      callbackHmacSecret: env.TASK_CALLBACK_HMAC_SECRET,
+    });
+    if (taskResult) {
+      return jsonResponse(taskResult.body, taskResult.status, corsHeaders);
+    }
+  }
+
+  // 3d. Google Play Account Deletion Web Portal API
+  if (url.pathname.startsWith('/api/v1/account/delete-request')) {
+    const authHeader = request.headers.get('authorization') || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const verifier = deps?.verifyFirebaseBearerToken || verifyFirebaseBearerJwt;
+    const caller = bearer ? await verifier(bearer, projectId) : null;
+
+    let body: any = undefined;
+    if (request.method === 'POST' || request.method === 'PUT' || request.method === 'PATCH') {
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: 'Invalid JSON request body.' }, 400, corsHeaders);
+      }
+    }
+
+    const kvLegalAdapter = {
+      async readState(): Promise<LegalComplianceState> {
+        if (env.ADMOB_SSV_KV) {
+          try {
+            const raw = await env.ADMOB_SSV_KV.get('legal:compliance_state');
+            if (raw) return { ...createInitialLegalComplianceState(), ...JSON.parse(raw) };
+          } catch {}
+        }
+        return isolateFallbackLegalState.get(env) || createInitialLegalComplianceState();
+      },
+      async writeState(nextState: LegalComplianceState): Promise<void> {
+        isolateFallbackLegalState.set(env, nextState);
+        if (env.ADMOB_SSV_KV) {
+          await env.ADMOB_SSV_KV.put('legal:compliance_state', JSON.stringify(nextState));
+        }
+      },
+    };
+
+    const legalCaller = caller
+      ? { uid: caller.uid, email: caller.email ?? null, emailVerified: caller.emailVerified }
+      : null;
+
+    const legalResult = await dispatchLegalComplianceApi({
+      pathname: url.pathname,
+      method: request.method,
+      body,
+      caller: legalCaller,
+      adapter: kvLegalAdapter,
+    });
+    if (legalResult) {
+      return jsonResponse(legalResult.body, legalResult.status, corsHeaders);
+    }
+  }
+
+  // Standalone Google Play Policy Public HTML Pages (served directly without requiring client SPA)
+  if (request.method === 'GET') {
+    const legalPage = matchPublicLegalHtmlPage(url.pathname);
+    if (legalPage) {
+      return new Response(legalPage.html, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        },
+      });
+    }
+  }
+
+  // 3e. Public legitimate market candles & FX snapshot for JoyEarn Demo Trading UI
+  if (request.method === 'GET' && url.pathname === '/api/v1/trading/market') {
+    const snapshot = await getTradingMarketSnapshot({
+      symbol: url.searchParams.get('symbol') || undefined,
+      interval: url.searchParams.get('interval') || undefined,
+    });
+    return jsonResponse(snapshot as unknown as Record<string, unknown>, 200, corsHeaders);
   }
 
   // Keep API responses strictly separated from frontend SPA HTML fallback

@@ -477,64 +477,6 @@ export async function fetchUserReportHistory(
 }
 
 
-export interface UserReportHistoryItem {
-  id: string;
-  kind: 'safety_report' | 'support_ticket';
-  title: string;
-  reason: string;
-  status: string;
-  createdAt: string;
-  ownerReply?: string;
-}
-
-export async function fetchUserReportHistory(
-  uid?: string | null
-): Promise<UserReportHistoryItem[]> {
-  const viewerUid = uid || 'guest';
-  const itemsById = new Map<string, UserReportHistoryItem>();
-
-  if (typeof window !== 'undefined') {
-    try {
-      const localReports: UserSafetyReportRecord[] = JSON.parse(
-        localStorage.getItem(USER_REPORTS_KEY) || '[]'
-      );
-      for (const r of localReports) {
-        if (!r?.id) continue;
-        if (viewerUid !== 'guest' && r.reporterUid && r.reporterUid !== viewerUid) continue;
-        itemsById.set(r.id, {
-          id: r.id,
-          kind: 'safety_report',
-          title: r.targetName ? `${r.targetType.toUpperCase()}: ${r.targetName}` : `${r.targetType.toUpperCase()} Report`,
-          reason: r.reason,
-          status: r.status || 'pending_review',
-          createdAt: r.createdAt || new Date().toISOString(),
-        });
-      }
-      const localTickets: SupportTicketRecord[] = JSON.parse(
-        localStorage.getItem(SUPPORT_TICKETS_KEY) || '[]'
-      );
-      for (const t of localTickets) {
-        if (!t?.id) continue;
-        if (viewerUid !== 'guest' && t.uid && t.uid !== viewerUid) continue;
-        itemsById.set(t.id, {
-          id: t.id,
-          kind: 'support_ticket',
-          title: t.subject || 'Support Ticket',
-          reason: t.category,
-          status: t.status || 'open',
-          createdAt: t.createdAt || new Date().toISOString(),
-          ownerReply: t.ownerReply,
-        });
-      }
-    } catch {}
-  }
-
-  return Array.from(itemsById.values()).sort((a, b) =>
-    (b.createdAt || '').localeCompare(a.createdAt || '')
-  );
-}
-
-
 export async function submitUserSafetyReport(params: {
   targetType: UserSafetyReportRecord['targetType'];
   targetId: string;

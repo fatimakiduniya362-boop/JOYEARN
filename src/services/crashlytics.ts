@@ -29,8 +29,8 @@ export interface CrashReport {
 class FirebaseCrashlyticsService {
   private breadcrumbs: string[] = [];
   private customKeys: Record<string, string | number | boolean> = {
-    appVersion: '1.2.0',
-    targetSdk: 34,
+    appVersion: '1.2.1',
+    targetSdk: 35,
     platform: 'Android-TWA/Web',
   };
   private userId: string | undefined;

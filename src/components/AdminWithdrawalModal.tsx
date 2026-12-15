@@ -70,6 +70,24 @@ import type {
   SupportTicketRecord,
   UserSafetyReportRecord,
 } from '../../shared/adPlatformTypes';
+import type {
+  MarketplaceTaskCampaign,
+  OwnerTaskMarketplaceStats,
+  TaskAuditLogEntry,
+  TaskCampaignType,
+  TaskFraudAlertRecord,
+  TaskVerificationMethod,
+  UserTaskSubmissionRecord,
+} from '../../shared/taskMarketplaceTypes';
+import type { WebAccountDeletionRequest } from '../../shared/publicLegalPages';
+import {
+  createOwnerTaskCampaign,
+  fetchOwnerDeletionRequests,
+  fetchOwnerTaskOverview,
+  reviewOwnerTaskSubmission,
+  updateOwnerDeletionRequest,
+  updateOwnerTaskCampaign,
+} from '../services/taskMarketplaceService';
 import {
   FUNNY_ENTERTAINMENT_CATEGORIES,
   mapEntertainmentCategoryToVlogCategory,
@@ -189,6 +207,7 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
     | 'support_tickets'
     | 'entertainment_cms'
     | 'ad_sponsor_command'
+    | 'task_marketplace'
     | 'enquiries'
     | 'revenue_target';
 
@@ -204,6 +223,36 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
   const [ownerAdReports, setOwnerAdReports] = useState<AdModerationReport[]>([]);
   const [ownerSponsorCashUsd, setOwnerSponsorCashUsd] = useState(0);
   const [loadingOwnerOps, setLoadingOwnerOps] = useState(false);
+
+  // Task Marketplace, Deletion Requests & Repeat-Offender Moderation State
+  const [ownerTaskStats, setOwnerTaskStats] = useState<OwnerTaskMarketplaceStats | null>(null);
+  const [ownerTaskCampaigns, setOwnerTaskCampaigns] = useState<MarketplaceTaskCampaign[]>([]);
+  const [ownerTaskSubmissions, setOwnerTaskSubmissions] = useState<UserTaskSubmissionRecord[]>([]);
+  const [ownerTaskFraudAlerts, setOwnerTaskFraudAlerts] = useState<TaskFraudAlertRecord[]>([]);
+  const [ownerTaskAuditLogs, setOwnerTaskAuditLogs] = useState<TaskAuditLogEntry[]>([]);
+  const [ownerTaskNotice, setOwnerTaskNotice] = useState<string | null>(null);
+  const [savingTaskCampaign, setSavingTaskCampaign] = useState(false);
+  const [ownerDeletionRequests, setOwnerDeletionRequests] = useState<WebAccountDeletionRequest[]>([]);
+  const [ownerFlaggedCreators, setOwnerFlaggedCreators] = useState<
+    Array<{ uid: string; flagCount: number; flaggedAt?: string; lastVlogId?: string }>
+  >([]);
+  const [newTaskForm, setNewTaskForm] = useState({
+    advertiserName: '',
+    title: '',
+    description: '',
+    instructions: '',
+    taskType: 'sponsored_action' as TaskCampaignType,
+    destinationUrl: 'https://',
+    verificationMethod: 'owner_manual' as TaskVerificationMethod,
+    rewardJoyPoints: 120,
+    budgetUsd: 25,
+    maxCompletions: 100,
+    countryEligibility: 'ALL',
+    startDate: new Date().toISOString().slice(0, 10),
+    endDate: '2027-12-31',
+    paymentStatus: 'invoice_pending' as 'unpaid' | 'invoice_pending' | 'manually_verified',
+    invoicePaidUsd: 0,
+  });
 
   // Entertainment CMS State (placed strictly before early return)
   const [cmsVideos, setCmsVideos] = useState<VlogItem[]>([]);
@@ -641,20 +690,50 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
     setLoadingOwnerOps(true);
     try {
       const owner = currentUserEmail || ADMIN_EMAIL;
-      const [tickets, safetyReps, appeals, cmpList, ledgerRes, adReps] = await Promise.all([
-        fetchOwnerSupportTickets(owner),
-        fetchOwnerUserSafetyReports(owner),
-        fetchContentAppealsForOwner(),
-        fetchAllCampaignsForOwner(owner),
-        fetchLedgerEntriesForOwner(owner),
-        fetchModerationReportsForOwner(owner),
-      ]);
+      const [tickets, safetyReps, appeals, cmpList, ledgerRes, adReps, taskRes, deletionRes, modRes] =
+        await Promise.all([
+          fetchOwnerSupportTickets(owner),
+          fetchOwnerUserSafetyReports(owner),
+          fetchContentAppealsForOwner(),
+          fetchAllCampaignsForOwner(owner),
+          fetchLedgerEntriesForOwner(owner),
+          fetchModerationReportsForOwner(owner),
+          fetchOwnerTaskOverview().catch(() => ({
+            ok: false,
+            stats: undefined,
+            campaigns: [],
+            submissions: [],
+            fraudAlerts: [],
+            auditLogs: [],
+          })),
+          fetchOwnerDeletionRequests().catch(() => ({ ok: false, requests: [] })),
+          apiFetch<{
+            flaggedCreators?: Array<{ uid: string; flagCount: number; flaggedAt?: string; lastVlogId?: string }>;
+          }>('/api/v1/admin/moderation', { requireAuth: true }).catch(() => ({
+            ok: false,
+            status: 500,
+            data: null,
+          })),
+        ]);
       setOwnerSupportTickets(tickets);
       setOwnerUserReports(safetyReps);
       setOwnerAppeals(appeals);
       setOwnerSponsorCampaigns(cmpList);
       setOwnerSponsorCashUsd(ledgerRes.summary.verifiedCashTotalUsd);
       setOwnerAdReports(adReps);
+      if (taskRes.ok) {
+        setOwnerTaskStats(taskRes.stats || null);
+        setOwnerTaskCampaigns(taskRes.campaigns || []);
+        setOwnerTaskSubmissions(taskRes.submissions || []);
+        setOwnerTaskFraudAlerts(taskRes.fraudAlerts || []);
+        setOwnerTaskAuditLogs(taskRes.auditLogs || []);
+      }
+      if (deletionRes.ok) {
+        setOwnerDeletionRequests(deletionRes.requests || []);
+      }
+      if (modRes.ok && modRes.data?.flaggedCreators) {
+        setOwnerFlaggedCreators(modRes.data.flaggedCreators);
+      }
     } finally {
       setLoadingOwnerOps(false);
     }
@@ -1135,7 +1214,22 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
                       : 'bg-slate-800 text-slate-300 border-slate-700'
                   }`}
                 >
-                  👑 Brands & Direct Campaigns ({ownerSponsorCampaigns.length})
+                  👑 Brands &amp; Direct Campaigns ({ownerSponsorCampaigns.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void loadOwnerOperationsData();
+                    setActiveAdminTab('task_marketplace');
+                  }}
+                  className={`px-3 py-1.5 rounded-lg border ${
+                    activeAdminTab === 'task_marketplace'
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  🎯 Task Marketplace ({ownerTaskCampaigns.length} ·{' '}
+                  {ownerTaskSubmissions.filter((s) => s.state === 'PENDING_VERIFICATION').length} pending)
                 </button>
                 <button
                   type="button"
@@ -4231,9 +4325,43 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
                   {ownerSupportTickets.filter((t) => t.status === 'open').length +
                     ownerUserReports.filter((r) => r.status === 'pending_review').length +
                     ownerAppeals.filter((a) => a.status === 'pending').length +
-                    ownerAdReports.filter((r) => r.status === 'pending_review').length}
+                    ownerAdReports.filter((r) => r.status === 'pending_review').length +
+                    ownerDeletionRequests.filter((d) => d.status === 'pending').length}
                 </div>
-                <div className="text-[10px] text-slate-400">Tickets + safety + appeals</div>
+                <div className="text-[10px] text-slate-400">
+                  Tickets + safety + {ownerDeletionRequests.filter((d) => d.status === 'pending').length} delete reqs
+                </div>
+              </div>
+              <div className="p-3 rounded-2xl bg-slate-800/90 border border-teal-700/60 sm:col-span-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[10px] text-teal-300 uppercase font-black">
+                      Verified Partner Task Marketplace
+                    </div>
+                    <div className="text-xs text-slate-300 mt-0.5">
+                      {ownerTaskStats?.verifiedCompletions ?? 0} verified completions · Collected Cash:{' '}
+                      <strong className="text-emerald-300">
+                        ${(ownerTaskStats?.collectedTaskCashUsd ?? 0).toFixed(2)}
+                      </strong>{' '}
+                      · Unpaid Invoices:{' '}
+                      <strong className="text-amber-300">
+                        ${(ownerTaskStats?.unpaidTaskInvoicesUsd ?? 0).toFixed(2)}
+                      </strong>{' '}
+                      · Fraud Alerts:{' '}
+                      <strong className="text-rose-300">{ownerTaskStats?.fraudAlertsCount ?? 0}</strong>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOwnerTopSection('sponsors');
+                      setActiveAdminTab('task_marketplace');
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-black"
+                  >
+                    Manage Tasks →
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -4561,6 +4689,99 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
                 ))
               )}
             </div>
+
+            {/* Repeat-Offender Creators & Automated Filter Honesty Disclosure */}
+            <div className="space-y-2 pt-2 border-t border-slate-800">
+              <div className="p-2.5 rounded-xl bg-amber-950/60 border border-amber-700/60 text-amber-200 text-[11px]">
+                Automated keyword filtering assists moderation and is not 100% accurate. Human review is required for final moderation decisions.
+              </div>
+              <div className="text-[11px] font-black uppercase tracking-wider text-orange-300">
+                Repeat-Offender Flagged Creators ({ownerFlaggedCreators.length})
+              </div>
+              {ownerFlaggedCreators.length === 0 ? (
+                <p className="text-slate-400">No repeat-offender flags recorded.</p>
+              ) : (
+                ownerFlaggedCreators.map((creator) => (
+                  <div
+                    key={creator.uid}
+                    className="p-2.5 rounded-xl bg-slate-800/90 border border-slate-700 flex items-center justify-between gap-2"
+                  >
+                    <div>
+                      <span className="font-bold text-white">{creator.uid}</span>
+                      <span className="ml-2 px-2 py-0.5 rounded-md bg-rose-950 text-rose-300 font-bold text-[10px]">
+                        {creator.flagCount} flags
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void blockCreatorGlobally(creator.uid).then(() => loadOwnerOperationsData())
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-rose-700 text-white font-bold text-[11px]"
+                    >
+                      Block Creator
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Public /delete-account Request Queue */}
+            <div className="space-y-2 pt-2 border-t border-slate-800">
+              <div className="text-[11px] font-black uppercase tracking-wider text-sky-300">
+                Public Account Deletion Requests ({ownerDeletionRequests.length})
+              </div>
+              {ownerDeletionRequests.length === 0 ? (
+                <p className="text-slate-400">No web deletion requests queued.</p>
+              ) : (
+                ownerDeletionRequests.map((reqItem) => (
+                  <div
+                    key={reqItem.id}
+                    className="p-3 rounded-2xl bg-slate-800/90 border border-slate-700 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div>
+                      <div className="font-bold text-white">
+                        {reqItem.email} · <span className="text-sky-300">{reqItem.status}</span>
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        Reason: {reqItem.reason || 'Not provided'} · Submitted:{' '}
+                        {new Date(reqItem.createdAt).toLocaleString()}
+                      </div>
+                    </div>
+                    {(reqItem.status === 'pending' || reqItem.status === 'in_progress') && (
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void updateOwnerDeletionRequest(
+                              reqItem.id,
+                              'completed',
+                              'Verified and erased per JoyEarn /delete-account policy.'
+                            ).then(() => loadOwnerOperationsData())
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold text-[11px]"
+                        >
+                          Mark Completed
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void updateOwnerDeletionRequest(
+                              reqItem.id,
+                              'rejected',
+                              'Unable to match email ownership; ask user to use Settings -> Delete Account.'
+                            ).then(() => loadOwnerOperationsData())
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-slate-700 text-slate-200 font-bold text-[11px]"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         )}
 
@@ -4570,6 +4791,352 @@ export const AdminWithdrawalModal: React.FC<AdminWithdrawalModalProps> = ({
               ownerEmail={currentUserEmail || ADMIN_EMAIL}
               emailVerified={isAdmin}
             />
+          </div>
+        )}
+
+        {activeAdminTab === 'task_marketplace' && (
+          <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h4 className="font-black text-sm text-white">
+                  Partner &amp; Sponsored Task Marketplace Control
+                </h4>
+                <p className="text-[11px] text-slate-400">
+                  Only verified task completions award JoyPoints. Never fabricate cash as collected before manual verification.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadOwnerOperationsData()}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingOwnerOps ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            {ownerTaskNotice && (
+              <div className="p-2.5 rounded-xl bg-emerald-950/80 border border-emerald-600/60 text-emerald-200 font-bold flex items-center justify-between">
+                <span>{ownerTaskNotice}</span>
+                <button type="button" onClick={() => setOwnerTaskNotice(null)} className="ml-2">
+                  ✕
+                </button>
+              </div>
+            )}
+
+            {/* Marketplace Summary Metrics */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="p-3 rounded-xl bg-slate-800/90 border border-slate-700">
+                <div className="text-[10px] text-slate-400 uppercase font-black">Verified Completions</div>
+                <div className="text-lg font-black text-emerald-300 tabular-nums">
+                  {ownerTaskStats?.verifiedCompletions ?? 0}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-800/90 border border-emerald-700/50">
+                <div className="text-[10px] text-emerald-300 uppercase font-black">Collected Cash</div>
+                <div className="text-lg font-black text-emerald-400 tabular-nums">
+                  ${(ownerTaskStats?.collectedTaskCashUsd ?? 0).toFixed(2)}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-800/90 border border-amber-700/50">
+                <div className="text-[10px] text-amber-300 uppercase font-black">Unpaid Invoices</div>
+                <div className="text-lg font-black text-amber-400 tabular-nums">
+                  ${(ownerTaskStats?.unpaidTaskInvoicesUsd ?? 0).toFixed(2)}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-800/90 border border-rose-700/50">
+                <div className="text-[10px] text-rose-300 uppercase font-black">Anti-Fraud Alerts</div>
+                <div className="text-lg font-black text-rose-400 tabular-nums">
+                  {ownerTaskStats?.fraudAlertsCount ?? ownerTaskFraudAlerts.length}
+                </div>
+              </div>
+            </div>
+
+            {/* Create New Task Campaign */}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setSavingTaskCampaign(true);
+                setOwnerTaskNotice(null);
+                const countries = newTaskForm.countryEligibility
+                  .split(',')
+                  .map((c) => c.trim().toUpperCase())
+                  .filter(Boolean);
+                const res = await createOwnerTaskCampaign({
+                  advertiserName: newTaskForm.advertiserName,
+                  title: newTaskForm.title,
+                  description: newTaskForm.description,
+                  instructions: newTaskForm.instructions || newTaskForm.description,
+                  taskType: newTaskForm.taskType,
+                  destinationUrl: newTaskForm.destinationUrl,
+                  verificationMethod: newTaskForm.verificationMethod,
+                  rewardJoyPoints: Number(newTaskForm.rewardJoyPoints) || 100,
+                  budgetUsd: Number(newTaskForm.budgetUsd) || 10,
+                  maxCompletions: Number(newTaskForm.maxCompletions) || 50,
+                  countryEligibility: countries.length > 0 ? countries : ['ALL'],
+                  startDate: newTaskForm.startDate,
+                  endDate: newTaskForm.endDate,
+                  paymentStatus: newTaskForm.paymentStatus,
+                  invoicePaidUsd: Number(newTaskForm.invoicePaidUsd) || 0,
+                });
+                setSavingTaskCampaign(false);
+                if (res.ok) {
+                  setOwnerTaskNotice(`Created task campaign "${res.campaign?.title}".`);
+                  setNewTaskForm((prev) => ({
+                    ...prev,
+                    advertiserName: '',
+                    title: '',
+                    description: '',
+                    instructions: '',
+                  }));
+                  await loadOwnerOperationsData();
+                } else {
+                  setOwnerTaskNotice(res.error || 'Could not create task campaign.');
+                }
+              }}
+              className="p-3.5 rounded-2xl bg-slate-800/90 border border-slate-700 space-y-2.5"
+            >
+              <div className="font-black text-white text-xs">Create Partner / Sponsored Task Campaign</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  required
+                  placeholder="Sponsor / Partner Name"
+                  value={newTaskForm.advertiserName}
+                  onChange={(e) => setNewTaskForm((p) => ({ ...p, advertiserName: e.target.value }))}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="Task Title"
+                  value={newTaskForm.title}
+                  onChange={(e) => setNewTaskForm((p) => ({ ...p, title: e.target.value }))}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white"
+                />
+                <input
+                  type="url"
+                  placeholder="https://partner-destination..."
+                  value={newTaskForm.destinationUrl}
+                  onChange={(e) => setNewTaskForm((p) => ({ ...p, destinationUrl: e.target.value }))}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white sm:col-span-2"
+                />
+                <textarea
+                  rows={2}
+                  required
+                  placeholder="Clear step-by-step completion instructions (no ad click encouragement)..."
+                  value={newTaskForm.description}
+                  onChange={(e) => setNewTaskForm((p) => ({ ...p, description: e.target.value }))}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white sm:col-span-2"
+                />
+                <select
+                  value={newTaskForm.taskType}
+                  onChange={(e) => setNewTaskForm((p) => ({ ...p, taskType: e.target.value as TaskCampaignType }))}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white"
+                >
+                  <option value="sponsored_action">Sponsored Partner Action</option>
+                  <option value="educational">Educational Partner Quiz</option>
+                  <option value="survey">Partner Survey / Feedback</option>
+                  <option value="affiliate_action">Affiliate / Partner Signup</option>
+                </select>
+                <select
+                  value={newTaskForm.verificationMethod}
+                  onChange={(e) =>
+                    setNewTaskForm((p) => ({ ...p, verificationMethod: e.target.value as TaskVerificationMethod }))
+                  }
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white"
+                >
+                  <option value="owner_manual">Manual Owner Verification</option>
+                  <option value="hmac_callback">Signed Partner Webhook Callback (HMAC)</option>
+                  <option value="survey_callback">Survey Provider Callback</option>
+                  <option value="education_quiz">Educational Quiz Verification</option>
+                </select>
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="Reward JoyPoints"
+                  value={newTaskForm.rewardJoyPoints}
+                  onChange={(e) => setNewTaskForm((p) => ({ ...p, rewardJoyPoints: Number(e.target.value) }))}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  step="0.5"
+                  placeholder="Campaign Budget USD"
+                  value={newTaskForm.budgetUsd}
+                  onChange={(e) => setNewTaskForm((p) => ({ ...p, budgetUsd: Number(e.target.value) }))}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="Max Completions"
+                  value={newTaskForm.maxCompletions}
+                  onChange={(e) => setNewTaskForm((p) => ({ ...p, maxCompletions: Number(e.target.value) }))}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white"
+                />
+                <input
+                  type="text"
+                  placeholder="Countries (e.g. ALL or US,PK,GB)"
+                  value={newTaskForm.countryEligibility}
+                  onChange={(e) => setNewTaskForm((p) => ({ ...p, countryEligibility: e.target.value }))}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={savingTaskCampaign}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs"
+              >
+                {savingTaskCampaign ? 'Publishing...' : 'Create Task Campaign'}
+              </button>
+            </form>
+
+            {/* Pending Verification Queue */}
+            <div className="space-y-2">
+              <div className="text-[11px] font-black uppercase tracking-wider text-amber-300">
+                Pending Task Verifications (
+                {ownerTaskSubmissions.filter((s) => s.state === 'PENDING_VERIFICATION').length})
+              </div>
+              {ownerTaskSubmissions.filter((s) => s.state === 'PENDING_VERIFICATION').length === 0 ? (
+                <p className="text-slate-400">No task submissions awaiting manual verification.</p>
+              ) : (
+                ownerTaskSubmissions
+                  .filter((s) => s.state === 'PENDING_VERIFICATION')
+                  .map((sub) => (
+                    <div
+                      key={sub.id}
+                      className="p-3 rounded-2xl bg-slate-800/90 border border-slate-700 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div>
+                        <div className="font-bold text-white">
+                          {sub.userEmail || sub.uid} · Task {sub.taskId}
+                        </div>
+                        <div className="text-[11px] text-slate-300">Proof: {sub.proofNote || 'N/A'}</div>
+                      </div>
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void reviewOwnerTaskSubmission(sub.id, 'approve').then((res) => {
+                              setOwnerTaskNotice(res.ok ? 'Submission approved and credited.' : res.error || null);
+                              void loadOwnerOperationsData();
+                            })
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold text-[11px]"
+                        >
+                          Approve &amp; Credit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void reviewOwnerTaskSubmission(sub.id, 'reject', 'Proof could not be verified').then(
+                              (res) => {
+                                setOwnerTaskNotice(res.ok ? 'Submission rejected.' : res.error || null);
+                                void loadOwnerOperationsData();
+                              }
+                            )
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold text-[11px]"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  ))
+              )}
+            </div>
+
+            {/* Active Campaigns List */}
+            <div className="space-y-2 pt-2 border-t border-slate-800">
+              <div className="text-[11px] font-black uppercase tracking-wider text-indigo-300">
+                Task Campaigns ({ownerTaskCampaigns.length})
+              </div>
+              {ownerTaskCampaigns.map((cmp) => (
+                <div
+                  key={cmp.id}
+                  className="p-3 rounded-2xl bg-slate-800/90 border border-slate-700 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div>
+                    <div className="font-bold text-white">
+                      {cmp.title} ({cmp.advertiserName}) ·{' '}
+                      <span className="text-sky-300 uppercase">{cmp.status}</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      {cmp.rewardJoyPoints} JoyPts · {cmp.completedCount}/{cmp.maxCompletions} completed · Budget $
+                      {cmp.spentUsd.toFixed(2)}/${cmp.budgetUsd.toFixed(2)} · Payment: {cmp.paymentStatus}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void updateOwnerTaskCampaign(cmp.id, {
+                          status: cmp.status === 'active' ? 'paused' : 'active',
+                        }).then(() => loadOwnerOperationsData())
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-slate-700 text-white font-bold text-[11px]"
+                    >
+                      {cmp.status === 'active' ? 'Pause' : 'Activate'}
+                    </button>
+                    {cmp.status !== 'suspended' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updateOwnerTaskCampaign(cmp.id, { status: 'suspended' }).then(() =>
+                            loadOwnerOperationsData()
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-rose-700 text-white font-bold text-[11px]"
+                      >
+                        Suspend
+                      </button>
+                    )}
+                    {cmp.paymentStatus !== 'manually_verified' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updateOwnerTaskCampaign(cmp.id, {
+                            paymentStatus: 'manually_verified',
+                            invoicePaidUsd: cmp.budgetUsd,
+                          }).then(() => loadOwnerOperationsData())
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold text-[11px]"
+                      >
+                        Verify Payment (${cmp.budgetUsd})
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Anti-Fraud Alerts & Audit Logs */}
+            {(ownerTaskFraudAlerts.length > 0 || ownerTaskAuditLogs.length > 0) && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-800">
+                <div className="p-3 rounded-2xl bg-slate-900 border border-rose-900/50 space-y-1.5">
+                  <div className="text-[11px] font-black text-rose-300 uppercase">
+                    Recent Fraud Alerts ({ownerTaskFraudAlerts.length})
+                  </div>
+                  {ownerTaskFraudAlerts.slice(0, 5).map((al) => (
+                    <div key={al.id} className="text-[10px] text-slate-300 border-b border-slate-800 pb-1">
+                      <strong>[{al.severity}]</strong> {al.reason}
+                    </div>
+                  ))}
+                </div>
+                <div className="p-3 rounded-2xl bg-slate-900 border border-slate-800 space-y-1.5">
+                  <div className="text-[11px] font-black text-slate-300 uppercase">
+                    Recent Audit Logs ({ownerTaskAuditLogs.length})
+                  </div>
+                  {ownerTaskAuditLogs.slice(0, 5).map((lg) => (
+                    <div key={lg.id} className="text-[10px] text-slate-400 border-b border-slate-800 pb-1">
+                      <span className="text-slate-200 font-semibold">{lg.action}</span> · {lg.actor}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

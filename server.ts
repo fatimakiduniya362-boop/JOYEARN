@@ -21,7 +21,18 @@ import {
   AdPlatformState,
 } from './shared/adPlatformApi';
 import { screenFamilySafeContent } from './shared/adPlatformValidation';
-import { screenFamilySafeContent } from './shared/adPlatformValidation';
+import {
+  dispatchLegalComplianceApi,
+  matchPublicLegalHtmlPage,
+  createInitialLegalComplianceState,
+  LegalComplianceState,
+} from './shared/publicLegalPages';
+import {
+  dispatchTaskMarketplaceApi,
+  createInitialTaskMarketplaceState,
+} from './shared/taskMarketplaceApi';
+import type { TaskMarketplaceState } from './shared/taskMarketplaceTypes';
+import { getTradingMarketSnapshot } from './shared/tradingMarketApi';
 
 export interface VerifiedCaller {
   uid: string;
@@ -440,6 +451,13 @@ export interface ServerSafetyStore {
     createdAt: string;
     reviewedAt?: string;
   }>;
+  flagCountByCreator?: Record<string, number>;
+  flaggedCreators?: Array<{
+    uid: string;
+    flagCount: number;
+    flaggedAt: string;
+    lastVlogId?: string;
+  }>;
 }
 
 export interface UploadSessionRecord {
@@ -466,6 +484,7 @@ export async function createJoyEarnServer(options?: {
   admobKeyLookup?: AdMobPublicKeyLookup;
   firestoreSsvConfig?: Partial<FirestoreSsvConfig>;
   disableGcpMetadata?: boolean;
+  taskCallbackSecret?: string;
 }): Promise<{ app: express.Express; store: JoyEarnDiskStore }> {
   const app = express();
   const dataDir =
@@ -1840,6 +1859,9 @@ export async function createJoyEarnServer(options?: {
       vlogs,
       reports: safety.reports.slice(0, 100),
       appeals: safety.appeals.slice(0, 100),
+      flaggedCreators: safety.flaggedCreators || [],
+      flagCountByCreator: safety.flagCountByCreator || {},
+      automatedFilterNote: 'Automated keyword filtering assists moderation and is not 100% accurate.',
       channels: Object.values(channels),
     });
   });
@@ -2030,23 +2052,45 @@ export async function createJoyEarnServer(options?: {
     store.writeCollection('safety', safety);
 
     let autoHidden = false;
+    let repeatOffenderFlagged = false;
     if (report.targetType === 'vlog') {
       const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
       const idx = allVlogs.findIndex((v) => v.id === vlogId);
       if (idx >= 0) {
         allVlogs[idx].reportCount = (allVlogs[idx].reportCount || 0) + 1;
+        const creatorUid = allVlogs[idx].uid;
         if (allVlogs[idx].reportCount >= 3) {
           autoHidden = true;
           allVlogs[idx].status = 'removed';
           pushNotification({
-            targetUid: allVlogs[idx].uid,
+            targetUid: creatorUid,
             actorUid: 'system',
             actorName: 'JoyEarn Safety',
             type: 'safety',
             title: 'Video Under Review',
-            message: `Your video "${allVlogs[idx].title}" was temporarily removed after safety reports. You may submit an appeal.`,
+            message: `Your video "${allVlogs[idx].title}" was temporarily removed after safety reports. Automated keyword filtering assists moderation and is not 100% accurate — you may submit an appeal.`,
             vlogId,
           });
+        }
+        if (creatorUid && creatorUid !== 'system_curated') {
+          safety.flagCountByCreator = safety.flagCountByCreator || {};
+          const nextFlags = (safety.flagCountByCreator[creatorUid] || 0) + 1;
+          safety.flagCountByCreator[creatorUid] = nextFlags;
+          if (nextFlags >= 3) {
+            repeatOffenderFlagged = true;
+            const list = safety.flaggedCreators || [];
+            const existingIdx = list.findIndex((f) => f.uid === creatorUid);
+            const record = {
+              uid: creatorUid,
+              flagCount: nextFlags,
+              flaggedAt: new Date().toISOString(),
+              lastVlogId: vlogId,
+            };
+            if (existingIdx >= 0) list[existingIdx] = record;
+            else list.unshift(record);
+            safety.flaggedCreators = list.slice(0, 200);
+          }
+          store.writeCollection('safety', safety);
         }
         store.writeCollection('vlogs', allVlogs);
       }
@@ -2062,7 +2106,7 @@ export async function createJoyEarnServer(options?: {
       }
     }
 
-    res.status(201).json({ reported: true, autoHidden, reportId: report.id });
+    res.status(201).json({ reported: true, autoHidden, repeatOffenderFlagged, reportId: report.id });
   });
 
   app.post('/api/v1/safety/copyright', apiRateLimiter(15, 60_000), requireAuth, (req, res) => {
@@ -2271,6 +2315,208 @@ export async function createJoyEarnServer(options?: {
       return res.status(result.status).json(result.body);
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Advertising API error.' });
+    }
+  });
+
+  // Genuine Task-Based Revenue Marketplace API
+  const taskMarketplaceAdapter = {
+    async readState(): Promise<TaskMarketplaceState> {
+      return store.readCollection<TaskMarketplaceState>('task_marketplace', createInitialTaskMarketplaceState());
+    },
+    async writeState(nextState: TaskMarketplaceState): Promise<void> {
+      store.writeCollection('task_marketplace', nextState);
+    },
+  };
+
+  app.all('/api/v1/tasks*', apiRateLimiter(180, 60_000), async (req, res, next) => {
+    try {
+      const caller = await resolveCaller(req);
+      const queryObj: Record<string, string | undefined> = {};
+      for (const [k, v] of Object.entries(req.query || {})) {
+        if (typeof v === 'string') queryObj[k] = v;
+      }
+      const result = await dispatchTaskMarketplaceApi({
+        pathname: req.path,
+        method: req.method,
+        query: queryObj,
+        body: req.body,
+        caller: caller
+          ? { uid: caller.uid, email: caller.email, emailVerified: caller.emailVerified }
+          : null,
+        adapter: taskMarketplaceAdapter,
+        callbackHmacSecret:
+          options?.taskCallbackSecret ||
+          process.env.TASK_CALLBACK_HMAC_SECRET ||
+          undefined,
+      });
+      if (!result) return next();
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Task Marketplace API error.' });
+    }
+  });
+
+  // Google Play Account Deletion Web Portal API & Self-Service Account Erasure
+  const legalComplianceAdapter = {
+    async readState(): Promise<LegalComplianceState> {
+      return store.readCollection<LegalComplianceState>('legal_compliance', createInitialLegalComplianceState());
+    },
+    async writeState(nextState: LegalComplianceState): Promise<void> {
+      store.writeCollection('legal_compliance', nextState);
+    },
+  };
+
+  app.all('/api/v1/account/delete-request*', apiRateLimiter(30, 60_000), async (req, res, next) => {
+    try {
+      const caller = await resolveCaller(req);
+      const result = await dispatchLegalComplianceApi({
+        pathname: req.path,
+        method: req.method,
+        body: req.body,
+        caller: caller
+          ? { uid: caller.uid, email: caller.email, emailVerified: caller.emailVerified }
+          : null,
+        adapter: legalComplianceAdapter,
+      });
+      if (!result) return next();
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Account compliance API error.' });
+    }
+  });
+
+  // Self-service authenticated account erasure (removes personal UGC/profile data while preserving financial/legal audit records)
+  app.delete('/api/v1/account', apiRateLimiter(10, 60_000), requireAuth, async (req, res) => {
+    const caller = getCaller(req)!;
+    if (caller.isAdmin) {
+      return res.status(403).json({
+        error: 'The primary owner administration account cannot be deleted from this self-service endpoint.',
+      });
+    }
+
+    const removed = {
+      vlogsDeleted: 0,
+      mediaFilesDeleted: 0,
+      channelsRemoved: false,
+      notificationsRemoved: 0,
+    };
+
+    // 1. Remove caller's vlogs & associated media files
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const callerVlogIds = new Set<string>();
+    const remainingVlogs: ServerVlogRecord[] = [];
+    for (const v of allVlogs) {
+      if (v.uid === caller.uid) {
+        removed.vlogsDeleted += 1;
+        callerVlogIds.add(v.id);
+      } else {
+        remainingVlogs.push(v);
+      }
+    }
+    store.writeCollection('vlogs', remainingVlogs);
+
+    const mediaMeta = store.readCollection<Record<string, { fileName: string; mimeType: string; uid: string; sizeBytes: number }>>('media_manifest', {});
+    for (const [mediaId, meta] of Object.entries(mediaMeta)) {
+      if (meta.uid === caller.uid) {
+        try {
+          const targetPath = store.resolveConfined(store.mediaDir, meta.fileName);
+          if (fs.existsSync(targetPath)) {
+            fs.unlinkSync(targetPath);
+          }
+          removed.mediaFilesDeleted += 1;
+        } catch {
+          // Best effort media file removal
+        }
+        delete mediaMeta[mediaId];
+      }
+    }
+    store.writeCollection('media_manifest', mediaMeta);
+
+    // 2. Remove caller's channel and social graph references
+    const channels = store.readCollection<Record<string, ServerChannelRecord>>('channels', {});
+    if (channels[caller.uid]) {
+      removed.channelsRemoved = true;
+      delete channels[caller.uid];
+    }
+    for (const ch of Object.values(channels)) {
+      ch.followers = (ch.followers || []).filter((id) => id !== caller.uid);
+      ch.following = (ch.following || []).filter((id) => id !== caller.uid);
+    }
+    store.writeCollection('channels', channels);
+
+    // 3. Remove notifications & comments authored by caller
+    const notifications = store.readCollection<ServerNotificationRecord[]>('notifications', []);
+    const filteredNotifications = notifications.filter(
+      (n) => n.targetUid !== caller.uid && n.actorUid !== caller.uid
+    );
+    removed.notificationsRemoved = notifications.length - filteredNotifications.length;
+    store.writeCollection('notifications', filteredNotifications);
+
+    const commentsMap = store.readCollection<Record<string, ServerCommentRecord[]>>('comments', {});
+    for (const [vid, list] of Object.entries(commentsMap)) {
+      if (callerVlogIds.has(vid)) {
+        delete commentsMap[vid];
+      } else {
+        commentsMap[vid] = list.filter((c) => c.uid !== caller.uid);
+      }
+    }
+    store.writeCollection('comments', commentsMap);
+
+    // 4. Record legal compliance deletion completion record
+    if (caller.email) {
+      const legalState = await legalComplianceAdapter.readState();
+      const now = new Date().toISOString();
+      legalState.deletionRequests = [
+        {
+          id: `del_app_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          email: caller.email.toLowerCase(),
+          uid: caller.uid,
+          source: 'in_app' as const,
+          status: 'completed' as const,
+          createdAt: now,
+          updatedAt: now,
+          resolutionNote: 'Self-service in-app account deletion executed; financial/audit records retained per policy.',
+        },
+        ...legalState.deletionRequests,
+      ].slice(0, 500);
+      await legalComplianceAdapter.writeState(legalState);
+    }
+
+    return res.json({
+      deleted: true,
+      uid: caller.uid,
+      removed,
+      retainedCategories: ['Verified payouts, withdrawal ledgers, and fraud audit logs retained per legal/financial policy'],
+    });
+  });
+
+  // Standalone Google Play Policy Public HTML Pages (registered before SPA fallback)
+  app.get(
+    ['/privacy', '/privacy-policy', '/terms', '/terms-of-service', '/delete-account', '/account-deletion'],
+    (req, res, next) => {
+      const page = matchPublicLegalHtmlPage(req.path);
+      if (!page) return next();
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      return res.status(200).send(page.html);
+    }
+  );
+
+  // Public legitimate market candles & FX snapshot for JoyEarn Demo Trading UI
+  app.get('/api/v1/trading/market', apiRateLimiter(90, 60_000), async (req, res) => {
+    try {
+      const snapshot = await getTradingMarketSnapshot({
+        symbol: req.query.symbol,
+        interval: req.query.interval,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).json(snapshot);
+    } catch (err: any) {
+      return res.status(502).json({
+        source: 'unavailable',
+        candles: [],
+        notice: err?.message || 'Unable to fetch market data.',
+      });
     }
   });
 

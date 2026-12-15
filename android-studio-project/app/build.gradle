@@ -96,7 +96,7 @@ def testRewardedInterstitialUnitId = "ca-app-pub-3940256099942544/5354046379"
 
 android {
     namespace 'com.joyearn.rewards.learning'
-    compileSdk 34
+    compileSdk 35
 
     buildFeatures {
         buildConfig true
@@ -105,7 +105,7 @@ android {
     defaultConfig {
         applicationId "com.joyearn.rewards.learning"
         minSdk 21
-        targetSdk 34
+        targetSdk 35
         versionCode 3
         versionName "1.2.1"
 

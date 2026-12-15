@@ -9,6 +9,7 @@ import { THEMES, INITIAL_VIDEOS, INITIAL_QUIZZES, INITIAL_TASKS, INITIAL_TRANSAC
 import { getTodayUnlockedVideos } from './utils/dailyRotation';
 import { ALL_QUIZZES } from './data/quizDatabase';
 import { EntertainmentHomeFeed } from './components/EntertainmentHomeFeed';
+import { JoyEarnTradingView } from './components/JoyEarnTradingView';
 import { GalleryUploadModal } from './components/GalleryUploadModal';
 import { CreatorChannelModal } from './components/CreatorChannelModal';
 import { DailyTasksCard } from './components/DailyTasksCard';
@@ -54,6 +55,7 @@ import {
   loadUserWithdrawals,
   flushOfflineWriteQueue,
 } from './services/firestoreService';
+import { executeServerAccountErasure } from './services/taskMarketplaceService';
 import {
   commitAtomicPointsTransaction,
   commitTaskRewardPoints,
@@ -188,7 +190,8 @@ export type ActiveModalType =
   | 'agency'
   | 'vlogs'
   | 'camera'
-  | 'dailyGoalsCalendar';
+  | 'dailyGoalsCalendar'
+  | 'trade';
 
 export default function App() {
   // Theme state
@@ -2019,6 +2022,7 @@ export default function App() {
   const handleDeleteAccount = async () => {
     try {
       const uid = currentUser?.uid || (currentUser as any)?.id;
+      await executeServerAccountErasure().catch(() => {});
       if (uid) {
         await deleteUserDataFromFirestore(uid);
       }
@@ -2502,9 +2506,10 @@ export default function App() {
             }
             refreshTrigger={vlogsRefreshTrigger}
             reducedMotion={reducedMotion}
+            onOpenDemoTrade={() => openModalWithHistory('trade')}
           />
         )}
-        {activeTab === 'home' && !isCameraStudioOpen && !isGalleryUploadOpen && activeModal !== 'wallet' && activeModal !== 'livestream' && (
+        {activeTab === 'home' && !isCameraStudioOpen && !isGalleryUploadOpen && activeModal !== 'wallet' && activeModal !== 'livestream' && activeModal !== 'trade' && (
           <AdBannerSlot
             placement="home"
             variant="adaptive_banner"
@@ -2703,6 +2708,7 @@ export default function App() {
             onEarnPoints={handleRecordActivityXp}
             onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
             onDeductPoints={handleDeductPoints}
+            onSpendPoints={(amt, reason) => handleSpendPoints(amt, reason, 'Completed')}
             onWithdrawalSubmitted={handleWithdrawalSubmitted}
             seniorMode={effectiveUrdu}
             currentUser={currentUser}
@@ -2812,6 +2818,8 @@ export default function App() {
             userUid={currentUser?.uid}
             userEmail={currentUser?.email}
             userName={userName}
+            userPoints={points}
+            reducedMotion={reducedMotion}
             defaultUrdu={effectiveUrdu}
             onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
             onGameProgressEvent={handleGameProgressEvent}
@@ -3121,6 +3129,39 @@ export default function App() {
           />
         )}
 
+        {/* JoyEarn Reference-Locked Animated Demo Trading View */}
+        {activeModal === 'trade' && (
+          <JoyEarnTradingView
+            currentUser={currentUser}
+            unreadNotificationCount={totalBellBadgeCount}
+            walletDotActive={uncompletedTasksCount > 0 || !claimedChestToday}
+            reducedMotion={reducedMotion}
+            onCloseToHome={() => {
+              setActiveModal(null);
+              handleSelectTab('home');
+            }}
+            onOpenRewards={() => {
+              setActiveModal(null);
+              handleSelectTab('tasks');
+            }}
+            onOpenWallet={() => {
+              setActiveModal(null);
+              handleSelectTab('wallet');
+            }}
+            onOpenSettings={() => {
+              setActiveModal('settings');
+            }}
+            onOpenNotifications={() => {
+              const today = getLocalDateKey();
+              setNotifAcknowledgedDate(today);
+              try {
+                localStorage.setItem('joyearn_notif_last_viewed_date', today);
+              } catch {}
+              setActiveModal('notifications');
+            }}
+          />
+        )}
+
         {/* Local Notification System & In-App Alerts */}
         <NotificationManager
           claimedChestToday={claimedChestToday}
@@ -3141,7 +3182,7 @@ export default function App() {
       </div>
 
       {/* FIXED TIKTOK-STYLE DARK REELS / MATERIAL BOTTOM NAVIGATION BAR */}
-      {activeTab !== 'games' && (
+      {activeTab !== 'games' && activeModal !== 'trade' && (
         <div className="fixed bottom-0 left-0 right-0 z-40">
           <div className="max-w-md mx-auto">
             <VoicePlaybackBar />

@@ -1482,6 +1482,28 @@ export async function deleteUserDataFromFirestore(userId: string): Promise<boole
   try {
     const userDocRef = doc(db, 'users', userId);
     await deleteDoc(userDocRef);
+
+    // Best-effort cleanup of personal channel and user-authored vlogs while leaving financial audit records intact
+    for (const collName of ['creator_channels', 'channels']) {
+      try {
+        await deleteDoc(doc(db, collName, userId));
+      } catch {
+        // Ignore if doc/collection does not exist or rules restrict
+      }
+    }
+    try {
+      const vlogsSnap = await getDocs(query(collection(db, 'vlogs'), where('uid', '==', userId)));
+      for (const d of vlogsSnap.docs) {
+        try {
+          await deleteDoc(d.ref);
+        } catch {
+          // Ignore individual permission error
+        }
+      }
+    } catch {
+      // Ignore query errors if rules restrict
+    }
+
     return true;
   } catch (err) {
     if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
