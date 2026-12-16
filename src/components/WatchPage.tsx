@@ -83,6 +83,7 @@ import { StudioDraft } from '../services/vlogStudioService';
 import { recordDailyFeatureActivity } from '../services/smartTasksAndStatsService';
 import {
   getResumePosition,
+  getTrackedVideoViewCount,
   getWatchHistory,
   getWatchLaterIds,
   recordWatchHistory,
@@ -293,7 +294,8 @@ export const FEATURED_VLOG_FEED_VIDEOS: WatchFeedVideo[] = [
     title: 'My First Travel Vlog | Beautiful Northern Areas ❤️',
     creator: 'JoyEarn Vlogs',
     category: 'Travel',
-    viewsLabel: '245K views',
+    viewsLabel: '0 views',
+    viewCount: 0,
     uploadedAtLabel: '1 day ago',
     duration: '12:45',
     thumbnail: createCategoryPosterDataUrl({ label: 'Mini Vlogs', sublabel: 'Northern Areas Travel Vlog' }),
@@ -310,7 +312,8 @@ export const FEATURED_VLOG_FEED_VIDEOS: WatchFeedVideo[] = [
     title: 'My Daily Routine | Study, Work & Fun ✨',
     creator: 'JoyEarn Vlogs',
     category: 'Lifestyle',
-    viewsLabel: '189K views',
+    viewsLabel: '0 views',
+    viewCount: 0,
     uploadedAtLabel: '3 days ago',
     duration: '15:20',
     thumbnail: createCategoryPosterDataUrl({ label: 'Creative Activities', sublabel: 'Daily Study & Fun Routine' }),
@@ -327,7 +330,8 @@ export const FEATURED_VLOG_FEED_VIDEOS: WatchFeedVideo[] = [
     title: 'A Day with Family | Happiness Vlog ❤️',
     creator: 'JoyEarn Vlogs',
     category: 'Vlogs',
-    viewsLabel: '320K views',
+    viewsLabel: '0 views',
+    viewCount: 0,
     uploadedAtLabel: '5 days ago',
     duration: '14:12',
     thumbnail: createCategoryPosterDataUrl({ label: 'Family Fun', sublabel: 'Happiness Family Vlog' }),
@@ -344,7 +348,8 @@ export const FEATURED_VLOG_FEED_VIDEOS: WatchFeedVideo[] = [
     title: 'Forest Friends Adventure | Family Fun Short 🎬',
     creator: 'JoyEarn Entertainment',
     category: 'Entertainment',
-    viewsLabel: '412K views',
+    viewsLabel: '0 views',
+    viewCount: 0,
     uploadedAtLabel: '1 week ago',
     duration: '09:56',
     thumbnail: createCategoryPosterDataUrl({ label: 'Viral Short Clips', sublabel: 'Forest Friends Comedy Short' }),
@@ -434,13 +439,12 @@ function formatRelativeDate(iso?: string, fallbackIndex = 0): string {
   return presets[fallbackIndex % presets.length];
 }
 
-function deriveViewsLabel(id: string, index: number): string {
-  let hash = 0;
-  for (let i = 0; i < id.length; i++) {
-    hash = (hash * 31 + id.charCodeAt(i)) % 900;
-  }
-  const kViews = 42 + ((hash + index * 29) % 340);
-  return `${kViews}K views`;
+function formatRealViewsLabel(viewCount?: number): string {
+  const safe = typeof viewCount === 'number' && Number.isFinite(viewCount) ? Math.max(0, Math.floor(viewCount)) : 0;
+  if (safe === 1) return '1 view';
+  if (safe >= 1_000_000) return `${(safe / 1_000_000).toFixed(1).replace(/\.0$/, '')}M views`;
+  if (safe >= 1_000) return `${(safe / 1_000).toFixed(1).replace(/\.0$/, '')}K views`;
+  return `${safe} views`;
 }
 
 function formatSeconds(sec: number): string {
@@ -605,6 +609,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   const [feedCursor, setFeedCursor] = useState<string | null>(null);
   const [hasMoreRemoteVlogs, setHasMoreRemoteVlogs] = useState(false);
   const [visibleFeedLimit, setVisibleFeedLimit] = useState(12);
+  const [viewsVersion, setViewsVersion] = useState(0);
   const [watchPerkModalOpen, setWatchPerkModalOpen] = useState(false);
   const [watchPerkUnlocked, setWatchPerkUnlocked] = useState(false);
 
@@ -885,7 +890,10 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         return;
       }
       const isYoutube = vlog.videoType === 'youtube' || (validYt && !validDirect);
-      const trackedViews = typeof vlog.viewCount === 'number' ? vlog.viewCount : 0;
+      const trackedViews = Math.max(
+        typeof vlog.viewCount === 'number' ? vlog.viewCount : 0,
+        getTrackedVideoViewCount(vlog.id)
+      );
       items.push({
         id,
         title: vlog.title,
@@ -893,7 +901,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         creatorUid: vlog.uid,
         creatorAvatar: vlog.creatorPhotoURL,
         category: mapToFeedCategory(vlog.category, vlog.title),
-        viewsLabel: trackedViews > 0 ? `${trackedViews} views` : 'New upload',
+        viewsLabel: formatRealViewsLabel(trackedViews),
         viewCount: trackedViews,
         uploadedAtLabel: formatRelativeDate(vlog.createdAt, idx),
         duration: vlog.duration || '08:30',
@@ -917,7 +925,12 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     // 2. Add curated featured vlogs below fresh community uploads
     FEATURED_VLOG_FEED_VIDEOS.forEach((featured) => {
       if (seenIds.has(featured.id)) return;
-      items.push(featured);
+      const realViews = Math.max(featured.viewCount || 0, getTrackedVideoViewCount(featured.id));
+      items.push({
+        ...featured,
+        viewCount: realViews,
+        viewsLabel: formatRealViewsLabel(realViews),
+      });
       seenIds.add(featured.id);
     });
 
@@ -935,14 +948,18 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         return;
       }
       const isYoutube = validYt && vid.videoType !== 'native';
+      const realViews = Math.max(
+        typeof (vid as any).viewCount === 'number' ? (vid as any).viewCount : 0,
+        getTrackedVideoViewCount(vid.id)
+      );
       items.push({
         id: vid.id,
         title: vid.title,
         creator: vid.author || 'JoyEarn Vlogs',
         creatorUid: 'joyearn_official',
         category: mapToFeedCategory(vid.category, vid.title),
-        viewsLabel: deriveViewsLabel(vid.id, idx + 4),
-        viewCount: 0,
+        viewsLabel: formatRealViewsLabel(realViews),
+        viewCount: realViews,
         uploadedAtLabel: formatRelativeDate(undefined, idx),
         duration: vid.duration || '04:15',
         thumbnail: vid.thumbnail || DEFAULT_THUMBNAIL_FALLBACK,
@@ -960,7 +977,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
     });
 
     return items;
-  }, [communityVlogs, catalogVideos, catalogLikeCounts, catalogCommentCounts, safeModeEnabled]);
+  }, [communityVlogs, catalogVideos, catalogLikeCounts, catalogCommentCounts, safeModeEnabled, viewsVersion]);
 
   // Filtered & sorted list by category, library filter, discovery mode, and live search (#hashtag / @creator / title)
   const filteredVideos = useMemo(() => {
@@ -1067,8 +1084,11 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         },
         currentUser?.uid
       );
-      if (video.vlogRef?.id) {
-        void trackVideoViewStart(video.vlogRef.id, currentUser?.uid);
+      const analyticsTargetId = video.vlogRef?.id || video.id;
+      if (analyticsTargetId) {
+        void trackVideoViewStart(analyticsTargetId, currentUser?.uid).then(() => {
+          setViewsVersion((v) => v + 1);
+        });
       }
 
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });

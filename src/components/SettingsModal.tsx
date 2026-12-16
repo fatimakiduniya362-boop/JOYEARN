@@ -23,7 +23,6 @@ import {
   LogIn,
   Mail,
   User,
-  ShieldAlert,
   ShieldCheck,
   Eye,
   Star,

@@ -17,6 +17,11 @@ import {
   notifyServerBusy,
   registerAtomicPointsTxHandler,
 } from './firestoreService';
+import {
+  auth,
+  waitForAuthReady,
+  getFreshFirebaseIdToken,
+} from './googleAuth';
 import { getLocalDateKey } from './learningStreakService';
 import {
   MIN_WITHDRAW_USD,
@@ -147,7 +152,45 @@ const BACKUP_PREFIX = 'joyearn_points_backup_v2_';
 const MAX_SINGLE_EARN = 2500;
 
 function isAuthenticatedUid(uid?: string): uid is string {
-  return Boolean(uid && uid !== 'guest' && uid !== 'local');
+  return Boolean(uid && uid !== 'guest' && uid !== 'local' && uid !== 'device_user' && !uid.startsWith('joy_'));
+}
+
+function isPermissionOrAuthError(err: any): boolean {
+  if (!err) return false;
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code === 'permission-denied' ||
+    code === 'unauthenticated' ||
+    msg.includes('permission-denied') ||
+    msg.includes('permission_denied') ||
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('unauthenticated')
+  );
+}
+
+async function verifyFirebaseSessionForUid(uid: string): Promise<{
+  ok: boolean;
+  reason: 'ok' | 'offline' | 'unauthenticated' | 'uid_mismatch' | 'token_unavailable';
+}> {
+  if (!isAuthenticatedUid(uid)) {
+    return { ok: false, reason: 'unauthenticated' };
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { ok: false, reason: 'offline' };
+  }
+  const user = await waitForAuthReady().catch(() => auth.currentUser);
+  if (!user) {
+    return { ok: false, reason: 'unauthenticated' };
+  }
+  if (user.uid !== uid) {
+    return { ok: false, reason: 'uid_mismatch' };
+  }
+  const token = await getFreshFirebaseIdToken(false).catch(() => null);
+  if (!token) {
+    return { ok: false, reason: 'token_unavailable' };
+  }
+  return { ok: true, reason: 'ok' };
 }
 
 export function sanitizeTxId(raw: string): string {
@@ -744,10 +787,17 @@ export async function commitAtomicPointsTransaction(params: {
     };
   }
 
-  // Authenticated user: execute atomic Firestore transaction for verified_rewarded_ad or deduction
+  // Authenticated user with verified Firebase Auth session + token:
+  // Execute atomic Firestore transaction with one token-refresh retry if needed.
   const db = getFirestoreDB();
-  if (db) {
-    try {
+  let firestorePermissionDenied = false;
+  let firestoreFailureReason: string | undefined;
+  const sessionCheck = db
+    ? await verifyFirebaseSessionForUid(uid)
+    : ({ ok: false, reason: 'unauthenticated' } as const);
+
+  if (db && sessionCheck.ok) {
+    const executeLedgerTransaction = async () => {
       const userRef = doc(db, 'users', uid);
       const ledgerRef = doc(db, 'users', uid, 'reward_ledger', cleanTxId);
       const adVerifyRef =
@@ -755,7 +805,7 @@ export async function commitAtomicPointsTransaction(params: {
           ? doc(db, 'users', uid, 'ad_reward_verifications', cleanTxId)
           : null;
 
-      const txOutcome = await runTransaction(db, async (tx) => {
+      return runTransaction(db, async (tx) => {
         const [existingLedgerSnap, userSnap] = await Promise.all([
           tx.get(ledgerRef),
           tx.get(userRef),
@@ -931,15 +981,33 @@ export async function commitAtomicPointsTransaction(params: {
           serverCat: serverCatUpdate,
         };
       });
+    };
+
+    try {
+      let txOutcome: Awaited<ReturnType<typeof executeLedgerTransaction>>;
+      try {
+        txOutcome = await executeLedgerTransaction();
+      } catch (firstErr: any) {
+        if (isPermissionOrAuthError(firstErr) && auth.currentUser?.uid === uid) {
+          const refreshed = await getFreshFirebaseIdToken(true).catch(() => null);
+          if (refreshed) {
+            txOutcome = await executeLedgerTransaction();
+          } else {
+            throw firstErr;
+          }
+        } else {
+          throw firstErr;
+        }
+      }
 
       if (txOutcome.duplicate) {
-        const cleanedBalance = Math.max(0, txOutcome.balance + remainingPendingDelta);
+        const verifiedBalance = Math.max(0, txOutcome.balance);
         const dupApprovedUsd = Math.max(vault.approvedBalanceUSD || 0, txOutcome.serverCat.convertedDollarBalance);
         if (alreadyInPendingLocal) {
           saveLocalPointsVault(uid, {
             ...vault,
-            points: cleanedBalance,
-            totalEarned: Math.max(txOutcome.totalEarned, cleanedBalance),
+            points: verifiedBalance,
+            totalEarned: Math.max(txOutcome.totalEarned, verifiedBalance),
             approvedBalanceUSD: dupApprovedUsd,
             pendingTxs: remainingPendingOthers,
             verifiedTxs: [
@@ -951,8 +1019,8 @@ export async function commitAtomicPointsTransaction(params: {
         return {
           status: 'duplicate',
           txId: cleanTxId,
-          balance: cleanedBalance,
-          totalEarned: Math.max(txOutcome.totalEarned, cleanedBalance),
+          balance: verifiedBalance,
+          totalEarned: Math.max(txOutcome.totalEarned, verifiedBalance),
           category,
           eligiblePoints: txOutcome.serverCat.eligiblePoints,
           totalEligiblePointsEarned: txOutcome.serverCat.totalEligiblePointsEarned,
@@ -971,8 +1039,8 @@ export async function commitAtomicPointsTransaction(params: {
         status: 'verified',
       };
       const committedCat = txOutcome.serverCat;
-      const finalLocalBalance = Math.max(0, txOutcome.balance + remainingPendingDelta);
-      const finalLocalTotal = Math.max(txOutcome.totalEarned, finalLocalBalance);
+      const finalConfirmedBalance = Math.max(0, txOutcome.balance);
+      const finalConfirmedTotal = Math.max(txOutcome.totalEarned, finalConfirmedBalance);
       const committedApprovedUsd = Math.max(
         vault.approvedBalanceUSD || 0,
         +((vault.approvedBalanceUSD || 0) + (committedCat.conversionRecord?.dollarsAdded || 0)).toFixed(2),
@@ -981,10 +1049,10 @@ export async function commitAtomicPointsTransaction(params: {
 
       const nextVault: LocalPointsVault = {
         ...vault,
-        points: finalLocalBalance,
+        points: finalConfirmedBalance,
         todayPoints: txOutcome.todayPoints,
         todayDateKey: todayKey,
-        totalEarned: finalLocalTotal,
+        totalEarned: finalConfirmedTotal,
         streakDays: txOutcome.streakDays,
         approvedBalanceUSD: committedApprovedUsd,
         eligiblePoints: committedCat.eligiblePoints,
@@ -1015,8 +1083,8 @@ export async function commitAtomicPointsTransaction(params: {
       return {
         status: 'committed',
         txId: cleanTxId,
-        balance: finalLocalBalance,
-        totalEarned: finalLocalTotal,
+        balance: finalConfirmedBalance,
+        totalEarned: finalConfirmedTotal,
         category,
         eligiblePoints: committedCat.eligiblePoints,
         totalEligiblePointsEarned: committedCat.totalEligiblePointsEarned,
@@ -1044,12 +1112,32 @@ export async function commitAtomicPointsTransaction(params: {
       if (isQuotaOrResourceExhausted(err)) {
         notifyServerBusy();
       }
-      safeLog('Wallet', 'warn', 'Firestore transaction failed; queuing reward locally for verification', {
+      firestorePermissionDenied = isPermissionOrAuthError(err);
+      firestoreFailureReason = firestorePermissionDenied
+        ? 'Verification pending sign-in refresh.'
+        : 'Saved offline — pending verification once online.';
+      safeLog('Wallet', 'warn', 'Firestore transaction failed; holding reward in pending verification queue', {
         category,
+        permissionDenied: firestorePermissionDenied,
         code: err?.code || (err instanceof Error ? err.message.slice(0, 80) : 'unknown'),
       });
     }
+  } else if (db && !sessionCheck.ok) {
+    firestorePermissionDenied = sessionCheck.reason === 'uid_mismatch' || sessionCheck.reason === 'token_unavailable';
+    firestoreFailureReason =
+      sessionCheck.reason === 'offline'
+        ? 'Offline — reward queued pending verification once online.'
+        : 'Account verification pending — reward held in pending verification queue.';
   }
+
+  // CRITICAL: Unconfirmed / failed-sync / permission-denied rewards MUST NEVER be added to
+  // confirmed/spendable vault.points, totalEarned, taskPoints, or approvedBalanceUSD!
+  // Hold them strictly in pendingTxs until Firestore confirms commitment.
+  const pendingEntry: PointsLedgerEntry = {
+    ...localEntry,
+    balanceAfter: vault.points,
+    status: 'pending_sync',
+  };
 
   if (isOfflineReplay && alreadyInPendingLocal) {
     return {
@@ -1067,32 +1155,19 @@ export async function commitAtomicPointsTransaction(params: {
       activityXp: vault.activityXp,
       dailyRewardPoints: vault.dailyRewardPoints,
       referralPoints: vault.referralPoints,
-      entry: vault.pendingTxs.find((t) => t.txId === cleanTxId) || localEntry,
+      entry: vault.pendingTxs.find((t) => t.txId === cleanTxId) || pendingEntry,
+      reason: firestoreFailureReason,
     };
   }
 
   const queuedVault: LocalPointsVault = {
     ...vault,
-    points: optimisticBalance,
-    todayPoints: optimisticToday,
+    points: vault.points,
+    todayPoints: vault.todayPoints,
     todayDateKey: todayKey,
-    totalEarned: optimisticTotal,
-    streakDays: typeof streakDays === 'number' ? Math.max(vault.streakDays, streakDays) : vault.streakDays,
-    approvedBalanceUSD: localApprovedAfter,
-    eligiblePoints: catUpdate.eligiblePoints,
-    totalEligiblePointsEarned: catUpdate.totalEligiblePointsEarned,
-    convertedDollarBalance: catUpdate.convertedDollarBalance,
-    conversionCount: catUpdate.conversionCount,
-    conversionTxs: catUpdate.conversionTxs,
-    taskPoints: catUpdate.taskPoints,
-    taskRewardTxs: catUpdate.taskRewardTxs,
-    activityXp: catUpdate.activityXp,
-    activityXpTxs: catUpdate.activityXpTxs,
-    dailyRewardPoints: catUpdate.dailyRewardPoints,
-    dailyRewardTxs: catUpdate.dailyRewardTxs,
-    referralPoints: catUpdate.referralPoints,
-    referralTxs: catUpdate.referralTxs,
-    pendingTxs: [localEntry, ...remainingPendingOthers].slice(0, 100),
+    totalEarned: vault.totalEarned,
+    approvedBalanceUSD: vault.approvedBalanceUSD,
+    pendingTxs: [pendingEntry, ...remainingPendingOthers].slice(0, 100),
   };
   saveLocalPointsVault(uid, queuedVault);
 
@@ -1111,6 +1186,7 @@ export async function commitAtomicPointsTransaction(params: {
       email,
       displayName,
       streakDays,
+      requiresReauth: firestorePermissionDenied,
     },
     timestamp: Date.now(),
   });
@@ -1118,20 +1194,20 @@ export async function commitAtomicPointsTransaction(params: {
   return {
     status: 'queued_offline',
     txId: cleanTxId,
-    balance: optimisticBalance,
-    totalEarned: optimisticTotal,
+    balance: vault.points,
+    totalEarned: vault.totalEarned,
     category,
-    eligiblePoints: catUpdate.eligiblePoints,
-    totalEligiblePointsEarned: catUpdate.totalEligiblePointsEarned,
-    convertedDollarBalance: catUpdate.convertedDollarBalance,
-    approvedBalanceUSD: localApprovedAfter,
-    dollarsConvertedNow: catUpdate.conversionRecord?.dollarsAdded || 0,
-    taskPoints: catUpdate.taskPoints,
-    activityXp: catUpdate.activityXp,
-    dailyRewardPoints: catUpdate.dailyRewardPoints,
-    referralPoints: catUpdate.referralPoints,
-    entry: localEntry,
-    conversion: catUpdate.conversionRecord,
+    eligiblePoints: vault.eligiblePoints,
+    totalEligiblePointsEarned: vault.totalEligiblePointsEarned,
+    convertedDollarBalance: vault.convertedDollarBalance,
+    approvedBalanceUSD: vault.approvedBalanceUSD,
+    dollarsConvertedNow: 0,
+    taskPoints: vault.taskPoints || 0,
+    activityXp: vault.activityXp,
+    dailyRewardPoints: vault.dailyRewardPoints,
+    referralPoints: vault.referralPoints,
+    entry: pendingEntry,
+    reason: firestoreFailureReason || 'Reward pending verification — not yet credited to spendable balance.',
   };
 }
 
@@ -1210,8 +1286,9 @@ export async function commitVerifiedRewardedAdPoint(params: {
     verifiedTxs: [auditEntry, ...vault.verifiedTxs.filter((t) => t.txId !== cleanTxId)].slice(0, 200),
   });
 
-  if (isAuthenticatedUid(params.uid) && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-    const db = getFirestoreDB();
+  if (isAuthenticatedUid(params.uid)) {
+    const adSession = await verifyFirebaseSessionForUid(params.uid);
+    const db = adSession.ok ? getFirestoreDB() : null;
     if (db) {
       try {
         await Promise.race([
@@ -1347,7 +1424,8 @@ export async function loadVerifiedUserBalance(uid: string): Promise<VerifiedBala
   const vault = readLocalPointsVault(uid);
   const todayKey = getLocalDateKey();
 
-  if (!isAuthenticatedUid(uid)) {
+  const sessionCheck = await verifyFirebaseSessionForUid(uid);
+  if (!sessionCheck.ok) {
     return {
       syncStatus: 'cached_unverified',
       points: vault.points,
@@ -1357,6 +1435,10 @@ export async function loadVerifiedUserBalance(uid: string): Promise<VerifiedBala
       approvedBalanceUSD: vault.approvedBalanceUSD,
       pendingSyncCount: vault.pendingTxs.length,
       transactions: [...vault.pendingTxs, ...vault.verifiedTxs].slice(0, 150),
+      errorReason:
+        sessionCheck.reason === 'offline'
+          ? 'Device is offline; showing last confirmed balance.'
+          : 'Waiting for verified account session; showing last confirmed balance.',
     };
   }
 
@@ -1377,16 +1459,30 @@ export async function loadVerifiedUserBalance(uid: string): Promise<VerifiedBala
 
   try {
     const userRef = doc(db, 'users', uid);
-    const [userSnap, ledgerSnap] = await Promise.all([
-      getDoc(userRef),
-      getDocs(
-        query(
-          collection(db, 'users', uid, 'reward_ledger'),
-          orderBy('createdAt', 'desc'),
-          limit(150)
-        )
-      ).catch(() => null),
-    ]);
+    const ledgerQuery = query(
+      collection(db, 'users', uid, 'reward_ledger'),
+      orderBy('createdAt', 'desc'),
+      limit(150)
+    );
+
+    const fetchUserAndLedger = async () => Promise.all([getDoc(userRef), getDocs(ledgerQuery)]);
+
+    let userSnap;
+    let ledgerSnap;
+    try {
+      [userSnap, ledgerSnap] = await fetchUserAndLedger();
+    } catch (firstReadErr: any) {
+      if (isPermissionOrAuthError(firstReadErr) && auth.currentUser?.uid === uid) {
+        const refreshed = await getFreshFirebaseIdToken(true).catch(() => null);
+        if (refreshed) {
+          [userSnap, ledgerSnap] = await fetchUserAndLedger();
+        } else {
+          throw firstReadErr;
+        }
+      } else {
+        throw firstReadErr;
+      }
+    }
 
     const serverLedger: PointsLedgerEntry[] = ledgerSnap
       ? ledgerSnap.docs.map((d) => {
@@ -1420,7 +1516,7 @@ export async function loadVerifiedUserBalance(uid: string): Promise<VerifiedBala
     }
 
     const data = userSnap.data();
-    let serverPoints = typeof data.points === 'number' ? Math.max(0, data.points) : 0;
+    const serverPoints = typeof data.points === 'number' ? Math.max(0, data.points) : 0;
     const serverTotal = typeof data.totalEarned === 'number' ? Math.max(data.totalEarned, serverPoints) : serverPoints;
     const serverToday =
       data.lastActiveDate === todayKey && typeof data.todayPoints === 'number'
@@ -1451,73 +1547,20 @@ export async function loadVerifiedUserBalance(uid: string): Promise<VerifiedBala
       if (serverResetAt && t.createdAt && t.createdAt < serverResetAt) return false;
       return true;
     });
-    const remainingPendingDelta = stillPending.reduce((sum, t) => sum + (t.points || 0), 0);
 
-    // Automatic safe reconciliation check:
-    // If a controlled one-time points reset occurred, ONLY reconcile post-reset ledger entries
-    // so historical pre-reset transactions remain preserved without resurrecting cleared balances.
-    const ledgerForReconciliation = serverResetAt
-      ? serverLedger.filter((t) => t.createdAt >= serverResetAt)
-      : serverLedger;
-    const reconciliation = evaluateLedgerReconciliation(serverPoints, ledgerForReconciliation, true);
-    let syncStatus: 'verified' | 'reconciled' = 'verified';
-    let reconciledDiff: number | undefined;
-
-    if (reconciliation.action === 'reconcile_upward' && reconciliation.diff > 0) {
-      savePointsBackupSnapshot(uid, vault, 'pre_reconciliation');
-      try {
-        await runTransaction(db, async (tx) => {
-          const freshSnap = await tx.get(userRef);
-          const freshPts = freshSnap.exists() && typeof freshSnap.data().points === 'number'
-            ? freshSnap.data().points
-            : 0;
-          if (reconciliation.trustedBalance > freshPts) {
-            tx.set(
-              userRef,
-              {
-                points: reconciliation.trustedBalance,
-                totalEarned: Math.max(serverTotal, reconciliation.trustedBalance),
-                updatedAt: new Date().toISOString(),
-                serverUpdatedAt: serverTimestamp(),
-              },
-              { merge: true }
-            );
-          }
-        });
-
-        const logId = `rec_${Date.now()}`;
-        await setDoc(doc(db, 'users', uid, 'reconciliation_logs', logId), {
-          logId,
-          uid,
-          previousPoints: serverPoints,
-          reconciledPoints: reconciliation.trustedBalance,
-          diff: reconciliation.diff,
-          ledgerNetTotal: reconciliation.ledgerNetTotal,
-          duplicateCount: reconciliation.duplicateCount,
-          note: reconciliation.note,
-          createdAt: new Date().toISOString(),
-          serverCreatedAt: serverTimestamp(),
-        });
-
-        serverPoints = reconciliation.trustedBalance;
-        syncStatus = 'reconciled';
-        reconciledDiff = reconciliation.diff;
-      } catch {
-        // Never lose points if reconciliation write fails transiently
-      }
-    }
-
-    // CRITICAL BALANCE PROTECTION: NEVER allow reset migration flags to erase existing saved balances
-    const effectivePoints = Math.max(0, serverPoints + remainingPendingDelta, vault.points);
-    const effectiveTotal = Math.max(serverTotal, effectivePoints, vault.totalEarned);
+    // CRITICAL BALANCE PROTECTION:
+    // - Confirmed spendable balance comes ONLY from authoritative server data (never inflated by unconfirmed pendingTxs)
+    // - Existing saved balances (points, $0.01+, $2.50+, eligiblePoints) are strictly preserved
+    const confirmedPoints = Math.max(0, serverPoints);
+    const confirmedTotal = Math.max(serverTotal, confirmedPoints);
 
     const updatedVault: LocalPointsVault = {
       ...vault,
       uid,
-      points: effectivePoints,
+      points: confirmedPoints,
       todayPoints: Math.max(serverToday, vault.todayDateKey === todayKey ? vault.todayPoints : 0),
       todayDateKey: todayKey,
-      totalEarned: effectiveTotal,
+      totalEarned: confirmedTotal,
       streakDays: Math.max(serverStreak, vault.streakDays),
       approvedBalanceUSD: Math.max(approvedBalanceUSD, vault.approvedBalanceUSD || 0, serverConverted),
       eligiblePoints: Math.max(
@@ -1553,15 +1596,14 @@ export async function loadVerifiedUserBalance(uid: string): Promise<VerifiedBala
     saveLocalPointsVault(uid, updatedVault);
 
     return {
-      syncStatus,
-      points: effectivePoints,
+      syncStatus: 'verified',
+      points: confirmedPoints,
       todayPoints: updatedVault.todayPoints,
-      totalEarned: effectiveTotal,
+      totalEarned: confirmedTotal,
       streakDays: updatedVault.streakDays,
-      approvedBalanceUSD,
+      approvedBalanceUSD: updatedVault.approvedBalanceUSD,
       pendingSyncCount: stillPending.length,
       transactions: [...stillPending, ...serverLedger].slice(0, 150),
-      reconciledDiff,
       pointsResetMigrationId: updatedVault.pointsResetMigrationId,
       pointsResetAt: updatedVault.pointsResetAt,
     };

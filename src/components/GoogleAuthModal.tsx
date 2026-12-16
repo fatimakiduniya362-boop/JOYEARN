@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   Mail,
   CheckCircle2,
@@ -15,6 +15,7 @@ import {
   auth,
   emailPasswordRegister,
   emailPasswordSignIn,
+  formatAuthErrorMessage,
   googleSignIn,
   isLegacyLocalProfileUid,
   logout,
@@ -42,6 +43,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
   currentPoints,
   streakDays
 }) => {
+  const authLockRef = useRef(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -86,6 +88,8 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
   };
 
   const handleSignIn = async () => {
+    if (authLockRef.current || isLoading) return;
+    authLockRef.current = true;
     setIsLoading(true);
     setErrorMessage(null);
     setSuccessNotice(null);
@@ -102,37 +106,27 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
         err?.message?.includes('disallowed_useragent')
       ) {
         setShowEmailAuthForm(true);
-        setErrorMessage(
-          seniorMode
-            ? 'اس ایپ ویو میں گوگل پاپ اپ محدود ہے۔ نیچے ای میل اور پاس ورڈ سے محفوظ سائن ان کریں۔'
-            : 'Google Sign-In popup is restricted in this view. Sign in with your email and password below to verify your session.'
-        );
+        setErrorMessage(formatAuthErrorMessage(err, seniorMode));
         return;
       }
 
       if (err?.code === 'auth/popup-blocked' || err?.message?.includes('popup-blocked') || err?.isPopupBlocked) {
         setShowEmailAuthForm(true);
-        setErrorMessage(
-          seniorMode
-            ? 'گوگل پاپ اپ ونڈو بلاک ہو گئی ہے۔ براہ کرم نیچے ای میل سے سائن ان کریں۔'
-            : 'Google Sign-in popup was blocked. Allow popups or sign in with email below.'
-        );
+        setErrorMessage(formatAuthErrorMessage(err, seniorMode));
         return;
       }
 
       console.error(err);
-      setErrorMessage(
-        err.message?.includes('popup-closed')
-          ? seniorMode ? 'لاگ ان ونڈو بند ہو گئی۔ دوبارہ کوشش کریں۔' : 'Sign-in window was closed. Please try again.'
-          : err.message || 'Failed to sign in with Google'
-      );
+      setErrorMessage(formatAuthErrorMessage(err, seniorMode));
     } finally {
+      authLockRef.current = false;
       setIsLoading(false);
     }
   };
 
   const handleEmailAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (authLockRef.current || isLoading) return;
     const cleanEmail = emailInput.trim();
     if (!cleanEmail || !passwordInput) {
       setErrorMessage('Please enter both your email address and password.');
@@ -142,6 +136,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
       setErrorMessage('Password must be at least 6 characters.');
       return;
     }
+    authLockRef.current = true;
     setIsLoading(true);
     setErrorMessage(null);
     setSuccessNotice(null);
@@ -152,33 +147,30 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
           : await emailPasswordSignIn(cleanEmail, passwordInput);
       finalizeSignedInUser(res.user);
     } catch (err: any) {
-      const code = String(err?.code || '');
-      if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
-        setErrorMessage('Incorrect email or password. Try again or switch to Create Account.');
-      } else if (code === 'auth/email-already-in-use') {
-        setErrorMessage('This email already has an account. Switch to Sign In to continue.');
-      } else {
-        setErrorMessage(err?.message || 'Could not authenticate with email. Please try again.');
-      }
+      setErrorMessage(formatAuthErrorMessage(err, seniorMode));
     } finally {
+      authLockRef.current = false;
       setIsLoading(false);
     }
   };
 
   const handlePasswordReset = async () => {
+    if (authLockRef.current || isLoading) return;
     const cleanEmail = emailInput.trim();
     if (!cleanEmail) {
       setErrorMessage('Enter your email address first.');
       return;
     }
+    authLockRef.current = true;
     setIsLoading(true);
     setErrorMessage(null);
     try {
       await sendPasswordReset(cleanEmail);
       setSuccessNotice(`Password reset link sent to ${cleanEmail}.`);
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Could not send reset email.');
+      setErrorMessage(formatAuthErrorMessage(err, seniorMode));
     } finally {
+      authLockRef.current = false;
       setIsLoading(false);
     }
   };
@@ -191,7 +183,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
         seniorMode ? 'آپ کامیابی سے لاگ آؤٹ ہو چکے ہیں' : 'Successfully signed out'
       );
     } catch (err: any) {
-      setErrorMessage(err.message || 'Logout failed');
+      setErrorMessage(formatAuthErrorMessage(err, seniorMode));
     }
   };
 

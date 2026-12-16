@@ -1,4 +1,6 @@
-import { apiFetch } from './platformApiService';
+import { doc, runTransaction } from 'firebase/firestore';
+import { getFirestoreDB } from './firestoreService';
+import { apiFetch, isStaticOrWorkerOrigin } from './platformApiService';
 import { getUserVlogs, VlogItem } from './vlogService';
 
 export interface WatchHistoryEntry {
@@ -44,7 +46,11 @@ const WATCH_HISTORY_PREFIX = 'joyearn_watch_history_';
 const WATCH_PROGRESS_PREFIX = 'joyearn_watch_progress_';
 const WATCH_LATER_PREFIX = 'joyearn_watch_later_';
 const LOCAL_ANALYTICS_KEY = 'joyearn_local_video_analytics';
+const TRACKED_VIEW_DEDUPE_KEY = 'joyearn_tracked_views_v1';
 const VIEWER_SESSION_KEY = 'joyearn_viewer_session_id';
+const VIEW_DEDUPE_TTL_MS = 24 * 60 * 60 * 1000;
+
+const inMemoryTrackedViewKeys = new Set<string>();
 
 function getViewerSessionId(): string {
   if (typeof window === 'undefined') return 'server_viewer';
@@ -58,6 +64,44 @@ function getViewerSessionId(): string {
   } catch {
     return `vs_${Date.now()}`;
   }
+}
+
+function hasRecentlyCountedView(vlogId: string, viewerKey: string): boolean {
+  const dedupeKey = `${vlogId}::${viewerKey}`;
+  if (inMemoryTrackedViewKeys.has(dedupeKey)) {
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = localStorage.getItem(TRACKED_VIEW_DEDUPE_KEY);
+    const map: Record<string, number> = raw ? JSON.parse(raw) : {};
+    const lastAt = map[dedupeKey];
+    if (typeof lastAt === 'number' && Date.now() - lastAt < VIEW_DEDUPE_TTL_MS) {
+      inMemoryTrackedViewKeys.add(dedupeKey);
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+function markViewCounted(vlogId: string, viewerKey: string): void {
+  const dedupeKey = `${vlogId}::${viewerKey}`;
+  inMemoryTrackedViewKeys.add(dedupeKey);
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(TRACKED_VIEW_DEDUPE_KEY);
+    const map: Record<string, number> = raw ? JSON.parse(raw) : {};
+    const now = Date.now();
+    // Prune stale entries beyond 7 days
+    const pruned: Record<string, number> = {};
+    for (const [k, ts] of Object.entries(map)) {
+      if (typeof ts === 'number' && now - ts < VIEW_DEDUPE_TTL_MS * 7) {
+        pruned[k] = ts;
+      }
+    }
+    pruned[dedupeKey] = now;
+    localStorage.setItem(TRACKED_VIEW_DEDUPE_KEY, JSON.stringify(pruned));
+  } catch {}
 }
 
 function readLocalAnalyticsMap(): Record<
@@ -80,6 +124,12 @@ function writeLocalAnalyticsMap(
   try {
     localStorage.setItem(LOCAL_ANALYTICS_KEY, JSON.stringify(map));
   } catch {}
+}
+
+export function getTrackedVideoViewCount(vlogId: string): number {
+  if (!vlogId) return 0;
+  const map = readLocalAnalyticsMap();
+  return Math.max(0, Number(map[vlogId]?.views || 0));
 }
 
 export function getWatchHistory(uid?: string | null): WatchHistoryEntry[] {
@@ -176,23 +226,51 @@ export function toggleWatchLater(videoKey: string, uid?: string | null): { saved
 
 export async function trackVideoViewStart(vlogId: string, viewerUid?: string | null): Promise<void> {
   if (!vlogId) return;
-  const viewerKey = viewerUid || getViewerSessionId();
+  const cleanUid = viewerUid && viewerUid !== 'guest' ? viewerUid : null;
+  const viewerKey = cleanUid || getViewerSessionId();
+  if (hasRecentlyCountedView(vlogId, viewerKey)) {
+    return;
+  }
+  markViewCounted(vlogId, viewerKey);
+
   const map = readLocalAnalyticsMap();
   const prev = map[vlogId] || { views: 0, uniqueViewers: [], totalWatchSeconds: 0, completedViews: 0 };
-  prev.views += 1;
-  if (!prev.uniqueViewers.includes(viewerKey)) prev.uniqueViewers.push(viewerKey);
+  if (!prev.uniqueViewers.includes(viewerKey)) {
+    prev.uniqueViewers.push(viewerKey);
+  }
+  prev.views = Math.max(prev.views + 1, prev.uniqueViewers.length);
   map[vlogId] = prev;
   writeLocalAnalyticsMap(map);
 
-  await apiFetch('/api/v1/analytics/view', {
-    method: 'POST',
-    body: JSON.stringify({
-      vlogId,
-      isViewStart: true,
-      watchSecondsDelta: 0,
-      viewerSessionId: viewerKey,
-    }),
-  }).catch(() => {});
+  // Atomically record unique viewer view in Firestore when signed in
+  const db = getFirestoreDB();
+  if (db && cleanUid) {
+    try {
+      const vlogRef = doc(db, 'vlogs', vlogId);
+      const viewRef = doc(db, 'vlogs', vlogId, 'views', cleanUid);
+      await runTransaction(db, async (tx) => {
+        const [vlogSnap, viewSnap] = await Promise.all([tx.get(vlogRef), tx.get(viewRef)]);
+        if (!vlogSnap.exists() || viewSnap.exists()) return;
+        const currentViews = typeof vlogSnap.data()?.viewCount === 'number' ? vlogSnap.data().viewCount : 0;
+        tx.set(viewRef, { uid: cleanUid, createdAt: new Date().toISOString() });
+        tx.update(vlogRef, { viewCount: currentViews + 1 });
+      });
+    } catch {
+      // Non-fatal on curated/seed clips or offline state
+    }
+  }
+
+  if (!isStaticOrWorkerOrigin()) {
+    await apiFetch('/api/v1/analytics/view', {
+      method: 'POST',
+      body: JSON.stringify({
+        vlogId,
+        isViewStart: true,
+        watchSecondsDelta: 0,
+        viewerSessionId: viewerKey,
+      }),
+    }).catch(() => {});
+  }
 }
 
 export async function trackVideoWatchSeconds(
@@ -203,7 +281,7 @@ export async function trackVideoWatchSeconds(
 ): Promise<void> {
   if (!vlogId || deltaSeconds <= 0) return;
   const cleanDelta = Math.min(60, Math.max(0.5, deltaSeconds));
-  const viewerKey = viewerUid || getViewerSessionId();
+  const viewerKey = (viewerUid && viewerUid !== 'guest' ? viewerUid : null) || getViewerSessionId();
   const map = readLocalAnalyticsMap();
   const prev = map[vlogId] || { views: 0, uniqueViewers: [], totalWatchSeconds: 0, completedViews: 0 };
   if (!prev.uniqueViewers.includes(viewerKey)) prev.uniqueViewers.push(viewerKey);
@@ -212,35 +290,39 @@ export async function trackVideoWatchSeconds(
   map[vlogId] = prev;
   writeLocalAnalyticsMap(map);
 
-  await apiFetch('/api/v1/analytics/view', {
-    method: 'POST',
-    body: JSON.stringify({
-      vlogId,
-      watchSecondsDelta: cleanDelta,
-      completed,
-      viewerSessionId: viewerKey,
-    }),
-  }).catch(() => {});
+  if (!isStaticOrWorkerOrigin()) {
+    await apiFetch('/api/v1/analytics/view', {
+      method: 'POST',
+      body: JSON.stringify({
+        vlogId,
+        watchSecondsDelta: cleanDelta,
+        completed,
+        viewerSessionId: viewerKey,
+      }),
+    }).catch(() => {});
+  }
 }
 
 export async function fetchCreatorAnalytics(
   uid: string,
   followersCount = 0
 ): Promise<CreatorAnalyticsSummary> {
-  const res = await apiFetch<CreatorAnalyticsSummary>(`/api/v1/analytics/creator/${encodeURIComponent(uid)}`, {
-    requireAuth: true,
-  });
-  if (res.ok && res.data) {
-    return {
-      ...res.data,
-      followersCount: Math.max(res.data.followersCount || 0, followersCount),
-      verifiedPartnerRevenueUsd: res.data.monetizationStatus === 'verified_partner'
-        ? res.data.verifiedPartnerRevenueUsd || 0
-        : 0,
-    };
+  if (!isStaticOrWorkerOrigin()) {
+    const res = await apiFetch<CreatorAnalyticsSummary>(`/api/v1/analytics/creator/${encodeURIComponent(uid)}`, {
+      requireAuth: true,
+    });
+    if (res.ok && res.data) {
+      return {
+        ...res.data,
+        followersCount: Math.max(res.data.followersCount || 0, followersCount),
+        verifiedPartnerRevenueUsd: res.data.monetizationStatus === 'verified_partner'
+          ? res.data.verifiedPartnerRevenueUsd || 0
+          : 0,
+      };
+    }
   }
 
-  // Honest local aggregation from real tracked sessions (never fabricated)
+  // Honest local/Firestore aggregation from real tracked sessions (never fabricated)
   const myVlogs: VlogItem[] = await getUserVlogs(uid).catch(() => []);
   const localMap = readLocalAnalyticsMap();
   const perVideo: VideoAnalyticsBreakdown[] = myVlogs.map((v) => {
@@ -252,7 +334,7 @@ export async function fetchCreatorAnalytics(
       title: v.title,
       visibility: v.visibility || 'public',
       views,
-      uniqueViewers: rec?.uniqueViewers?.length || 0,
+      uniqueViewers: rec?.uniqueViewers?.length || (views > 0 ? views : 0),
       totalWatchSeconds,
       avgViewDurationSeconds: views > 0 ? Number((totalWatchSeconds / views).toFixed(1)) : 0,
       completedViews: rec?.completedViews || 0,

@@ -200,7 +200,8 @@ async function runGameTasksAndAdMobFullSuite() {
     });
     assert.equal(offlineClaim.status, 'queued_offline');
     const offlineVault = readLocalPointsVault(offlineUid);
-    assert.equal(offlineVault.points, 30);
+    assert.equal(offlineVault.points, 0);
+    assert.equal(offlineVault.pendingTxs[0]?.points, 30);
     assert.equal(offlineVault.pendingTxs[0]?.status, 'pending_sync');
     const offlineTasks = buildUnifiedGameTasks({
       uid: offlineUid,

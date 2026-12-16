@@ -662,6 +662,20 @@ export const WalletPage: React.FC<WalletPageProps> = ({
       }, 0);
   }, [userWithdrawals, activePointsPerDollar]);
 
+  const pendingVerificationRewards = useMemo(
+    () => transactions.filter((tx) => tx.type === 'earn' && tx.status === 'Pending'),
+    [transactions]
+  );
+
+  const pendingVerificationPoints = useMemo(
+    () =>
+      pendingVerificationRewards.reduce(
+        (sum, tx) => sum + (typeof tx.points === 'number' && tx.points > 0 ? tx.points : 0),
+        0
+      ),
+    [pendingVerificationRewards]
+  );
+
   const totalSpentJoyPoints = useMemo(() => {
     return transactions.reduce((sum, tx) => {
       if (typeof tx.points === 'number' && tx.points < 0) {
@@ -999,6 +1013,11 @@ export const WalletPage: React.FC<WalletPageProps> = ({
             <span className="text-[13px] font-black text-[#ec0078] tabular-nums">
               ${pendingWithdrawalsUSD.toFixed(2)}
             </span>
+            {pendingVerificationPoints > 0 && (
+              <span className="text-[9.5px] font-bold text-amber-700 leading-none">
+                +{pendingVerificationPoints.toLocaleString()} Pts pending
+              </span>
+            )}
           </button>
         </section>
 
@@ -2362,19 +2381,25 @@ export const WalletPage: React.FC<WalletPageProps> = ({
               </div>
             )}
 
-            {/* DETAIL SHEET 3: PENDING REWARDS */}
+            {/* DETAIL SHEET 3: PENDING REWARDS & WITHDRAWALS */}
             {activeSummaryModal === 'pending_rewards' && (
               <div className="space-y-3 text-xs">
                 <div className="bg-amber-50 rounded-2xl p-3.5 border border-amber-200 flex items-center justify-between">
                   <div>
                     <span className="text-[10px] uppercase font-bold text-amber-700">Awaiting Verification</span>
-                    <div className="text-xl font-black text-amber-700 mt-0.5">{pendingRequestsCount} Requests</div>
-                    <span className="text-[11px] font-bold text-amber-600">Review time: {PAYOUT_REVIEW_TEXT}</span>
+                    <div className="text-xl font-black text-amber-700 mt-0.5">
+                      {pendingRequestsCount} Withdrawals{pendingVerificationRewards.length > 0 ? ` • ${pendingVerificationRewards.length} Rewards` : ''}
+                    </div>
+                    <span className="text-[11px] font-bold text-amber-600">
+                      {pendingVerificationPoints > 0
+                        ? `+${pendingVerificationPoints.toLocaleString()} Pts pending verification (not yet spendable)`
+                        : `Review time: ${PAYOUT_REVIEW_TEXT}`}
+                    </span>
                   </div>
                   <div className="text-3xl">⏳</div>
                 </div>
 
-                {pendingRequestsCount === 0 ? (
+                {pendingRequestsCount === 0 && pendingVerificationRewards.length === 0 ? (
                   <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-center space-y-1">
                     <p className="font-bold text-slate-700">No Pending Requests</p>
                     <p className="text-[11px] text-slate-400">
@@ -2382,7 +2407,7 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                     </p>
                   </div>
                 ) : (
-                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto">
                     {userWithdrawals.filter((w) => w.status === 'Pending' || w.status === 'Submitted' || w.status === 'Under review').map((pt) => (
                       <div key={pt.id} className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 flex justify-between items-center">
                         <div>
@@ -2391,6 +2416,17 @@ export const WalletPage: React.FC<WalletPageProps> = ({
                         </div>
                         <span className="text-[10px] font-black text-amber-700 bg-amber-100 px-2 py-0.5 rounded-md shrink-0">
                           {pt.status} ({PAYOUT_REVIEW_TEXT})
+                        </span>
+                      </div>
+                    ))}
+                    {pendingVerificationRewards.map((rt) => (
+                      <div key={rt.id} className="p-2.5 bg-amber-50/60 rounded-xl border border-amber-200 flex justify-between items-center gap-2">
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-800 text-[11px] truncate">{rt.title}</p>
+                          <span className="text-[9px] text-amber-700 font-semibold">Pending verification — not yet credited</span>
+                        </div>
+                        <span className="text-[10px] font-black text-amber-800 bg-amber-100 px-2 py-0.5 rounded-md shrink-0">
+                          +{rt.points} Pts
                         </span>
                       </div>
                     ))}

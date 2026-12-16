@@ -52,6 +52,120 @@ provider.setCustomParameters({
 
 // Cache the access token strictly in memory
 let cachedAccessToken: string | null = null;
+let lastRedirectAuthError: string | null = null;
+let googleSignInInFlight: Promise<{ user: User; accessToken: string | null } | null> | null = null;
+
+/**
+ * Formats any Firebase Auth or network error into a clear, friendly message
+ * with zero raw Firebase codes (`auth/...`) or developer stack details.
+ */
+export const formatAuthErrorMessage = (err: unknown, seniorMode = false): string => {
+  const errObj = (err && typeof err === 'object' ? err : {}) as { code?: unknown; message?: unknown };
+  const code = String(errObj.code || '').toLowerCase();
+  const rawMessage = typeof err === 'string' ? err : String(errObj.message || '');
+  const lowerMsg = rawMessage.toLowerCase();
+
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found' ||
+    lowerMsg.includes('invalid-credential') ||
+    lowerMsg.includes('wrong-password') ||
+    lowerMsg.includes('user-not-found')
+  ) {
+    return seniorMode
+      ? 'ای میل یا پاس ورڈ غلط ہے۔ دوبارہ چیک کریں یا نیا اکاؤنٹ بنائیں۔'
+      : 'Incorrect email or password. Please check and try again, or switch to Create Account.';
+  }
+  if (code === 'auth/email-already-in-use' || lowerMsg.includes('email-already-in-use')) {
+    return seniorMode
+      ? 'یہ ای میل پہلے سے رجسٹرڈ ہے۔ براہ کرم سائن ان کریں۔'
+      : 'An account with this email already exists. Switch to Sign In to continue.';
+  }
+  if (code === 'auth/weak-password' || lowerMsg.includes('weak-password')) {
+    return seniorMode
+      ? 'پاس ورڈ کم از کم 6 حروف کا ہونا چاہیے۔'
+      : 'Password must be at least 6 characters long.';
+  }
+  if (code === 'auth/invalid-email' || lowerMsg.includes('invalid-email')) {
+    return seniorMode ? 'درست ای میل ایڈریس درج کریں۔' : 'Please enter a valid email address.';
+  }
+  if (code === 'auth/too-many-requests' || lowerMsg.includes('too-many-requests')) {
+    return seniorMode
+      ? 'بہت زیادہ کوششیں ہوئیں۔ تھوڑی دیر بعد دوبارہ کوشش کریں۔'
+      : 'Too many attempts. Please wait a moment or use Forgot Password.';
+  }
+  if (
+    code === 'auth/network-request-failed' ||
+    lowerMsg.includes('network-request-failed') ||
+    lowerMsg.includes('failed to fetch') ||
+    lowerMsg.includes('networkerror')
+  ) {
+    return seniorMode
+      ? 'انٹرنیٹ کنکشن درکار ہے۔ کنکشن چیک کر کے دوبارہ کوشش کریں۔'
+      : 'Network error. Please check your internet connection and try again.';
+  }
+  if (
+    code === 'auth/operation-not-supported-in-this-environment' ||
+    lowerMsg.includes('operation-not-supported-in-this-environment') ||
+    lowerMsg.includes('disallowed_useragent')
+  ) {
+    return seniorMode
+      ? 'اس ایپ ویو میں گوگل پاپ اپ دستیاب نہیں۔ نیچے ای میل اور پاس ورڈ سے محفوظ سائن ان کریں۔'
+      : 'Google sign-in popups are restricted in this embedded view. Use Email Sign-In below to continue safely.';
+  }
+  if (
+    code === 'auth/popup-blocked' ||
+    code === 'auth/cancelled-popup-request' ||
+    lowerMsg.includes('popup-blocked') ||
+    lowerMsg.includes('cancelled-popup-request')
+  ) {
+    return seniorMode
+      ? 'گوگل پاپ اپ ونڈو بلاک ہو گئی ہے۔ براہ کرم نیچے ای میل سے سائن ان کریں۔'
+      : 'Sign-in window was blocked by the browser. Please allow popups or sign in with email below.';
+  }
+  if (code === 'auth/popup-closed-by-user' || lowerMsg.includes('popup-closed-by-user')) {
+    return seniorMode
+      ? 'لاگ ان ونڈو بند کر دی گئی۔ براہ کرم دوبارہ کوشش کریں۔'
+      : 'Sign-in was cancelled. Please try again.';
+  }
+  if (code === 'auth/account-exists-with-different-credential' || lowerMsg.includes('account-exists-with-different-credential')) {
+    return seniorMode
+      ? 'یہ ای میل کسی دوسرے لاگ ان طریقے سے جڑا ہوا ہے۔ اپنے ای میل اور پاس ورڈ سے سائن ان کریں۔'
+      : 'This email is already registered with another sign-in method. Please sign in with your Email & Password.';
+  }
+  if (code === 'auth/unauthorized-domain' || lowerMsg.includes('unauthorized-domain')) {
+    return seniorMode
+      ? 'یہ ڈومین گوگل لاگ ان کے لیے مجاز نہیں۔ ای میل اور پاس ورڈ سے سائن ان کریں۔'
+      : 'Google sign-in is unavailable on this domain right now. Please sign in using Email & Password below.';
+  }
+  if (code === 'auth/user-disabled' || lowerMsg.includes('user-disabled')) {
+    return seniorMode
+      ? 'یہ اکاؤنٹ فی الحال غیر فعال ہے۔ مدد کے لیے سپورٹ سے رابطہ کریں۔'
+      : 'This account has been disabled. Please contact support for assistance.';
+  }
+  if (code === 'auth/operation-not-allowed' || lowerMsg.includes('operation-not-allowed')) {
+    return 'This sign-in method is currently unavailable. Please try the alternate sign-in option.';
+  }
+  if (code === 'auth/requires-recent-login' || lowerMsg.includes('requires-recent-login')) {
+    return 'For your security, please sign in again before completing this action.';
+  }
+
+  // Strip raw Firebase technical wrappers if any unrecognized error slips through
+  if (rawMessage && !/firebase:|auth\/|storage\/|firestore\/|error\s*\(/i.test(rawMessage)) {
+    return rawMessage;
+  }
+
+  return seniorMode
+    ? 'لاگ ان مکمل نہیں ہو سکا۔ براہ کرم دوبارہ کوشش کریں۔'
+    : 'Unable to complete sign-in right now. Please check your connection and try again.';
+};
+
+export const consumeLastRedirectAuthError = (): string | null => {
+  const msg = lastRedirectAuthError;
+  lastRedirectAuthError = null;
+  return msg;
+};
 
 export interface LastSavedUserProfile {
   uid: string;
@@ -276,11 +390,16 @@ export const checkRedirectResult = async (): Promise<{ user: User; accessToken: 
       const credential = GoogleAuthProvider.credentialFromResult(result);
       cachedAccessToken = credential?.accessToken || null;
       authLifecycleStatus = 'authenticated';
+      lastRedirectAuthError = null;
       saveLastProfile(result.user);
       crashlytics.log(`Redirect sign-in resolved for ${result.user.email}`);
       return { user: result.user, accessToken: cachedAccessToken };
     }
-  } catch (err) {
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    if (code && code !== 'auth/no-auth-event') {
+      lastRedirectAuthError = formatAuthErrorMessage(err);
+    }
     console.warn('getRedirectResult notice:', err);
   }
   return null;
@@ -369,28 +488,14 @@ export const sendPasswordReset = async (email: string): Promise<void> => {
  * Sign in with Google: uses signInWithPopup first with signInWithRedirect fallback
  */
 export const googleSignIn = async (): Promise<{ user: User; accessToken: string | null } | null> => {
-  try {
-    await ensurePersistenceConfigured();
-    crashlytics.log('Initiating Google Sign-In popup flow');
+  if (googleSignInInFlight) {
+    return googleSignInInFlight;
+  }
 
+  googleSignInInFlight = (async () => {
     try {
-      const result = await signInWithPopup(auth, provider);
-      const credential = GoogleAuthProvider.credentialFromResult(result);
-      cachedAccessToken = credential?.accessToken || null;
-      authLifecycleStatus = 'authenticated';
-      saveLastProfile(result.user);
-      crashlytics.log(`Google Sign-In successful for ${result.user.email}`);
-      crashlytics.setUserId(result.user.uid);
-      return { user: result.user, accessToken: cachedAccessToken };
-    } catch (popupError: any) {
-      const msg = String(popupError?.message || '');
-      const code = String(popupError?.code || '');
-      if (
-        isEmbeddedAndroidWebView() ||
-        code === 'auth/operation-not-supported-in-this-environment' ||
-        msg.includes('disallowed_useragent') ||
-        msg.includes('operation-not-supported-in-this-environment')
-      ) {
+      await ensurePersistenceConfigured();
+      if (isEmbeddedAndroidWebView()) {
         const webViewErr: any = new Error(
           'Google OAuth popups are restricted in this embedded Android WebView. Use Email Sign-In below to continue safely.'
         );
@@ -399,29 +504,63 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
         throw webViewErr;
       }
 
-      // If popup is blocked or unavailable in browser/iframe, fall back to redirect
-      if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/cancelled-popup-request' ||
-        msg.includes('popup') ||
-        msg.includes('blocked')
-      ) {
-        console.warn('Popup blocked or failed, falling back to signInWithRedirect:', popupError);
-        crashlytics.log('Falling back to signInWithRedirect');
-        await signInWithRedirect(auth, provider);
-        return null;
+      crashlytics.log('Initiating Google Sign-In popup flow');
+
+      try {
+        const result = await signInWithPopup(auth, provider);
+        const credential = GoogleAuthProvider.credentialFromResult(result);
+        cachedAccessToken = credential?.accessToken || null;
+        authLifecycleStatus = 'authenticated';
+        lastRedirectAuthError = null;
+        saveLastProfile(result.user);
+        crashlytics.log(`Google Sign-In successful for ${result.user.email}`);
+        crashlytics.setUserId(result.user.uid);
+        return { user: result.user, accessToken: cachedAccessToken };
+      } catch (popupError: any) {
+        const msg = String(popupError?.message || '');
+        const code = String(popupError?.code || '');
+        if (
+          isEmbeddedAndroidWebView() ||
+          code === 'auth/operation-not-supported-in-this-environment' ||
+          msg.includes('disallowed_useragent') ||
+          msg.includes('operation-not-supported-in-this-environment')
+        ) {
+          const webViewErr: any = new Error(
+            'Google OAuth popups are restricted in this embedded Android WebView. Use Email Sign-In below to continue safely.'
+          );
+          webViewErr.code = 'auth/operation-not-supported-in-this-environment';
+          webViewErr.isUnsupportedWebView = true;
+          throw webViewErr;
+        }
+
+        // If popup is blocked or unavailable in browser/iframe, fall back to redirect
+        if (
+          code === 'auth/popup-blocked' ||
+          code === 'auth/cancelled-popup-request' ||
+          msg.includes('popup') ||
+          msg.includes('blocked')
+        ) {
+          console.warn('Popup blocked or failed, falling back to signInWithRedirect:', popupError);
+          crashlytics.log('Falling back to signInWithRedirect');
+          await signInWithRedirect(auth, provider);
+          return null;
+        }
+        throw popupError;
       }
-      throw popupError;
+    } catch (error: any) {
+      console.error('Google Sign In error:', error);
+      crashlytics.recordError(error, {
+        type: 'non-fatal',
+        source: 'googleSignInFlow',
+        metadata: { errorCode: error?.code || 'unknown' },
+      });
+      throw error;
+    } finally {
+      googleSignInInFlight = null;
     }
-  } catch (error: any) {
-    console.error('Google Sign In error:', error);
-    crashlytics.recordError(error, {
-      type: 'non-fatal',
-      source: 'googleSignInFlow',
-      metadata: { errorCode: error?.code || 'unknown' },
-    });
-    throw error;
-  }
+  })();
+
+  return googleSignInInFlight;
 };
 
 /**

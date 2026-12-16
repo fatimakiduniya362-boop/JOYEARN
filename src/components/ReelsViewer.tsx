@@ -68,6 +68,7 @@ import {
   syncFrequencyConfigFromServer,
 } from '../services/adEngineService';
 import { SponsoredReelSlide } from './SponsoredReelSlide';
+import { trackVideoViewStart } from '../services/videoAnalyticsService';
 
 interface ReelsViewerProps {
   reels: VlogItem[];
@@ -366,10 +367,11 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
     };
   }, []);
 
-  // Watch activity 5s progress tracker per active reel (non-cash Activity XP)
+  // Watch activity 5s progress tracker + deduplicated view start per active reel
   useEffect(() => {
     setWatchSecondsOnActive(0);
-    if (!activeReel || pausedMap[activeReel.id] || commentReel) return;
+    if (!activeReel || pausedMap[activeReel.id] || commentReel || documentHidden) return;
+    void trackVideoViewStart(activeReel.id, uid);
     if (rewardedTodayIds.includes(activeReel.id)) return;
     if (rewardedTodayIds.length >= MAX_DAILY_REEL_WATCH_REWARDS) return;
 

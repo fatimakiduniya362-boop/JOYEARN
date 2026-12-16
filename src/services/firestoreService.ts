@@ -30,7 +30,7 @@ import {
 } from 'firebase/firestore';
 import { getStorage, FirebaseStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { firebaseApp, auth, waitForAuthReady } from './googleAuth';
+import { firebaseApp, auth, waitForAuthReady, getFreshFirebaseIdToken } from './googleAuth';
 import { WithdrawalRequest, WithdrawalStatus } from '../types';
 import { getConfiguredPointsPerDollar, WELCOME_BONUS_POINTS } from '../config/paymentConfig';
 import { calculatePayoutFee } from './monthlyPoolService';
@@ -192,15 +192,41 @@ export function getConfiguredDatabaseId(): string | undefined {
   return undefined;
 }
 
+function isPermissionOrAuthError(err: any): boolean {
+  if (!err) return false;
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code === 'permission-denied' ||
+    code === 'unauthenticated' ||
+    msg.includes('permission-denied') ||
+    msg.includes('permission_denied') ||
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('unauthenticated')
+  );
+}
+
 async function ensureAuthenticatedFirestoreUser(userId?: string | null): Promise<boolean> {
-  if (!userId || userId === 'guest' || userId === 'device_user' || userId === 'local') {
+  if (
+    !userId ||
+    userId === 'guest' ||
+    userId === 'device_user' ||
+    userId === 'local' ||
+    userId.startsWith('joy_')
+  ) {
     return false;
   }
-  if (auth.currentUser?.uid === userId) {
-    return true;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
   }
-  const user = await waitForAuthReady().catch(() => auth.currentUser);
-  return user?.uid === userId;
+  const user = auth.currentUser?.uid === userId
+    ? auth.currentUser
+    : await waitForAuthReady().catch(() => auth.currentUser);
+  if (!user || user.uid !== userId) {
+    return false;
+  }
+  const token = await getFreshFirebaseIdToken(false).catch(() => null);
+  return Boolean(token);
 }
 
 export function getFirestoreDB(): Firestore | null {
@@ -371,16 +397,31 @@ export function canPerformFirestoreWrite(userId: string): boolean {
 /**
  * Local offline queue for pending writes when offline or quota is temporarily exhausted
  */
-export function queueWriteLocally(action: { type: string; payload: any; timestamp: number }): void {
+export interface OfflineQueuedWrite {
+  type: string;
+  payload: any;
+  timestamp: number;
+  retryCount?: number;
+  lastErrorCode?: string;
+  requiresReauth?: boolean;
+}
+
+export function queueWriteLocally(action: OfflineQueuedWrite): void {
   try {
     const queue = JSON.parse(localStorage.getItem('joyearn_pending_write_queue') || '[]');
-    // Deduplicate repeated syncUserData, syncLearningStreak, or syncNotificationPreferences actions for the same uid
-    const filtered =
+    const safeQueue = Array.isArray(queue) ? queue : [];
+    let filtered = safeQueue;
+    if (
       action.type === 'syncUserData' ||
       action.type === 'syncLearningStreak' ||
       action.type === 'syncNotificationPreferences'
-        ? queue.filter((q: any) => !(q.type === action.type && q.payload?.uid === action.payload?.uid))
-        : queue;
+    ) {
+      filtered = safeQueue.filter((q: any) => !(q.type === action.type && q.payload?.uid === action.payload?.uid));
+    } else if (action.type === 'atomicPointsTx' && action.payload?.txId) {
+      filtered = safeQueue.filter(
+        (q: any) => !(q.type === 'atomicPointsTx' && q.payload?.uid === action.payload?.uid && q.payload?.txId === action.payload?.txId)
+      );
+    }
     filtered.push(action);
     localStorage.setItem('joyearn_pending_write_queue', JSON.stringify(filtered.slice(-50)));
   } catch {}
@@ -402,10 +443,13 @@ export function getPendingWriteQueueCount(): number {
  */
 export async function flushOfflineWriteQueue(): Promise<{ synced: number; remaining: number }> {
   if (typeof window === 'undefined') return { synced: 0, remaining: 0 };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { synced: 0, remaining: getPendingWriteQueueCount() };
+  }
   const db = getFirestoreDB();
   if (!db) return { synced: 0, remaining: getPendingWriteQueueCount() };
 
-  let queue: Array<{ type: string; payload: any; timestamp: number }> = [];
+  let queue: OfflineQueuedWrite[] = [];
   try {
     queue = JSON.parse(localStorage.getItem('joyearn_pending_write_queue') || '[]');
   } catch {
@@ -413,15 +457,29 @@ export async function flushOfflineWriteQueue(): Promise<{ synced: number; remain
   }
   if (!Array.isArray(queue) || queue.length === 0) return { synced: 0, remaining: 0 };
 
-  const remaining: Array<{ type: string; payload: any; timestamp: number }> = [];
+  const remaining: OfflineQueuedWrite[] = [];
   let synced = 0;
 
   for (const item of queue) {
+    const targetUid = item.payload?.uid || item.payload?.userId;
+    const isReauthBlocked = Boolean(item.requiresReauth || item.payload?.requiresReauth);
+    const retries = typeof item.retryCount === 'number' ? item.retryCount : 0;
+
+    // Stop blind infinite permission-denied retries unless a valid matching Firebase session exists
+    if ((isReauthBlocked || retries >= 3) && !(await ensureAuthenticatedFirestoreUser(targetUid))) {
+      remaining.push(item);
+      continue;
+    }
+
     try {
       if (item.type === 'syncUserData' && item.payload?.uid) {
+        if (!(await ensureAuthenticatedFirestoreUser(item.payload.uid))) {
+          remaining.push(item);
+          continue;
+        }
         const ok = await syncUserDataToCloud(item.payload.uid, item.payload.data || {});
         if (ok) synced++;
-        else remaining.push(item);
+        else remaining.push({ ...item, retryCount: retries + 1 });
       } else if (item.type === 'recordTask' && item.payload?.userId && item.payload?.taskId) {
         if (!(await ensureAuthenticatedFirestoreUser(item.payload.userId))) {
           if (item.payload.userId !== 'guest' && item.payload.userId !== 'device_user') {
@@ -460,9 +518,17 @@ export async function flushOfflineWriteQueue(): Promise<{ synced: number; remain
         );
         synced++;
       } else if (item.type === 'claimWelcomeBonus' && item.payload?.uid) {
+        if (!(await ensureAuthenticatedFirestoreUser(item.payload.uid))) {
+          remaining.push(item);
+          continue;
+        }
         await claimWelcomeBonusInFirestore(item.payload.uid, item.payload.email || null, item.payload.displayName || null);
         synced++;
       } else if (item.type === 'syncLearningStreak' && item.payload?.uid) {
+        if (!(await ensureAuthenticatedFirestoreUser(item.payload.uid))) {
+          remaining.push(item);
+          continue;
+        }
         const streakRef = doc(db, 'users', item.payload.uid, 'learning_streak', 'state');
         const existingSnap = await getDoc(streakRef);
         const existingData = existingSnap.exists() ? existingSnap.data() : {};
@@ -490,6 +556,10 @@ export async function flushOfflineWriteQueue(): Promise<{ synced: number; remain
         );
         synced++;
       } else if (item.type === 'syncNotificationPreferences' && item.payload?.uid && item.payload?.prefs) {
+        if (!(await ensureAuthenticatedFirestoreUser(item.payload.uid))) {
+          remaining.push(item);
+          continue;
+        }
         const prefRef = doc(db, 'users', item.payload.uid, 'notification_settings', 'preferences');
         await setDoc(
           prefRef,
@@ -524,14 +594,23 @@ export async function flushOfflineWriteQueue(): Promise<{ synced: number; remain
         if (res.status === 'committed' || res.status === 'duplicate' || res.status === 'rejected') {
           synced++;
         } else if (res.status === 'queued_offline') {
-          remaining.push(item);
+          remaining.push({
+            ...item,
+            retryCount: retries + 1,
+          });
         }
       } else if (item.type === 'submitWithdrawal') {
         // Security rule: never auto-submit offline withdrawals without live user confirmation
         continue;
       }
-    } catch {
-      remaining.push(item);
+    } catch (err: any) {
+      const denied = isPermissionOrAuthError(err);
+      remaining.push({
+        ...item,
+        retryCount: retries + 1,
+        lastErrorCode: denied ? 'permission-denied' : String(err?.code || 'error'),
+        requiresReauth: denied ? true : item.requiresReauth,
+      });
     }
   }
 
@@ -570,9 +649,9 @@ export async function checkWelcomeBonusClaimed(uid: string): Promise<boolean> {
     if (local === 'true') return true;
   } catch {}
 
-  // 2. One-time check in Firestore user doc
+  // 2. One-time check in Firestore user doc (only when Firebase Auth UID is verified)
   const db = getFirestoreDB();
-  if (db) {
+  if (db && (await ensureAuthenticatedFirestoreUser(uid))) {
     try {
       const userRef = doc(db, 'users', uid);
       const snap = await getDoc(userRef);
@@ -620,7 +699,7 @@ export async function claimWelcomeBonusInFirestore(
     localStorage.setItem(`joyearn_auth_bonus_${uid}`, 'true');
   } catch {}
 
-  if (!canPerformFirestoreWrite(uid)) {
+  if (!canPerformFirestoreWrite(uid) || !(await ensureAuthenticatedFirestoreUser(uid))) {
     queueWriteLocally({ type: 'claimWelcomeBonus', payload: { uid, email, displayName }, timestamp: Date.now() });
     return { success: true, alreadyClaimed: false };
   }
@@ -695,7 +774,7 @@ export async function recordPermanentRewardTransaction(
     localStorage.setItem(ledgerKey, JSON.stringify(seen));
   } catch {}
 
-  if (!uid || uid === 'guest') {
+  if (!uid || uid === 'guest' || !(await ensureAuthenticatedFirestoreUser(uid))) {
     return { recorded: true, alreadyClaimed: false };
   }
 
@@ -711,7 +790,8 @@ export async function recordPermanentRewardTransaction(
         tx.set(txRef, {
           txId: cleanTxId,
           uid,
-          points: pointsAwarded,
+          points: 0,
+          category: 'activity_xp',
           reason,
           source,
           createdAt: new Date().toISOString(),
@@ -729,9 +809,9 @@ export async function recordPermanentRewardTransaction(
 }
 
 /**
- * Saves user points and streak to Firestore using a transaction so stale offline
- * data NEVER overwrites newer/higher server points (unless allowPointsDecrease is
- * explicitly true for a verified withdrawal deduction).
+ * Saves user profile/streak metadata to Firestore using a transaction so stale offline
+ * data NEVER overwrites newer/higher server points and never violates firestore.rules
+ * client-escalation checks.
  */
 export async function syncUserDataToCloud(
   uid: string,
@@ -764,40 +844,78 @@ export async function syncUserDataToCloud(
 
   if (!uid) return false;
 
-  if (!canPerformFirestoreWrite(uid)) {
+  if (!canPerformFirestoreWrite(uid) || !(await ensureAuthenticatedFirestoreUser(uid))) {
     queueWriteLocally({ type: 'syncUserData', payload: { uid, data: cloudPayload }, timestamp: Date.now() });
-    return true;
+    return false;
   }
 
   const db = getFirestoreDB();
   if (db) {
     try {
       const userRef = doc(db, 'users', uid);
-      const finalMerged = await runTransaction(db, async (tx) => {
-        const snap = await tx.get(userRef);
-        const serverData = snap.exists() ? (snap.data() as Partial<UserCloudData>) : {};
-        const serverPoints = typeof serverData.points === 'number' ? serverData.points : 0;
-        const incomingPoints = typeof cloudPayload.points === 'number' ? cloudPayload.points : serverPoints;
+      const executeSyncTx = () =>
+        runTransaction(db, async (tx) => {
+          const snap = await tx.get(userRef);
+          const serverData = snap.exists() ? (snap.data() as Partial<UserCloudData> & Record<string, any>) : {};
+          const serverPoints = typeof serverData.points === 'number' ? Math.max(0, serverData.points) : 0;
+          const incomingPoints = typeof cloudPayload.points === 'number' ? Math.max(0, cloudPayload.points) : serverPoints;
 
-        const safePoints = options?.allowPointsDecrease
-          ? Math.max(0, incomingPoints)
-          : Math.max(serverPoints, incomingPoints);
+          // Rule-safe points invariant:
+          // Client profile sync must NEVER escalate points directly without a reward_ledger tx;
+          // deductions are only allowed when explicitly authorized.
+          const safePoints = options?.allowPointsDecrease
+            ? Math.min(serverPoints, incomingPoints)
+            : serverPoints;
 
-        const safeStreak = Math.max(
-          typeof serverData.streakDays === 'number' ? serverData.streakDays : 0,
-          typeof cloudPayload.streakDays === 'number' ? cloudPayload.streakDays : 0
-        );
+          const serverStreak = typeof serverData.streakDays === 'number' ? Math.max(0, serverData.streakDays) : 0;
+          const incomingStreak = typeof cloudPayload.streakDays === 'number' ? Math.max(0, cloudPayload.streakDays) : serverStreak;
+          const safeStreak = snap.exists()
+            ? Math.min(serverStreak + 1, Math.max(serverStreak, incomingStreak))
+            : Math.min(1, incomingStreak);
 
-        const mergedPayload = {
-          ...serverData,
-          ...cloudPayload,
-          points: safePoints,
-          streakDays: safeStreak,
-          updatedAt: new Date().toISOString(),
-        };
-        tx.set(userRef, mergedPayload, { merge: true });
-        return mergedPayload;
-      });
+          // Strip protected financial/role fields from generic client profile syncs
+          const sanitizedCloud: Record<string, any> = { ...cloudPayload };
+          delete sanitizedCloud.approvedBalanceUSD;
+          delete sanitizedCloud.convertedDollarBalance;
+          delete sanitizedCloud.eligiblePoints;
+          delete sanitizedCloud.totalEligiblePointsEarned;
+          delete sanitizedCloud.taskPoints;
+          delete sanitizedCloud.referralPoints;
+          delete sanitizedCloud.role;
+          delete sanitizedCloud.points;
+          delete sanitizedCloud.streakDays;
+
+          const mergedPayload: Record<string, any> = {
+            ...sanitizedCloud,
+            uid,
+            points: snap.exists() ? safePoints : 0,
+            streakDays: safeStreak,
+            updatedAt: new Date().toISOString(),
+          };
+          if (!snap.exists()) {
+            mergedPayload.approvedBalanceUSD = 0;
+            mergedPayload.role = 'member';
+          }
+          tx.set(userRef, mergedPayload, { merge: true });
+          return {
+            ...serverData,
+            ...cloudPayload,
+            points: Math.max(safePoints, incomingPoints),
+            streakDays: Math.max(serverStreak, incomingStreak),
+            updatedAt: mergedPayload.updatedAt,
+          };
+        });
+
+      let finalMerged;
+      try {
+        finalMerged = await executeSyncTx();
+      } catch (firstErr: any) {
+        if (isPermissionOrAuthError(firstErr) && auth.currentUser?.uid === uid && (await getFreshFirebaseIdToken(true).catch(() => null))) {
+          finalMerged = await executeSyncTx();
+        } else {
+          throw firstErr;
+        }
+      }
 
       incrementDailyWriteCount(uid);
       try {
@@ -805,12 +923,18 @@ export async function syncUserDataToCloud(
         localStorage.setItem(timeKey, String(Date.now()));
       } catch {}
       return true;
-    } catch (err) {
+    } catch (err: any) {
       if (isQuotaOrResourceExhausted(err)) {
         notifyServerBusy();
       }
-      // Always queue failed cloud writes on any transient/network error so points are never lost
-      queueWriteLocally({ type: 'syncUserData', payload: { uid, data: cloudPayload }, timestamp: Date.now() });
+      const denied = isPermissionOrAuthError(err);
+      queueWriteLocally({
+        type: 'syncUserData',
+        payload: { uid, data: cloudPayload },
+        timestamp: Date.now(),
+        lastErrorCode: denied ? 'permission-denied' : String(err?.code || 'error'),
+        requiresReauth: denied,
+      });
       console.warn('Could not sync to cloud Firestore, queued for retry:', err);
       return false;
     }
@@ -848,11 +972,24 @@ export async function loadUserDataFromCloud(uid: string, forceRefresh = false): 
     } catch {}
   }
 
+  if (!(await ensureAuthenticatedFirestoreUser(uid))) {
+    return localCached;
+  }
+
   const db = getFirestoreDB();
   if (db) {
     try {
       const userRef = doc(db, 'users', uid);
-      const snap = await getDoc(userRef);
+      let snap;
+      try {
+        snap = await getDoc(userRef);
+      } catch (firstErr: any) {
+        if (isPermissionOrAuthError(firstErr) && auth.currentUser?.uid === uid && (await getFreshFirebaseIdToken(true).catch(() => null))) {
+          snap = await getDoc(userRef);
+        } else {
+          throw firstErr;
+        }
+      }
       if (snap.exists()) {
         const cloudData = snap.data() as UserCloudData;
         // If local has higher/dirty points from recent offline activity, preserve local points
@@ -1156,7 +1293,7 @@ export async function loadUserWithdrawals(userUid: string, forceRefresh = false)
   }
 
   const db = getFirestoreDB();
-  if (db && userUid && userUid !== 'device_user') {
+  if (db && (await ensureAuthenticatedFirestoreUser(userUid))) {
     try {
       const colRef = collection(db, 'withdrawals');
       const q = query(colRef, where('userUid', '==', userUid));
@@ -2029,6 +2166,9 @@ export async function recordAdRewardVerificationInFirestore(params: {
   if (!userId || !txId) {
     return { recorded: false, error: 'Missing userId or txId' };
   }
+  if (!(await ensureAuthenticatedFirestoreUser(userId))) {
+    return { recorded: false, error: 'Authentication required' };
+  }
   const db = getFirestoreDB();
   if (!db) {
     return { recorded: false, error: 'Firestore unavailable' };
@@ -2096,7 +2236,11 @@ export async function loadAdminUserLiabilitySummary(): Promise<AdminUserLiabilit
     source: 'fallback',
   };
 
-  const db = getFirestoreDB();
+  const currentUser = auth.currentUser;
+  const isVerifiedAdmin =
+    Boolean(currentUser?.emailVerified) &&
+    currentUser?.email?.toLowerCase() === 'joyearnlearner@gmail.com';
+  const db = isVerifiedAdmin ? getFirestoreDB() : null;
   if (!db) return empty;
 
   try {

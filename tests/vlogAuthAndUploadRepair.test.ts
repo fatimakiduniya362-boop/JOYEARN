@@ -258,6 +258,56 @@ async function runRepairVerificationSuite() {
     console.log('PASS: Test 6 Auth UI, Studio upload flows, storage.rules & firestore.rules verified');
   }
 
+  // -------------------------------------------------------------------------
+  // TEST 7: Zero Fake Engagement, View Deduplication, Friendly Auth Errors & Compression
+  // -------------------------------------------------------------------------
+  {
+    const { formatAuthErrorMessage } = await import('../src/services/googleAuth');
+    const authErr = formatAuthErrorMessage({ code: 'auth/invalid-credential', message: 'Firebase: Error (auth/invalid-credential).' });
+    assert.ok(!authErr.includes('auth/'), 'User-facing auth errors must hide raw Firebase codes');
+    assert.ok(authErr.toLowerCase().includes('incorrect email or password'));
+
+    const unknownFirebaseErr = formatAuthErrorMessage({ message: 'Firebase: Error (auth/internal-error).' });
+    assert.ok(!unknownFirebaseErr.includes('Firebase:'), 'Unknown Firebase wrappers must be sanitized');
+
+    const { optimizeVideoForUpload } = await import('../src/services/videoCompressionService');
+    const smallBlob = new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'video/mp4' });
+    const compRes = await optimizeVideoForUpload(smallBlob);
+    assert.equal(compRes.compressed, false);
+    assert.equal(compRes.finalBytes, 4);
+
+    const { CURATED_FUNNY_CLIPS } = await import('../src/data/entertainmentCategories');
+    for (const clip of CURATED_FUNNY_CLIPS) {
+      assert.equal(clip.likeCount, 0, `Curated clip ${clip.id} must start with 0 likes`);
+      assert.equal(clip.commentCount, 0, `Curated clip ${clip.id} must start with 0 comments`);
+      assert.equal(clip.viewCount, 0, `Curated clip ${clip.id} must start with 0 views`);
+      assert.equal(clip.shareCount, 0, `Curated clip ${clip.id} must start with 0 shares`);
+    }
+
+    const { SEED_APPROVED_VLOGS } = await import('../src/services/vlogService');
+    for (const seed of SEED_APPROVED_VLOGS) {
+      assert.equal(seed.likeCount, 0, `Seed vlog ${seed.id} must start with 0 likes`);
+      assert.equal(seed.commentCount, 0, `Seed vlog ${seed.id} must start with 0 comments`);
+    }
+
+    const { trackVideoViewStart, getTrackedVideoViewCount } = await import('../src/services/videoAnalyticsService');
+    const testVidId = `test_dedupe_${Date.now()}`;
+    await trackVideoViewStart(testVidId, 'viewer_uid_alpha');
+    await trackVideoViewStart(testVidId, 'viewer_uid_alpha');
+    assert.equal(getTrackedVideoViewCount(testVidId), 1, 'Duplicate views from same viewer must be deduplicated');
+    await trackVideoViewStart(testVidId, 'viewer_uid_beta');
+    assert.equal(getTrackedVideoViewCount(testVidId), 2, 'Distinct viewer must increment real view count');
+
+    const firestoreRules = fs.readFileSync(path.join(root, 'firestore.rules'), 'utf8');
+    assert.ok(firestoreRules.includes('match /views/{viewerId}'), 'firestore.rules must include unique viewer view tracking subcollection');
+    assert.ok(firestoreRules.includes("request.resource.data.viewCount == 0"), 'New vlogs must initialize viewCount at 0');
+
+    const viteCfg = fs.readFileSync(path.join(root, 'vite.config.ts'), 'utf8');
+    assert.ok(viteCfg.includes('connectivity_ping'), 'PWA SW navigateFallbackDenylist must exclude connectivity_ping probes');
+
+    console.log('PASS: Test 7 Zero fake engagement, view dedupe, auth formatting, compression & rules verified');
+  }
+
   console.log('\nALL VLOG AUTH & CLOUD UPLOAD REPAIR TESTS PASSED!');
 }
 

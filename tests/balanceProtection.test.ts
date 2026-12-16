@@ -170,17 +170,31 @@ async function runBalanceProtectionTests() {
     console.log('✓ Test 2: Midnight rollover resets daily counter only while keeping permanent points, streak & $2.50 USD');
   }
 
-  // 3. Valid task earning increments preserve existing balance (500 -> 550); Rewarded Ads NEVER mutate points or $2.50 USD
+  // 3. Valid task earning increments preserve existing balance (500 -> 550); unauthenticated/offline cloud claims hold pending without inflating; Rewarded Ads NEVER mutate points or $2.50 USD
   {
-    const taskRes = await commitTaskRewardPoints({
+    const localBase = readLocalPointsVault('local');
+    saveLocalPointsVault('local', { ...localBase, points: 500, totalEarned: 500 });
+    const localTaskRes = await commitTaskRewardPoints({
+      uid: 'local',
+      txId: 'task_protection_local_50',
+      pointsDelta: 50,
+      reason: 'Completed Quiz Lesson',
+      activityRef: 'quiz_protection',
+    });
+    assert.equal(localTaskRes.status, 'committed');
+    assert.equal(readLocalPointsVault('local').points, 550);
+
+    const cloudTaskPending = await commitTaskRewardPoints({
       uid: 'user_existing_500',
       txId: 'task_protection_50',
       pointsDelta: 50,
       reason: 'Completed Quiz Lesson',
       activityRef: 'quiz_protection',
     });
-    assert.ok(taskRes.status === 'committed' || taskRes.status === 'queued_offline');
-    assert.equal(readLocalPointsVault('user_existing_500').points, 550);
+    assert.equal(cloudTaskPending.status, 'queued_offline');
+    // Unconfirmed queued reward must NOT inflate confirmed/spendable points
+    assert.equal(readLocalPointsVault('user_existing_500').points, 500);
+    assert.equal(readLocalPointsVault('user_existing_500').pendingTxs.length, 1);
 
     const adRes = await commitVerifiedRewardedAdPoint({
       uid: 'user_existing_usd_250',
@@ -196,10 +210,10 @@ async function runBalanceProtectionTests() {
     assert.equal(afterC.eligiblePoints, 9999);
     assert.equal(afterC.convertedDollarBalance, 0);
     assert.equal(afterC.approvedBalanceUSD, 2.5);
-    console.log('✓ Test 3: Task increments add cleanly (500->550) while Rewarded Ads keep $2.50 USD & 2,500 pts untouched');
+    console.log('✓ Test 3: Task increments add cleanly (500->550) while unconfirmed queue stays pending & Rewarded Ads keep $2.50 USD untouched');
   }
 
-  // 4. Offline-to-online queue replay never duplicates, drops, or resets points
+  // 4. Offline-to-online queue replay never duplicates, inflates pre-verification, drops, or resets points
   {
     const uidOffline = 'user_offline_sync';
     const base = readLocalPointsVault(uidOffline);
@@ -213,7 +227,7 @@ async function runBalanceProtectionTests() {
     });
     localStorage.setItem('joyearn_pending_write_queue', '[]');
 
-    // Queue 2 offline transactions (+25 task reward, +15 bonus task reward); non-cash ad audit adds 0 pts
+    // Queue 2 offline transactions (+25 task reward, +1 streak step); non-cash ad audit adds 0 pts
     (globalThis as any).navigator.onLine = false;
     const offline1 = await commitTaskRewardPoints({
       uid: uidOffline,
@@ -240,7 +254,8 @@ async function runBalanceProtectionTests() {
     assert.equal(offline1.status, 'queued_offline');
     assert.equal(offlineAd.status, 'committed');
     assert.equal(offline2.status, 'queued_offline');
-    assert.equal(readLocalPointsVault(uidOffline).points, 526);
+    // Unconfirmed queued rewards remain pending and NEVER inflate confirmed spendable points before verification
+    assert.equal(readLocalPointsVault(uidOffline).points, 500);
     assert.equal(readLocalPointsVault(uidOffline).pendingTxs.length, 2);
 
     // Case A: Simulate cloud unavailable replay rejection without blocking on real gRPC retries
@@ -255,22 +270,26 @@ async function runBalanceProtectionTests() {
     const unauthFlush = await flushOfflineWriteQueue();
     assert.equal(unauthFlush.remaining, 2);
     const afterUnauthReplay = readLocalPointsVault(uidOffline);
-    assert.equal(afterUnauthReplay.points, 526);
+    assert.equal(afterUnauthReplay.points, 500);
     assert.equal(afterUnauthReplay.approvedBalanceUSD, 2.5);
     assert.equal(afterUnauthReplay.pendingTxs.length, 2);
 
-    // Case B: Authenticated replay commits each queued item once without duplicating local points or $2.50
+    // Case B: Authenticated replay commits each queued item once into confirmed server balance
     const replayedIds: string[] = [];
     registerAtomicPointsTxHandler(async (payload) => {
       assert.equal(payload.isOfflineReplay, true);
       replayedIds.push(payload.txId);
       const cur = readLocalPointsVault(payload.uid);
+      const nextPts = cur.points + payload.pointsDelta;
+      const nextTotal = cur.totalEarned + Math.max(0, payload.pointsDelta);
       const pendingMatch = cur.pendingTxs.find((t) => t.txId === payload.txId);
       if (pendingMatch) {
         saveLocalPointsVault(payload.uid, {
           ...cur,
+          points: nextPts,
+          totalEarned: nextTotal,
           pendingTxs: cur.pendingTxs.filter((t) => t.txId !== payload.txId),
-          verifiedTxs: [{ ...pendingMatch, status: 'verified' as const }, ...cur.verifiedTxs],
+          verifiedTxs: [{ ...pendingMatch, balanceAfter: nextPts, status: 'verified' as const }, ...cur.verifiedTxs],
         });
       }
       const updated = readLocalPointsVault(payload.uid);

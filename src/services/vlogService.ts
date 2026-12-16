@@ -23,6 +23,7 @@ import {
 import { ref as storageRef, uploadBytesResumable, getDownloadURL, deleteObject } from 'firebase/storage';
 import { safeLog } from '../utils/safeLogger';
 import { validateSelectedMediaFile } from './cameraPermissionService';
+import { optimizeVideoForUpload } from './videoCompressionService';
 import { getLocalDateKey } from './learningStreakService';
 import { FAMILY_SAFE_PROHIBITED_TERMS, screenFamilySafeContent } from '../../shared/adPlatformValidation';
 
@@ -182,7 +183,7 @@ const DEFAULT_CATEGORY_THUMBNAILS: Record<VlogCategory, string> = {
 };
 
 // Fallback curated seed vlogs (Family-friendly verified videos & reels)
-const SEED_APPROVED_VLOGS: VlogItem[] = [
+export const SEED_APPROVED_VLOGS: VlogItem[] = [
   {
     id: 'vlog_seed_1',
     uid: 'system_curated',
@@ -194,6 +195,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     thumbnail: 'https://i.ytimg.com/vi/4aZy3u0aTVE/hqdefault.jpg',
     status: 'approved',
     reportCount: 0,
+    likeCount: 0,
+    commentCount: 0,
     createdAt: '2026-11-01T10:00:00.000Z',
   },
   {
@@ -207,6 +210,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     thumbnail: 'https://i.ytimg.com/vi/0m3hHZZ76F0/hqdefault.jpg',
     status: 'approved',
     reportCount: 0,
+    likeCount: 0,
+    commentCount: 0,
     createdAt: '2026-11-02T11:30:00.000Z',
   },
   {
@@ -220,6 +225,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     thumbnail: 'https://i.ytimg.com/vi/s0bS-SBAgJI/hqdefault.jpg',
     status: 'approved',
     reportCount: 0,
+    likeCount: 0,
+    commentCount: 0,
     createdAt: '2026-11-03T14:15:00.000Z',
   },
   {
@@ -235,8 +242,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     reportCount: 0,
     createdAt: '2026-11-04T09:00:00.000Z',
     duration: '3:15',
-    likeCount: 42,
-    commentCount: 5,
+    likeCount: 0,
+    commentCount: 0,
   },
   {
     id: 'reel_seed_1',
@@ -252,8 +259,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     createdAt: '2026-11-12T10:00:00.000Z',
     duration: '0:48',
     isShort: true,
-    likeCount: 128,
-    commentCount: 14,
+    likeCount: 0,
+    commentCount: 0,
     audioTrack: 'Fresh Kitchen Breeze · Original',
   },
   {
@@ -270,8 +277,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     createdAt: '2026-11-13T09:30:00.000Z',
     duration: '0:36',
     isShort: true,
-    likeCount: 94,
-    commentCount: 9,
+    likeCount: 0,
+    commentCount: 0,
     audioTrack: 'Morning Terrace Birds · Original',
   },
   {
@@ -288,8 +295,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     createdAt: '2026-11-14T15:20:00.000Z',
     duration: '0:52',
     isShort: true,
-    likeCount: 163,
-    commentCount: 19,
+    likeCount: 0,
+    commentCount: 0,
     audioTrack: 'Acoustic Study Chimes · Original',
   },
   {
@@ -306,8 +313,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     createdAt: '2026-11-15T08:10:00.000Z',
     duration: '0:44',
     isShort: true,
-    likeCount: 87,
-    commentCount: 7,
+    likeCount: 0,
+    commentCount: 0,
     audioTrack: 'Calm Breath Rhythm · Original',
   },
   {
@@ -324,8 +331,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     reportCount: 0,
     createdAt: '2026-11-15T10:00:00.000Z',
     duration: '1:45',
-    likeCount: 76,
-    commentCount: 8,
+    likeCount: 0,
+    commentCount: 0,
   },
   {
     id: 'vlog_seed_6',
@@ -341,8 +348,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     reportCount: 0,
     createdAt: '2026-11-15T11:30:00.000Z',
     duration: '2:18',
-    likeCount: 112,
-    commentCount: 11,
+    likeCount: 0,
+    commentCount: 0,
   },
   {
     id: 'vlog_seed_7',
@@ -358,8 +365,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     reportCount: 0,
     createdAt: '2026-11-15T12:15:00.000Z',
     duration: '2:50',
-    likeCount: 68,
-    commentCount: 6,
+    likeCount: 0,
+    commentCount: 0,
   },
   {
     id: 'vlog_seed_8',
@@ -375,8 +382,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     reportCount: 0,
     createdAt: '2026-11-15T13:40:00.000Z',
     duration: '2:05',
-    likeCount: 91,
-    commentCount: 9,
+    likeCount: 0,
+    commentCount: 0,
   },
   {
     id: 'vlog_seed_9',
@@ -392,8 +399,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     reportCount: 0,
     createdAt: '2026-11-15T15:00:00.000Z',
     duration: '2:40',
-    likeCount: 105,
-    commentCount: 12,
+    likeCount: 0,
+    commentCount: 0,
   },
   {
     id: 'vlog_seed_10',
@@ -409,8 +416,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     reportCount: 0,
     createdAt: '2026-11-15T16:20:00.000Z',
     duration: '4:30',
-    likeCount: 184,
-    commentCount: 21,
+    likeCount: 0,
+    commentCount: 0,
   },
   {
     id: 'vlog_seed_11',
@@ -426,8 +433,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     reportCount: 0,
     createdAt: '2026-11-15T17:10:00.000Z',
     duration: '3:12',
-    likeCount: 79,
-    commentCount: 7,
+    likeCount: 0,
+    commentCount: 0,
   },
   {
     id: 'vlog_seed_12',
@@ -443,8 +450,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     reportCount: 0,
     createdAt: '2026-11-15T18:30:00.000Z',
     duration: '1:55',
-    likeCount: 64,
-    commentCount: 5,
+    likeCount: 0,
+    commentCount: 0,
   },
   {
     id: 'reel_seed_5',
@@ -461,8 +468,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     createdAt: '2026-11-16T06:45:00.000Z',
     duration: '0:28',
     isShort: true,
-    likeCount: 118,
-    commentCount: 10,
+    likeCount: 0,
+    commentCount: 0,
     audioTrack: 'Wetland Breeze · Original',
   },
   {
@@ -480,8 +487,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     createdAt: '2026-11-16T07:15:00.000Z',
     duration: '0:24',
     isShort: true,
-    likeCount: 152,
-    commentCount: 16,
+    likeCount: 0,
+    commentCount: 0,
     audioTrack: 'Winter Chime · Original',
   },
   {
@@ -499,8 +506,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     createdAt: '2026-11-16T08:00:00.000Z',
     duration: '0:32',
     isShort: true,
-    likeCount: 73,
-    commentCount: 4,
+    likeCount: 0,
+    commentCount: 0,
     audioTrack: 'Canal Morning · Original',
   },
   {
@@ -518,8 +525,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     createdAt: '2026-11-16T08:40:00.000Z',
     duration: '0:26',
     isShort: true,
-    likeCount: 204,
-    commentCount: 23,
+    likeCount: 0,
+    commentCount: 0,
     audioTrack: 'Happy Farm Banjo · Original',
   },
   {
@@ -537,8 +544,8 @@ const SEED_APPROVED_VLOGS: VlogItem[] = [
     createdAt: '2026-11-16T09:10:00.000Z',
     duration: '0:30',
     isShort: true,
-    likeCount: 139,
-    commentCount: 11,
+    likeCount: 0,
+    commentCount: 0,
     audioTrack: 'Garden Sunbeam · Original',
   },
 ];
@@ -962,10 +969,19 @@ export async function submitVlog(data: {
       };
     }
 
+    data.onUploadStatusChange?.('processing');
+    const optimized = await optimizeVideoForUpload(data.videoBlob, {
+      onProgress: (pct) => data.onUploadProgress?.(Math.max(1, Math.min(8, Math.round(pct * 0.08)))),
+    });
+    const uploadBlob = optimized.blob;
+    const uploadFileName = uploadBlob instanceof File ? uploadBlob.name : fileForValidation.name;
+
     safeLog('Upload', 'info', 'video_upload_started', {
       vlogId,
-      sizeBytes: data.videoBlob.size,
-      mimeType: data.videoBlob.type || 'video/mp4',
+      originalBytes: optimized.originalBytes,
+      finalBytes: optimized.finalBytes,
+      compressed: optimized.compressed,
+      mimeType: uploadBlob.type || 'video/mp4',
     });
 
     const staticOrigin = isStaticOrWorkerOrigin();
@@ -981,14 +997,14 @@ export async function submitVlog(data: {
         }
 
         cloudVideoUrl = await uploadVideoToCloudStorage(
-          data.videoBlob,
+          uploadBlob,
           effectiveUid,
           vlogId,
           data.onUploadProgress,
           data.uploadController,
           data.onUploadStatusChange
         );
-        uploadedStoragePath = buildVlogStoragePath(effectiveUid, vlogId, data.videoBlob.type);
+        uploadedStoragePath = buildVlogStoragePath(effectiveUid, vlogId, uploadBlob.type);
         data.onUploadStatusChange?.('processing');
         safeLog('Upload', 'info', 'video_storage_uploaded', { vlogId });
         storageErr = null;
@@ -1015,7 +1031,7 @@ export async function submitVlog(data: {
     if (!cloudVideoUrl && !staticOrigin) {
       try {
         const controller = data.uploadController || new ChunkedUploadController();
-        const serverUpload = await controller.uploadBlob(data.videoBlob, fileForValidation.name, {
+        const serverUpload = await controller.uploadBlob(uploadBlob, uploadFileName, {
           onProgress: (pct) => data.onUploadProgress?.(pct),
           onStatusChange: (st) => data.onUploadStatusChange?.(st),
         });
@@ -1058,7 +1074,7 @@ export async function submitVlog(data: {
 
     if (mediaId) {
       try {
-        await saveVideoBlob(mediaId, data.videoBlob, data.videoBlob.type);
+        await saveVideoBlob(mediaId, uploadBlob, uploadBlob.type);
       } catch {}
     }
   } else if (cloudVideoUrl) {
@@ -1172,6 +1188,7 @@ export async function submitVlog(data: {
       reportCount: 0,
       likeCount: 0,
       commentCount: 0,
+      viewCount: 0,
       isShort: Boolean(newVlog.isShort),
       createdAt: newVlog.createdAt,
       createdAtServer: serverTimestamp(),
@@ -1338,12 +1355,14 @@ export async function toggleVlogLike(
         localStorage.removeItem(FEED_CACHE_TIME_KEY);
       }
 
-      // Best-effort sync to Express server if it also stores this vlog
-      void apiFetch(`/api/v1/vlogs/${encodeURIComponent(vlogId)}/like`, {
-        method: 'POST',
-        requireAuth: true,
-        body: JSON.stringify({ allowCatalog: true, baseCount: result.likeCount }),
-      }).catch(() => {});
+      // Best-effort sync to Express server ONLY on Express server origins
+      if (!isStaticOrWorkerOrigin()) {
+        void apiFetch(`/api/v1/vlogs/${encodeURIComponent(vlogId)}/like`, {
+          method: 'POST',
+          requireAuth: true,
+          body: JSON.stringify({ allowCatalog: true, baseCount: result.likeCount }),
+        }).catch(() => {});
+      }
 
       return result;
     } catch (err: any) {
@@ -1357,34 +1376,65 @@ export async function toggleVlogLike(
   // Fallback for Express-hosted vlogs, curated seed vlogs, and Watch catalog videos
   if (firestoreMissingOrUnavailable) {
     const mirrorMatch = getLocalMirrorVlogs().find((v) => v.id === vlogId);
-    const serverRes = await apiFetch<{ liked: boolean; likeCount: number }>(
-      `/api/v1/vlogs/${encodeURIComponent(vlogId)}/like`,
-      {
-        method: 'POST',
-        requireAuth: true,
-        body: JSON.stringify({
-          allowCatalog: options?.allowCatalogFallback ?? true,
-          baseCount: options?.baseCount ?? mirrorMatch?.likeCount ?? 0,
-        }),
-      }
-    );
+    if (!isStaticOrWorkerOrigin()) {
+      const serverRes = await apiFetch<{ liked: boolean; likeCount: number }>(
+        `/api/v1/vlogs/${encodeURIComponent(vlogId)}/like`,
+        {
+          method: 'POST',
+          requireAuth: true,
+          body: JSON.stringify({
+            allowCatalog: options?.allowCatalogFallback ?? true,
+            baseCount: options?.baseCount ?? mirrorMatch?.likeCount ?? 0,
+          }),
+        }
+      );
 
-    if (serverRes.ok && serverRes.data) {
-      updateLocalMirrorLikeCount(vlogId, serverRes.data.likeCount);
-      if (typeof window !== 'undefined') {
-        localStorage.removeItem(FEED_CACHE_KEY);
-        localStorage.removeItem(FEED_CACHE_TIME_KEY);
+      if (serverRes.ok && serverRes.data) {
+        updateLocalMirrorLikeCount(vlogId, serverRes.data.likeCount);
+        if (typeof window !== 'undefined') {
+          localStorage.removeItem(FEED_CACHE_KEY);
+          localStorage.removeItem(FEED_CACHE_TIME_KEY);
+        }
+        return {
+          liked: Boolean(serverRes.data.liked),
+          likeCount: Number(serverRes.data.likeCount || 0),
+        };
       }
-      return {
-        liked: Boolean(serverRes.data.liked),
-        likeCount: Number(serverRes.data.likeCount || 0),
-      };
+
+      if (serverRes.status > 0 && !options?.allowCatalogFallback) {
+        return {
+          liked: false,
+          likeCount: 0,
+          error: serverRes.error || firestoreErrMessage || 'Could not update like right now. Please try again.',
+        };
+      }
+    }
+
+    if (options?.allowCatalogFallback ?? true) {
+      const baseItem: VlogItem =
+        mirrorMatch ||
+        ({
+          id: vlogId,
+          uid: 'system_curated',
+          creatorName: 'JoyEarn',
+          title: 'Video',
+          description: '',
+          category: 'other',
+          thumbnail: '',
+          status: 'approved',
+          reportCount: 0,
+          likeCount: options?.baseCount ?? 0,
+          createdAt: new Date().toISOString(),
+        } as VlogItem);
+      const localRes = toggleReelLike(baseItem, uid);
+      updateLocalMirrorLikeCount(vlogId, localRes.count);
+      return { liked: localRes.liked, likeCount: localRes.count };
     }
 
     return {
       liked: false,
       likeCount: 0,
-      error: serverRes.error || firestoreErrMessage || 'Could not update like right now. Please try again.',
+      error: firestoreErrMessage || 'Could not update like right now. Please try again.',
     };
   }
 
@@ -1411,9 +1461,11 @@ export async function fetchVlogLikeCounts(
   const isSignedIn = Boolean(uid && uid !== 'guest');
 
   const [serverRes] = await Promise.all([
-    apiFetch<{ likedIds: string[]; counts: Record<string, number> }>(
-      `/api/v1/vlogs/likes?ids=${encodeURIComponent(cleanIds.join(','))}`
-    ),
+    !isStaticOrWorkerOrigin()
+      ? apiFetch<{ likedIds: string[]; counts: Record<string, number> }>(
+          `/api/v1/vlogs/likes?ids=${encodeURIComponent(cleanIds.join(','))}`
+        )
+      : Promise.resolve({ ok: false, status: 0 as number, data: undefined }),
     db && isSignedIn
       ? Promise.all(
           cleanIds.slice(0, 50).map(async (vlogId) => {
@@ -2000,28 +2052,7 @@ export const REEL_WATCH_BONUS_POINTS = 5;
 
 const recentCommentSubmissionCache = new Map<string, { text: string; atMs: number }>();
 
-const SEED_REEL_COMMENTS: Record<string, ReelComment[]> = {
-  reel_seed_1: [
-    {
-      id: 'rc_seed_1',
-      vlogId: 'reel_seed_1',
-      uid: 'seed_user_1',
-      authorName: 'Sana Tariq',
-      text: 'Tried this with fresh pudina leaves from our pot — super refreshing!',
-      createdAt: '2026-11-12T12:10:00.000Z',
-    },
-  ],
-  reel_seed_3: [
-    {
-      id: 'rc_seed_2',
-      vlogId: 'reel_seed_3',
-      uid: 'seed_user_2',
-      authorName: 'Bilal Ahmad',
-      text: 'My younger sister folded three colorful butterflies after watching this reel.',
-      createdAt: '2026-11-14T16:40:00.000Z',
-    },
-  ],
-};
+const SEED_REEL_COMMENTS: Record<string, ReelComment[]> = {};
 
 function readLocalCommentsMap(): Record<string, ReelComment[]> {
   if (typeof window === 'undefined') return {};
@@ -2298,17 +2329,19 @@ export async function addVlogComment(params: {
     reportCount: 0,
   };
 
-  // Fire optional backend comment sync
-  await apiFetch(`/api/v1/vlogs/${encodeURIComponent(vlogId)}/comments`, {
-    method: 'POST',
-    requireAuth: true,
-    body: JSON.stringify({
-      text: cleanText,
-      parentId,
-      authorName: newComment.authorName,
-      authorPhotoURL: newComment.authorPhotoURL,
-    }),
-  }).catch(() => {});
+  // Fire optional backend comment sync on Express origins
+  if (!isStaticOrWorkerOrigin()) {
+    await apiFetch(`/api/v1/vlogs/${encodeURIComponent(vlogId)}/comments`, {
+      method: 'POST',
+      requireAuth: true,
+      body: JSON.stringify({
+        text: cleanText,
+        parentId,
+        authorName: newComment.authorName,
+        authorPhotoURL: newComment.authorPhotoURL,
+      }),
+    }).catch(() => {});
+  }
 
   const db = getFirestoreDB();
   let persistedToFirestore = false;
@@ -2644,7 +2677,7 @@ export function toggleFollowCreator(
     } catch {}
   }
 
-  if (uid && uid !== 'guest') {
+  if (uid && uid !== 'guest' && !isStaticOrWorkerOrigin()) {
     void apiFetch(`/api/v1/channels/${encodeURIComponent(creatorKey)}/follow`, {
       method: 'POST',
       requireAuth: true,
@@ -2752,11 +2785,13 @@ export async function updateOwnerVlogDetails(params: {
     return { success: false, error: 'Only the creator who published this video can edit it.' };
   }
 
-  const remoteRes = await apiFetch<{ vlog: VlogItem }>(`/api/v1/vlogs/${encodeURIComponent(vlogId)}`, {
-    method: 'PATCH',
-    requireAuth: true,
-    body: JSON.stringify(updates),
-  });
+  const remoteRes = !isStaticOrWorkerOrigin()
+    ? await apiFetch<{ vlog: VlogItem }>(`/api/v1/vlogs/${encodeURIComponent(vlogId)}`, {
+        method: 'PATCH',
+        requireAuth: true,
+        body: JSON.stringify(updates),
+      })
+    : { ok: false, status: 0, data: undefined, error: undefined };
   if (remoteRes.status === 403) {
     return { success: false, error: remoteRes.error || 'Only the video owner can edit this vlog.' };
   }
@@ -2830,10 +2865,12 @@ export async function deleteOwnerVlog(params: {
     return { success: false, error: 'Only the creator who published this video can delete it.' };
   }
 
-  const serverDel = await apiFetch(`/api/v1/vlogs/${encodeURIComponent(vlogId)}`, {
-    method: 'DELETE',
-    requireAuth: true,
-  });
+  const serverDel = !isStaticOrWorkerOrigin()
+    ? await apiFetch(`/api/v1/vlogs/${encodeURIComponent(vlogId)}`, {
+        method: 'DELETE',
+        requireAuth: true,
+      })
+    : { ok: false, status: 0, error: undefined };
   if (serverDel.status === 403) {
     return { success: false, error: serverDel.error || 'Only the creator can delete this video.' };
   }
@@ -2863,11 +2900,13 @@ export async function getCreatorChannelProfile(
   fallbackName?: string,
   fallbackPhoto?: string
 ): Promise<{ channel: CreatorChannelProfile; videos: VlogItem[] }> {
-  const res = await apiFetch<{ channel: CreatorChannelProfile; videos: VlogItem[] }>(
-    `/api/v1/channels/${encodeURIComponent(creatorUid)}`
-  );
-  if (res.ok && res.data?.channel) {
-    return res.data;
+  if (!isStaticOrWorkerOrigin()) {
+    const res = await apiFetch<{ channel: CreatorChannelProfile; videos: VlogItem[] }>(
+      `/api/v1/channels/${encodeURIComponent(creatorUid)}`
+    );
+    if (res.ok && res.data?.channel) {
+      return res.data;
+    }
   }
 
   let cachedChannels: Record<string, CreatorChannelProfile> = {};
@@ -2909,11 +2948,13 @@ export async function updateCreatorChannelProfile(
   const safety = checkVlogContentSafety(updates.channelName || '', updates.bio || '');
   if (!safety.isSafe) return { success: false, error: safety.flaggedReason };
 
-  const res = await apiFetch<{ channel: CreatorChannelProfile }>(`/api/v1/channels/${encodeURIComponent(uid)}`, {
-    method: 'PUT',
-    requireAuth: true,
-    body: JSON.stringify(updates),
-  });
+  const res = !isStaticOrWorkerOrigin()
+    ? await apiFetch<{ channel: CreatorChannelProfile }>(`/api/v1/channels/${encodeURIComponent(uid)}`, {
+        method: 'PUT',
+        requireAuth: true,
+        body: JSON.stringify(updates),
+      })
+    : { ok: false, status: 0, data: undefined, error: undefined };
   if (res.status === 403) {
     return { success: false, error: res.error || 'Unauthorized.' };
   }
@@ -2946,15 +2987,18 @@ export async function fetchSocialNotifications(): Promise<{
   notifications: PlatformNotificationItem[];
   unreadCount: number;
 }> {
-  const res = await apiFetch<{ notifications: PlatformNotificationItem[]; unreadCount: number }>(
-    '/api/v1/notifications',
-    { requireAuth: true }
-  );
-  if (res.ok && res.data) return res.data;
+  if (!isStaticOrWorkerOrigin()) {
+    const res = await apiFetch<{ notifications: PlatformNotificationItem[]; unreadCount: number }>(
+      '/api/v1/notifications',
+      { requireAuth: true }
+    );
+    if (res.ok && res.data) return res.data;
+  }
   return { notifications: [], unreadCount: 0 };
 }
 
 export async function markSocialNotificationsRead(): Promise<void> {
+  if (isStaticOrWorkerOrigin()) return;
   await apiFetch('/api/v1/notifications/read', {
     method: 'POST',
     requireAuth: true,
@@ -2975,11 +3019,13 @@ export async function submitCopyrightComplaint(params: {
     return { success: false, error: 'Please describe the original copyrighted work (at least 10 characters).' };
   }
 
-  const res = await apiFetch<{ claim: CopyrightComplaintRecord }>('/api/v1/safety/copyright', {
-    method: 'POST',
-    requireAuth: true,
-    body: JSON.stringify(params),
-  });
+  const res = !isStaticOrWorkerOrigin()
+    ? await apiFetch<{ claim: CopyrightComplaintRecord }>('/api/v1/safety/copyright', {
+        method: 'POST',
+        requireAuth: true,
+        body: JSON.stringify(params),
+      })
+    : { ok: false, status: 0, data: undefined };
   const claim: CopyrightComplaintRecord = res.data?.claim || {
     id: `cr_${Date.now()}`,
     vlogId: params.vlogId,
@@ -3018,11 +3064,13 @@ export async function submitContentAppeal(params: {
     return { success: false, error: 'Please explain why this video complies with Community Guidelines (min 10 chars).' };
   }
 
-  const res = await apiFetch<{ appeal: ContentAppealRecord }>('/api/v1/safety/appeal', {
-    method: 'POST',
-    requireAuth: true,
-    body: JSON.stringify(params),
-  });
+  const res = !isStaticOrWorkerOrigin()
+    ? await apiFetch<{ appeal: ContentAppealRecord }>('/api/v1/safety/appeal', {
+        method: 'POST',
+        requireAuth: true,
+        body: JSON.stringify(params),
+      })
+    : { ok: false, status: 0, data: undefined, error: undefined };
   if (res.status === 403) {
     return { success: false, error: res.error || 'Only the creator can submit an appeal.' };
   }
@@ -3068,10 +3116,12 @@ export function unblockCreator(creatorUid: string): string[] {
   try {
     localStorage.setItem(BLOCKED_CREATORS_KEY, JSON.stringify(next));
   } catch {}
-  void apiFetch(`/api/v1/safety/block/${encodeURIComponent(creatorUid)}`, {
-    method: 'DELETE',
-    requireAuth: true,
-  }).catch(() => {});
+  if (!isStaticOrWorkerOrigin()) {
+    void apiFetch(`/api/v1/safety/block/${encodeURIComponent(creatorUid)}`, {
+      method: 'DELETE',
+      requireAuth: true,
+    }).catch(() => {});
+  }
   return next;
 }
 
@@ -3173,7 +3223,7 @@ export async function toggleCommentLike(
   uid?: string | null
 ): Promise<{ liked: boolean; likeCount: number }> {
   const safeUid = uid || 'guest';
-  if (uid && uid !== 'guest') {
+  if (uid && uid !== 'guest' && !isStaticOrWorkerOrigin()) {
     const res = await apiFetch<{ liked: boolean; likeCount: number }>(
       `/api/v1/vlogs/${encodeURIComponent(vlogId)}/comments/${encodeURIComponent(commentId)}/like`,
       { method: 'POST', requireAuth: true }
@@ -3199,11 +3249,13 @@ export async function toggleCommentLike(
 }
 
 export async function incrementVlogShare(vlogId: string): Promise<number> {
-  const res = await apiFetch<{ shareCount: number }>(`/api/v1/vlogs/${encodeURIComponent(vlogId)}/share`, {
-    method: 'POST',
-  });
-  if (res.ok && typeof res.data?.shareCount === 'number') {
-    return res.data.shareCount;
+  if (!isStaticOrWorkerOrigin()) {
+    const res = await apiFetch<{ shareCount: number }>(`/api/v1/vlogs/${encodeURIComponent(vlogId)}/share`, {
+      method: 'POST',
+    });
+    if (res.ok && typeof res.data?.shareCount === 'number') {
+      return res.data.shareCount;
+    }
   }
   const mirror = getLocalMirrorVlogs();
   const idx = mirror.findIndex((v) => v.id === vlogId);
@@ -3227,9 +3279,11 @@ export interface PlatformAnnouncement {
 }
 
 export async function fetchPlatformAnnouncements(): Promise<PlatformAnnouncement[]> {
-  const res = await apiFetch<{ announcements: PlatformAnnouncement[] }>('/api/v1/announcements');
-  if (res.ok && Array.isArray(res.data?.announcements)) {
-    return res.data.announcements;
+  if (!isStaticOrWorkerOrigin()) {
+    const res = await apiFetch<{ announcements: PlatformAnnouncement[] }>('/api/v1/announcements');
+    if (res.ok && Array.isArray(res.data?.announcements)) {
+      return res.data.announcements;
+    }
   }
   if (typeof window !== 'undefined') {
     try {
@@ -3246,11 +3300,13 @@ export async function adminPublishAnnouncement(params: {
   message: string;
   badge?: string;
 }): Promise<{ ok: boolean; announcement?: PlatformAnnouncement; error?: string }> {
-  const res = await apiFetch<{ announcement: PlatformAnnouncement }>('/api/v1/admin/announcements', {
-    method: 'POST',
-    requireAuth: true,
-    body: JSON.stringify(params),
-  });
+  const res = !isStaticOrWorkerOrigin()
+    ? await apiFetch<{ announcement: PlatformAnnouncement }>('/api/v1/admin/announcements', {
+        method: 'POST',
+        requireAuth: true,
+        body: JSON.stringify(params),
+      })
+    : { ok: false, status: 0, data: undefined, error: undefined };
   if (res.ok && res.data?.announcement) {
     return { ok: true, announcement: res.data.announcement };
   }
@@ -3274,6 +3330,7 @@ export async function adminPublishAnnouncement(params: {
 }
 
 export async function adminToggleCreatorVerification(uid: string, verified: boolean): Promise<boolean> {
+  if (isStaticOrWorkerOrigin()) return false;
   const res = await apiFetch(`/api/v1/channels/${encodeURIComponent(uid)}/verify`, {
     method: 'POST',
     requireAuth: true,
@@ -3292,11 +3349,13 @@ export async function adminUpdateEntertainmentVlog(
     status?: 'approved' | 'pending' | 'rejected' | 'removed';
   }
 ): Promise<boolean> {
-  const res = await apiFetch(`/api/v1/admin/vlogs/${encodeURIComponent(vlogId)}`, {
-    method: 'PATCH',
-    requireAuth: true,
-    body: JSON.stringify(updates),
-  });
+  const res = !isStaticOrWorkerOrigin()
+    ? await apiFetch(`/api/v1/admin/vlogs/${encodeURIComponent(vlogId)}`, {
+        method: 'PATCH',
+        requireAuth: true,
+        body: JSON.stringify(updates),
+      })
+    : { ok: false };
   const mirror = getLocalMirrorVlogs();
   const idx = mirror.findIndex((v) => v.id === vlogId);
   if (idx >= 0) {

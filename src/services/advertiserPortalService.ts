@@ -49,7 +49,6 @@ import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { getCachedDirectCampaigns, getLocalTelemetryEvents, saveCachedDirectCampaigns } from './adEngineService';
 
 const ADVERTISER_LOCAL_KEY = 'joyearn_advertiser_accounts_v1';
-const CAMPAIGNS_LOCAL_KEY = 'joyearn_direct_ad_campaigns_cache_v1';
 const LEDGER_LOCAL_KEY = 'joyearn_ad_financial_ledger_v1';
 const MODERATION_LOCAL_KEY = 'joyearn_ad_moderation_reports_v1';
 const AUDIT_LOCAL_KEY = 'joyearn_owner_audit_logs_v1';

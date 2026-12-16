@@ -690,12 +690,39 @@ export default function App() {
       setCompletedDailyTaskIds((prev) => prev.includes('daily_quiz') ? prev : [...prev, 'daily_quiz']);
     }
 
-    // Check for redirect sign-in result on startup (non-blocking)
-    checkRedirectResult().catch(() => {});
-
     // Startup reliability guard: never hang indefinitely on splash on slow mobile connections.
-    // If a valid saved profile exists locally, restore it safely while Firebase Auth finishes in background.
+    // Wait for redirect sign-in result before treating initial null auth state as signed out.
     let authSettled = false;
+    let redirectSettled = false;
+    let redirectResolvedUser = false;
+
+    const redirectPromise = checkRedirectResult()
+      .then((res) => {
+        if (res?.user) {
+          redirectResolvedUser = true;
+          const isEmailSent = localStorage.getItem(`joyearn_email_sent_${res.user.uid}`) === 'true';
+          const redirectedUser: AppUser = {
+            uid: res.user.uid,
+            displayName: res.user.displayName,
+            email: res.user.email,
+            photoURL: res.user.photoURL,
+            confirmationEmailSent: isEmailSent,
+          };
+          currentUserRef.current = redirectedUser;
+          setCurrentUser(redirectedUser);
+          adMobManager.setActiveUserUid(res.user.uid);
+          if (res.user.displayName) {
+            setUserName(res.user.displayName.split(' ')[0]);
+          }
+          authSettled = true;
+          setAuthReady(true);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        redirectSettled = true;
+      });
+
     const startupGuardTimer = setTimeout(() => {
       if (!authSettled) {
         const saved = getLastSavedProfile();
@@ -720,6 +747,7 @@ export default function App() {
     let unsubSessionWatcher: (() => void) | null = null;
     const unsubscribe = initAuth(
       (user) => {
+        redirectResolvedUser = true;
         authSettled = true;
         clearTimeout(startupGuardTimer);
         setAuthReady(true);
@@ -893,13 +921,13 @@ export default function App() {
               approvedBalanceUSD: preservedApprovedUsd,
             });
 
-            if (preservedPoints > 0 || preservedStreak > 0 || preservedApprovedUsd > 0) {
+            if (user.email || user.displayName || preservedStreak > 0) {
               syncUserDataToCloud(user.uid, {
-                points: preservedPoints,
-                streakDays: preservedStreak,
-                todayPoints: preservedToday,
-                totalEarned: preservedTotal,
-                approvedBalanceUSD: preservedApprovedUsd,
+                points: 0,
+                streakDays: Math.min(1, preservedStreak),
+                todayPoints: 0,
+                totalEarned: 0,
+                approvedBalanceUSD: 0,
                 email: user.email,
                 displayName: user.displayName,
                 lastActiveDate: getLocalDateKey(),
@@ -910,7 +938,13 @@ export default function App() {
           // Never sign out or reset points on network/Firestore error
         });
       },
-      () => {
+      async () => {
+        if (!redirectSettled) {
+          await redirectPromise;
+        }
+        if (redirectResolvedUser || auth.currentUser) {
+          return;
+        }
         authSettled = true;
         clearTimeout(startupGuardTimer);
         // Firebase onAuthStateChanged has fired and confirmed no active Firebase session.
@@ -1244,6 +1278,7 @@ export default function App() {
   const [engagementModal, setEngagementModal] = useState<EngagementModalTab>(null);
   const [isCameraStudioOpen, setIsCameraStudioOpen] = useState(false);
   const [isGalleryUploadOpen, setIsGalleryUploadOpen] = useState(false);
+  const [pendingReelsGalleryFile, setPendingReelsGalleryFile] = useState<File | null>(null);
   const [activeCreatorProfile, setActiveCreatorProfile] = useState<{
     uid: string;
     name?: string;
@@ -1398,8 +1433,10 @@ export default function App() {
           'vlog_publish',
           `task_vlog_${res.vlog.id}`
         );
-        setVlogsInitialTab('videos');
-        setActiveTab('vlogs');
+        if (activeTab !== 'home') {
+          setVlogsInitialTab('videos');
+          setActiveTab('vlogs');
+        }
         setVlogsRefreshTrigger((n) => n + 1);
         showToast('Your vlog has been uploaded successfully.', 'success');
         return {
@@ -2475,7 +2512,10 @@ export default function App() {
             }}
             onOpenAuth={() => setActiveModal('auth')}
             onOpenCameraStudio={() => setIsCameraStudioOpen(true)}
-            onOpenGalleryUpload={() => setIsGalleryUploadOpen(true)}
+            onOpenGalleryUpload={(file) => {
+              setPendingReelsGalleryFile(file || null);
+              setIsGalleryUploadOpen(true);
+            }}
             onOpenLiveRooms={() => openModalWithHistory('livestream')}
             onOpenCreatorProfile={(uid, name, photo) => setActiveCreatorProfile({ uid, name, photo })}
             onOpenLearningHub={() => handleOpenLearn('daily_quiz', 'browse')}
@@ -3229,7 +3269,11 @@ export default function App() {
       {/* Gallery Video Upload Modal (Strict Gallery Upload Only) */}
       <GalleryUploadModal
         isOpen={isGalleryUploadOpen}
-        onClose={() => setIsGalleryUploadOpen(false)}
+        onClose={() => {
+          setIsGalleryUploadOpen(false);
+          setPendingReelsGalleryFile(null);
+        }}
+        initialFile={pendingReelsGalleryFile}
         currentUser={currentUser}
         onRequireAuth={() => setActiveModal('auth')}
         onPublished={(uploaded) => {

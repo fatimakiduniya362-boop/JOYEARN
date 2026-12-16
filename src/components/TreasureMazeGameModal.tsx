@@ -703,17 +703,17 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
         {/* ================================================================= */}
         {screen === 'play' && playState && (
           <div
-            className={`relative flex-1 flex flex-col justify-between overflow-hidden bg-gradient-to-b from-[#07153f] via-[#131854] to-[#1a0f44] text-white transition-opacity duration-200 ${
+            className={`relative flex-1 flex flex-col justify-between overflow-hidden bg-gradient-to-b from-[#06133a] via-[#131854] to-[#1a0d47] text-white transition-opacity duration-200 ${
               levelTransitioning ? 'opacity-65' : 'opacity-100'
             }`}
           >
             {/* Bottom Crystal & Stone Floor Artwork Layer (cropped below baked buttons) */}
             <div
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-[5.5%] z-0 opacity-90"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-[6.5%] z-0 opacity-95"
               style={{
                 backgroundImage: `url('${GAMEPLAY_ART_SRC}')`,
                 backgroundSize: '100% auto',
-                backgroundPosition: '50% 99%',
+                backgroundPosition: '50% 99.5%',
                 backgroundRepeat: 'no-repeat',
               }}
             />
@@ -722,11 +722,11 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
             {!effectiveReducedMotion && (
               <>
                 <div
-                  className="pointer-events-none absolute bottom-[2%] left-[4%] w-14 h-14 rounded-full bg-fuchsia-400/25 blur-xl animate-maze-crystal z-0"
+                  className="pointer-events-none absolute bottom-[1.5%] left-[4%] w-16 h-16 rounded-full bg-fuchsia-400/30 blur-xl animate-maze-crystal z-0"
                   aria-hidden="true"
                 />
                 <div
-                  className="pointer-events-none absolute bottom-[2%] right-[4%] w-14 h-14 rounded-full bg-cyan-400/25 blur-xl animate-maze-crystal z-0"
+                  className="pointer-events-none absolute bottom-[1.5%] right-[4%] w-16 h-16 rounded-full bg-cyan-400/30 blur-xl animate-maze-crystal z-0"
                   style={{ animationDelay: '1.1s' }}
                   aria-hidden="true"
                 />
@@ -734,23 +734,23 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
             )}
 
             {/* --------------------------------------------------------------- */}
-            {/* TOP HUD BAR: Pause (||) | Level | Score | Coins | Hearts        */}
+            {/* TOP HUD BAR: Pause (||) | Level | Score | Coins | Heart 3       */}
             {/* --------------------------------------------------------------- */}
-            <div className="relative z-20 px-2.5 pt-2 pb-1 flex items-center justify-between gap-1.5 bg-[#09123a]/90">
-              {/* Circular Purple Pause Button */}
+            <div className="relative z-20 px-2.5 pt-2 pb-1 flex items-center justify-between gap-1.5 bg-gradient-to-b from-[#081542] to-[#0a1647]/95">
+              {/* Circular Glossy Purple Pause Button */}
               <button
                 type="button"
                 onClick={() => setSubModal('pause')}
                 aria-label="Pause Game"
-                className="w-10 h-10 rounded-full bg-gradient-to-b from-[#7a3cff] via-[#5321c9] to-[#34118a] border-2 border-[#a78bfa] shadow-[0_3px_10px_rgba(0,0,0,0.6),inset_0_1px_1px_rgba(255,255,255,0.45)] flex items-center justify-center shrink-0 active:scale-90 transition-transform duration-150"
+                className="relative w-10 h-10 rounded-full bg-gradient-to-b from-[#8b4dff] via-[#5a22d4] to-[#34108c] border-2 border-[#b794ff] shadow-[0_3px_10px_rgba(0,0,0,0.65),inset_0_2px_2px_rgba(255,255,255,0.5)] flex items-center justify-center shrink-0 active:scale-90 transition-transform duration-150"
               >
-                <Pause className="w-4 h-4 text-white fill-white" />
+                <Pause className="w-4 h-4 text-white fill-white drop-shadow" />
               </button>
 
               {/* Level Pill */}
-              <div className="rounded-xl bg-gradient-to-b from-[#331a82] to-[#1a0b4d] border border-[#7465f7] px-2.5 py-1 text-center shadow-inner min-w-[66px]">
-                <div className="text-[9.5px] font-bold text-white/85 leading-none">Level</div>
-                <div className="text-[13px] font-black text-[#ffd84d] leading-tight tabular-nums mt-0.5">
+              <div className="rounded-xl bg-gradient-to-b from-[#331a88] via-[#210f61] to-[#160845] border border-[#7c6ef8] px-2.5 py-1 text-center shadow-[inset_0_1px_1px_rgba(255,255,255,0.2),0_2px_6px_rgba(0,0,0,0.45)] min-w-[66px]">
+                <div className="text-[9.5px] font-bold text-white/90 leading-none">Level</div>
+                <div className="text-[13px] font-black text-[#ffe047] leading-tight tabular-nums mt-0.5 drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]">
                   {playState.isDailyChallenge
                     ? 'Daily'
                     : `${playState.levelNumber} / ${playState.levelNumber <= 30 ? 30 : TOTAL_MAZE_LEVELS}`}
@@ -760,15 +760,21 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
               {/* Score Pill (Animates on score increase) */}
               <div
                 key={`score_${scoreBumpKey}`}
-                className={`rounded-xl bg-gradient-to-b from-[#331a82] to-[#1a0b4d] border border-[#7465f7] px-2 py-1 flex items-center gap-1.5 shadow-inner min-w-[76px] ${
+                className={`rounded-xl bg-gradient-to-b from-[#331a88] via-[#210f61] to-[#160845] border border-[#7c6ef8] px-2 py-1 flex items-center gap-1.5 shadow-[inset_0_1px_1px_rgba(255,255,255,0.2),0_2px_6px_rgba(0,0,0,0.45)] min-w-[78px] ${
                   scoreBumpKey > 0 && !effectiveReducedMotion ? 'animate-maze-counter-bump' : ''
                 }`}
               >
-                <span className="w-5 h-5 rounded-full bg-gradient-to-b from-[#ffe96e] to-[#e08900] flex items-center justify-center shrink-0">
-                  <Star className="w-3.5 h-3.5 text-[#8a3e00] fill-[#fff5b8]" />
-                </span>
+                <svg viewBox="0 0 24 24" className="w-6 h-6 shrink-0 drop-shadow-[0_1px_3px_rgba(0,0,0,0.65)]" aria-hidden="true">
+                  <polygon
+                    points="12,1.5 15.1,8.1 22.3,9 17,14 18.4,21.2 12,17.7 5.6,21.2 7,14 1.7,9 8.9,8.1"
+                    fill="#fbbf24"
+                    stroke="#fef08a"
+                    strokeWidth="1.2"
+                  />
+                  <polygon points="12,3 14.5,8.4 12,12 9.5,8.4" fill="#fef08a" opacity="0.7" />
+                </svg>
                 <div className="leading-tight text-center flex-1">
-                  <div className="text-[9.5px] font-bold text-white/85 leading-none">Score</div>
+                  <div className="text-[9.5px] font-bold text-white/90 leading-none">Score</div>
                   <div className="text-[13px] font-black text-white tabular-nums leading-tight mt-0.5">
                     {playState.score.toLocaleString()}
                   </div>
@@ -778,25 +784,35 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
               {/* Coins Pill (Animates on coin increase) */}
               <div
                 key={`coins_${coinBumpKey}`}
-                className={`rounded-xl bg-gradient-to-b from-[#331a82] to-[#1a0b4d] border border-[#7465f7] px-2 py-1 flex items-center gap-1.5 shadow-inner min-w-[76px] ${
+                className={`rounded-xl bg-gradient-to-b from-[#331a88] via-[#210f61] to-[#160845] border border-[#7c6ef8] px-2 py-1 flex items-center gap-1.5 shadow-[inset_0_1px_1px_rgba(255,255,255,0.2),0_2px_6px_rgba(0,0,0,0.45)] min-w-[78px] ${
                   coinBumpKey > 0 && !effectiveReducedMotion ? 'animate-maze-counter-bump' : ''
                 }`}
               >
-                <span className="w-5 h-5 rounded-full bg-gradient-to-b from-[#ffe96e] to-[#d97706] border border-[#fff4b8] flex items-center justify-center shrink-0">
-                  <Star className="w-3 h-3 text-[#9a4800] fill-[#fff4b8]" />
-                </span>
+                <svg viewBox="0 0 24 24" className="w-6 h-6 shrink-0 drop-shadow-[0_1px_3px_rgba(0,0,0,0.65)]" aria-hidden="true">
+                  <circle cx="12" cy="12" r="10.2" fill="#f59e0b" stroke="#fef08a" strokeWidth="1.4" />
+                  <circle cx="12" cy="12" r="7.4" fill="#fbbf24" stroke="#d97706" strokeWidth="1" />
+                  <polygon points="12,6.2 13.7,10.2 18,10.7 14.7,13.6 15.6,17.8 12,15.6 8.4,17.8 9.3,13.6 6,10.7 10.3,10.2" fill="#fef08a" />
+                </svg>
                 <div className="leading-tight text-center flex-1">
-                  <div className="text-[9.5px] font-bold text-white/85 leading-none">Coins</div>
+                  <div className="text-[9.5px] font-bold text-white/90 leading-none">Coins</div>
                   <div className="text-[13px] font-black text-white tabular-nums leading-tight mt-0.5">
                     {playState.coinsEarnedInRun.toLocaleString()}
                   </div>
                 </div>
               </div>
 
-              {/* Hearts Pill */}
-              <div className="rounded-xl bg-gradient-to-b from-[#331a82] to-[#1a0b4d] border border-[#7465f7] px-2.5 py-1.5 flex items-center gap-1 shadow-inner shrink-0">
-                <Heart className="w-4 h-4 text-rose-500 fill-rose-500 drop-shadow" />
-                <span className="text-[13px] font-black text-white tabular-nums">
+              {/* Glossy Heart & Life Count */}
+              <div className="px-1 py-1 flex items-center gap-1.5 shrink-0">
+                <svg viewBox="0 0 24 24" className="w-6 h-6 drop-shadow-[0_2px_4px_rgba(225,29,72,0.7)]" aria-hidden="true">
+                  <path
+                    d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"
+                    fill="#ef4444"
+                    stroke="#fda4af"
+                    strokeWidth="1.2"
+                  />
+                  <ellipse cx="8" cy="7.5" rx="2" ry="1.1" transform="rotate(-25 8 7.5)" fill="#ffe4e6" opacity="0.7" />
+                </svg>
+                <span className="text-[15px] font-black text-white tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
                   {playState.hearts}
                 </span>
               </div>
@@ -853,8 +869,14 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                 }
               }}
             >
-              {/* Ornate Stone Maze Frame + 4 Corner Glowing Purple Crystals */}
-              <div className="relative w-full max-w-[388px] aspect-square p-2.5 rounded-[18px] bg-gradient-to-b from-[#8b7ab8] via-[#655294] to-[#473672] border-2 border-[#a896d6] shadow-[0_14px_34px_rgba(4,2,20,0.85),inset_0_2px_2px_rgba(255,255,255,0.35)]">
+              {/* Ornate Stone Maze Frame + Moss Vines + 4 Corner Glowing Purple Crystals */}
+              <div className="relative w-full max-w-[392px] aspect-square p-2.5 rounded-[18px] bg-gradient-to-b from-[#9483c4] via-[#68559a] to-[#41306e] border-2 border-[#b4a3e2] shadow-[0_14px_34px_rgba(4,2,20,0.88),inset_0_2px_2px_rgba(255,255,255,0.38)]">
+                {/* Decorative Mossy Corner Leaf Clusters matching reference frame */}
+                <span className="pointer-events-none absolute -top-1.5 left-7 w-7 h-2.5 rounded-full bg-emerald-500/85 border border-emerald-200/40 rotate-[-6deg] z-10" aria-hidden="true" />
+                <span className="pointer-events-none absolute -top-1.5 right-7 w-7 h-2.5 rounded-full bg-emerald-500/85 border border-emerald-200/40 rotate-[6deg] z-10" aria-hidden="true" />
+                <span className="pointer-events-none absolute -bottom-1.5 left-8 w-8 h-2.5 rounded-full bg-emerald-500/85 border border-emerald-200/40 rotate-[5deg] z-10" aria-hidden="true" />
+                <span className="pointer-events-none absolute -bottom-1.5 right-8 w-8 h-2.5 rounded-full bg-emerald-500/85 border border-emerald-200/40 rotate-[-5deg] z-10" aria-hidden="true" />
+
                 {/* Floating GPU-safe pickup callout */}
                 {pickupCallout && (
                   <div
@@ -869,33 +891,35 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                     </span>
                   </div>
                 )}
-                {/* 4 Glowing Purple Corner Crystals */}
+
+                {/* 4 Glowing Faceted Purple Corner Crystals */}
                 {[
-                  '-top-2 -left-2',
-                  '-top-2 -right-2',
-                  '-bottom-2 -left-2',
-                  '-bottom-2 -right-2',
+                  '-top-2.5 -left-2.5',
+                  '-top-2.5 -right-2.5',
+                  '-bottom-2.5 -left-2.5',
+                  '-bottom-2.5 -right-2.5',
                 ].map((pos, idx) => (
                   <div
                     key={idx}
-                    className={`pointer-events-none absolute ${pos} w-7 h-7 z-20 flex items-center justify-center ${
+                    className={`pointer-events-none absolute ${pos} w-8 h-8 z-20 flex items-center justify-center ${
                       !effectiveReducedMotion ? 'animate-maze-crystal' : ''
                     }`}
                     style={{ animationDelay: `${idx * 0.45}s` }}
                     aria-hidden="true"
                   >
-                    <svg viewBox="0 0 32 32" className="w-7 h-7 drop-shadow-[0_0_8px_rgba(217,70,239,0.9)]">
+                    <svg viewBox="0 0 32 32" className="w-8 h-8 drop-shadow-[0_0_10px_rgba(232,121,249,0.95)]">
                       <polygon
                         points="16,2 28,11 23,28 9,28 4,11"
                         fill="url(#cornerGemGrad)"
-                        stroke="#f5d0fe"
+                        stroke="#fae8ff"
                         strokeWidth="1.6"
                       />
-                      <polygon points="16,2 28,11 16,15 4,11" fill="#f0abfc" opacity="0.65" />
+                      <polygon points="16,2 28,11 16,15 4,11" fill="#f5d0fe" opacity="0.72" />
+                      <polygon points="16,15 23,28 9,28" fill="#9333ea" opacity="0.6" />
                       <defs>
                         <linearGradient id="cornerGemGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#f0abfc" />
-                          <stop offset="55%" stopColor="#c026d3" />
+                          <stop offset="0%" stopColor="#f5d0fe" />
+                          <stop offset="50%" stopColor="#d946ef" />
                           <stop offset="100%" stopColor="#6b21a8" />
                         </linearGradient>
                       </defs>
@@ -905,7 +929,7 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
 
                 {/* Maze Inner Grid */}
                 <div
-                  className="relative w-full h-full rounded-xl overflow-hidden bg-[#241359] grid gap-[1px] p-[1px] shadow-inner"
+                  className="relative w-full h-full rounded-xl overflow-hidden bg-[#221156] grid gap-[1.5px] p-[1.5px] shadow-[inset_0_3px_10px_rgba(0,0,0,0.65)]"
                   style={{
                     gridTemplateColumns: `repeat(${playState.cols}, minmax(0, 1fr))`,
                     gridTemplateRows: `repeat(${playState.rows}, minmax(0, 1fr))`,
@@ -949,8 +973,8 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                           }}
                           className={`relative rounded-[4px] flex items-center justify-center transition-colors ${
                             tile === 'wall'
-                              ? 'cursor-default border-t border-white/25 border-b-2 border-b-[#2c1c54] shadow-inner overflow-hidden'
-                              : 'cursor-pointer active:brightness-125'
+                              ? 'cursor-default border-t-2 border-t-[#b8a7e5]/55 border-l border-l-white/15 border-b-2 border-b-[#2c1c54] shadow-[inset_0_-2px_4px_rgba(0,0,0,0.4)] overflow-hidden'
+                              : 'cursor-pointer active:brightness-125 border border-[#43298f]/45 shadow-[inset_0_1px_1px_rgba(255,255,255,0.08)]'
                           } ${
                             isHintStep || isHintTarget
                               ? `ring-2 ring-amber-300 z-10 ${
@@ -961,10 +985,10 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                           style={{
                             background:
                               tile === 'wall'
-                                ? `linear-gradient(180deg, ${playState.chapter.wallColor} 0%, #3d2c6b 100%)`
+                                ? `linear-gradient(180deg, #8b78be 0%, ${playState.chapter.wallColor} 45%, #3d2c6b 100%)`
                                 : isExit && exitUnlocked
                                 ? 'radial-gradient(circle, #fbbf24 0%, #065f46 85%)'
-                                : playState.chapter.floorColor,
+                                : `linear-gradient(145deg, ${playState.chapter.floorColor} 0%, #1c0d49 100%)`,
                           }}
                           aria-label={`Row ${r + 1} Column ${c + 1} ${tile}`}
                         >
@@ -972,69 +996,83 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                           {tile === 'wall' && (
                             <>
                               <span
-                                className="pointer-events-none absolute inset-x-1 top-1/2 h-[1px] bg-black/20"
+                                className="pointer-events-none absolute inset-x-1 top-1/2 h-[1px] bg-black/25"
+                                aria-hidden="true"
+                              />
+                              <span
+                                className="pointer-events-none absolute top-0 bottom-1/2 left-1/2 w-[1px] bg-black/20"
                                 aria-hidden="true"
                               />
                               {hasMossAccent && (
                                 <span
-                                  className="pointer-events-none absolute top-0 left-0 w-2.5 h-2 rounded-br-full bg-emerald-500/80 border-r border-b border-emerald-200/40"
+                                  className="pointer-events-none absolute top-0 left-0 w-3 h-2 rounded-br-full bg-emerald-500/85 border-r border-b border-emerald-200/45"
                                   aria-hidden="true"
                                 />
                               )}
                             </>
                           )}
 
-                          {/* Exit Wooden Archway Door */}
+                          {/* Exit Wooden Archway Door with Stone Arch & Golden Padlock */}
                           {isExit && (
                             <span
-                              className={`flex items-center justify-center w-[86%] h-[86%] ${
+                              className={`flex items-center justify-center w-[92%] h-[92%] ${
                                 doorUnlockFlash && !effectiveReducedMotion
                                   ? 'animate-maze-door-unlock'
                                   : ''
                               }`}
                               title={exitUnlocked ? 'Exit Unlocked!' : 'Locked Exit Door'}
                             >
-                              <svg viewBox="0 0 32 32" className="w-full h-full drop-shadow">
+                              <svg viewBox="0 0 36 36" className="w-full h-full drop-shadow-[0_2px_6px_rgba(251,191,36,0.6)]">
+                                {/* Warm golden floor glow rays */}
+                                <polygon points="8,35 28,35 24,29 12,29" fill="#fde047" opacity={exitUnlocked ? '0.85' : '0.45'} />
+                                {/* Stone archway */}
+                                <path d="M5 32V16a13 13 0 0126 0v16H5z" fill="#9b89c8" stroke="#e9d8fd" strokeWidth="1.3" />
+                                {/* Wooden plank door */}
                                 <path
-                                  d="M6 29V15a10 10 0 0120 0v14H6z"
+                                  d="M8 31V17a10 10 0 0120 0v14H8z"
                                   fill={exitUnlocked ? '#fde047' : '#92400e'}
-                                  stroke="#e2d4f8"
-                                  strokeWidth="2"
+                                  stroke="#78350f"
+                                  strokeWidth="1.2"
                                 />
-                                {exitUnlocked ? (
-                                  <circle cx="16" cy="17" r="4.5" fill="#fffbeb" />
-                                ) : (
+                                {!exitUnlocked && (
                                   <>
-                                    <rect x="11.5" y="15" width="9" height="7" rx="1.5" fill="#fbbf24" stroke="#78350f" strokeWidth="1" />
-                                    <path d="M13.5 15v-2.2a2.5 2.5 0 015 0V15" fill="none" stroke="#fef08a" strokeWidth="1.6" />
+                                    <path d="M14 9v22M22 9v22" stroke="#78350f" strokeWidth="1" opacity="0.65" />
+                                    {/* Golden Padlock */}
+                                    <rect x="13" y="17" width="10" height="8" rx="1.8" fill="#facc15" stroke="#78350f" strokeWidth="1.2" />
+                                    <path d="M15 17v-2.4a3 3 0 016 0V17" fill="none" stroke="#fef08a" strokeWidth="2" />
+                                    <circle cx="18" cy="20.8" r="1.2" fill="#78350f" />
                                   </>
+                                )}
+                                {exitUnlocked && (
+                                  <circle cx="18" cy="19" r="5" fill="#fffbeb" opacity="0.95" />
                                 )}
                               </svg>
                             </span>
                           )}
 
-                          {/* Golden Key inside Crate / Shrine */}
+                          {/* Wooden Crate housing Golden Key */}
                           {keyObj && (
                             <span
-                              className={`w-[86%] h-[86%] flex items-center justify-center drop-shadow-[0_0_6px_rgba(253,224,71,0.9)] ${
+                              className={`w-[88%] h-[88%] flex items-center justify-center drop-shadow-[0_0_7px_rgba(253,224,71,0.85)] ${
                                 !effectiveReducedMotion ? 'animate-maze-key-glow' : ''
                               }`}
-                              title="Golden Key"
+                              title="Wooden Key Crate — Collect Golden Key"
                             >
                               <svg viewBox="0 0 36 36" className="w-full h-full" aria-hidden="true">
-                                <rect x="5" y="8" width="26" height="22" rx="3" fill="#78350f" stroke="#d97706" strokeWidth="1.4" />
-                                <path d="M6 15h24M6 23h24" stroke="#92400e" strokeWidth="1.2" />
-                                <circle cx="13" cy="18" r="5" fill="#fde047" stroke="#92400e" strokeWidth="1.3" />
-                                <circle cx="13" cy="18" r="2" fill="#78350f" />
-                                <path d="M18 18h10v2.5h-2.5V23h-2.5v-2.5H18V18z" fill="#facc15" stroke="#92400e" strokeWidth="1" />
+                                <rect x="4" y="6" width="28" height="24" rx="2.5" fill="#b45309" stroke="#f59e0b" strokeWidth="1.5" />
+                                <rect x="7" y="9" width="22" height="18" fill="#d97706" stroke="#92400e" strokeWidth="1.2" />
+                                <line x1="7" y1="9" x2="29" y2="27" stroke="#92400e" strokeWidth="2.4" />
+                                <line x1="29" y1="9" x2="7" y2="27" stroke="#b45309" strokeWidth="2.2" />
+                                {/* Golden key sparkle accent */}
+                                <circle cx="26" cy="10" r="3" fill="#fef08a" opacity="0.9" />
                               </svg>
                             </span>
                           )}
 
-                          {/* Treasure Chest (Glows & Opens ONLY when keys are collected) */}
+                          {/* Overflowing Treasure Chest (Glows & Opens ONLY when keys are collected) */}
                           {chestObj && !keyObj && (
                             <span
-                              className={`w-[86%] h-[86%] flex items-center justify-center ${
+                              className={`w-[92%] h-[92%] flex items-center justify-center ${
                                 chestOpenFlashId === chestObj.id && !effectiveReducedMotion
                                   ? 'animate-maze-chest-open'
                                   : !chestObj.opened && !effectiveReducedMotion
@@ -1049,64 +1087,70 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                                   : 'Locked Chest — Collect Keys First'
                               }
                             >
-                              <svg viewBox="0 0 36 36" className="w-full h-full drop-shadow">
-                                <rect
-                                  x="5"
-                                  y="15"
-                                  width="26"
-                                  height="15"
-                                  rx="2.5"
-                                  fill={chestObj.opened ? '#fbbf24' : '#b45309'}
+                              <svg viewBox="0 0 38 38" className="w-full h-full drop-shadow-[0_0_8px_rgba(251,191,36,0.75)]">
+                                {/* Open lid behind */}
+                                <path
+                                  d={
+                                    chestObj.opened || exitUnlocked
+                                      ? 'M6 15c0-6 5-10 13-10s13 4 13 10H6z'
+                                      : 'M6 17c0-5 5-8 13-8s13 3 13 8H6z'
+                                  }
+                                  fill="#b45309"
                                   stroke="#fde047"
                                   strokeWidth="1.6"
                                 />
-                                <path
-                                  d={
-                                    chestObj.opened
-                                      ? 'M4 13c0-5 5-8 14-8s14 3 14 8H4z'
-                                      : 'M5 16c0-5 5-8 13-8s13 3 13 8H5z'
-                                  }
-                                  fill="#d97706"
-                                  stroke="#fef08a"
-                                  strokeWidth="1.6"
+                                {/* Overflowing gold coins & gems */}
+                                <ellipse cx="19" cy="17" rx="11" ry="3.8" fill="#fde047" />
+                                <circle cx="14" cy="16" r="2.2" fill="#f59e0b" />
+                                <circle cx="19" cy="15" r="2.4" fill="#fef08a" />
+                                <circle cx="24" cy="16" r="2.1" fill="#ec4899" />
+                                {/* Chest body */}
+                                <rect
+                                  x="5"
+                                  y="17"
+                                  width="28"
+                                  height="15"
+                                  rx="2.5"
+                                  fill={chestObj.opened ? '#fbbf24' : '#b91c1c'}
+                                  stroke="#fde047"
+                                  strokeWidth="1.8"
                                 />
-                                <rect x="15.5" y="14" width="5" height="6" rx="1" fill="#fef08a" />
-                                {!exitUnlocked && !chestObj.opened && (
-                                  <circle cx="18" cy="17" r="1.4" fill="#451a03" />
-                                )}
+                                <path d="M12 17v15M26 17v15" stroke="#fde047" strokeWidth="1.6" />
+                                <rect x="16.5" y="16" width="5" height="6.5" rx="1" fill="#fef08a" stroke="#92400e" strokeWidth="0.9" />
                               </svg>
                             </span>
                           )}
 
-                          {/* Purple Crystal Gem */}
+                          {/* Faceted Purple Crystal Gem */}
                           {gemObj && !keyObj && !chestObj && !isExit && (
                             <span
-                              className={`w-[72%] h-[72%] flex items-center justify-center ${
+                              className={`w-[76%] h-[76%] flex items-center justify-center ${
                                 !effectiveReducedMotion ? 'animate-maze-gem-pulse' : ''
                               }`}
                               title="Purple Crystal Gem"
                             >
-                              <svg viewBox="0 0 28 28" className="w-full h-full drop-shadow-[0_0_6px_rgba(217,70,239,0.85)]">
+                              <svg viewBox="0 0 28 28" className="w-full h-full drop-shadow-[0_0_8px_rgba(217,70,239,0.95)]">
                                 <polygon
-                                  points="14,2 24,10 19,25 9,25 4,10"
+                                  points="14,1.5 25,10.5 19.5,26 8.5,26 3,10.5"
                                   fill="#d946ef"
                                   stroke="#fae8ff"
                                   strokeWidth="1.5"
                                 />
-                                <polygon points="14,2 24,10 14,14 4,10" fill="#f5d0fe" opacity="0.7" />
+                                <polygon points="14,1.5 25,10.5 14,14.5 3,10.5" fill="#f5d0fe" opacity="0.78" />
+                                <polygon points="14,14.5 19.5,26 8.5,26" fill="#9333ea" opacity="0.65" />
                               </svg>
                             </span>
                           )}
 
-                          {/* Gold Coin */}
+                          {/* 3D Star Gold Coin */}
                           {coinObj && !keyObj && !chestObj && !gemObj && !isExit && (
                             <span
-                              className={`w-[62%] h-[62%] rounded-full bg-gradient-to-b from-[#ffe96e] via-[#ffbe1a] to-[#d97706] border border-[#fff6bf] shadow-[0_0_6px_rgba(250,204,21,0.75)] flex items-center justify-center ${
+                              className={`w-[68%] h-[68%] rounded-full bg-gradient-to-b from-[#fff28a] via-[#ffbe1a] to-[#d97706] border-2 border-[#fff7c2] shadow-[0_0_8px_rgba(250,204,21,0.85)] flex items-center justify-center ${
                                 !effectiveReducedMotion ? 'animate-maze-coin-float' : ''
                               }`}
                               title="Gold Coin"
                             >
-                              <Star className="w-2.5 h-2.5 text-[#9a4800] fill-[#fff5b8]" />
+                              <Star className="w-3 h-3 text-[#9a4800] fill-[#fff7c2]" />
                             </span>
                           )}
                         </button>
@@ -1129,14 +1173,14 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                   >
                     {/* Glowing Cyan Ring beneath Explorer */}
                     <span
-                      className={`absolute w-[88%] h-[42%] bottom-[6%] rounded-full border-2 border-cyan-300 bg-cyan-400/25 shadow-[0_0_12px_rgba(34,211,238,0.95)] ${
+                      className={`absolute w-[90%] h-[42%] bottom-[5%] rounded-full border-2 border-cyan-300 bg-cyan-400/30 shadow-[0_0_14px_rgba(34,211,238,0.95)] ${
                         !effectiveReducedMotion ? 'animate-maze-player-ring' : ''
                       }`}
                     />
-                    {/* Animated Explorer Character */}
+                    {/* Animated Explorer Girl Character */}
                     <span
                       key={`hop_${stepAnimKey}`}
-                      className={`relative z-10 w-[86%] h-[86%] flex items-center justify-center ${
+                      className={`relative z-10 w-[88%] h-[88%] flex items-center justify-center ${
                         stepAnimKey > 0 && !effectiveReducedMotion ? 'animate-maze-explorer-hop' : ''
                       }`}
                       style={{
@@ -1144,17 +1188,20 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                       }}
                     >
                       <svg viewBox="0 0 36 36" className="w-full h-full drop-shadow-[0_2px_4px_rgba(0,0,0,0.65)]">
-                        {/* Explorer Hat */}
-                        <ellipse cx="18" cy="10.5" rx="11" ry="3.2" fill="#d97706" stroke="#fef3c7" strokeWidth="1" />
-                        <path d="M11 10.5a7 6 0 0114 0H11z" fill="#f59e0b" />
-                        <rect x="11.5" y="9" width="13" height="2" fill="#7c2d12" />
-                        {/* Face & Hair */}
+                        {/* Flowing Brown Hair */}
+                        <path d="M10.5 14c-1.5 3-1 6.5 0.5 8h14c1.5-1.5 2-5 0.5-8z" fill="#7c2d12" />
+                        {/* Safari Explorer Hat */}
+                        <ellipse cx="18" cy="10.2" rx="11.5" ry="3.2" fill="#d97706" stroke="#fef3c7" strokeWidth="1" />
+                        <path d="M11 10.2a7 6 0 0114 0H11z" fill="#f59e0b" />
+                        <rect x="11.5" y="8.8" width="13" height="2" fill="#7c2d12" />
+                        {/* Face */}
                         <circle cx="18" cy="16" r="5" fill="#fed7aa" />
-                        <circle cx="16.5" cy="15.8" r="0.8" fill="#451a03" />
-                        <circle cx="19.8" cy="15.8" r="0.8" fill="#451a03" />
+                        <circle cx="16.4" cy="15.8" r="0.9" fill="#451a03" />
+                        <circle cx="19.8" cy="15.8" r="0.9" fill="#451a03" />
+                        <path d="M16.8 18c0.7 0.7 1.7 0.7 2.4 0" fill="none" stroke="#9a3412" strokeWidth="0.9" strokeLinecap="round" />
                         {/* Red Scarf & Explorer Jacket */}
                         <path d="M12.5 21.5h11l1.5 7.5h-14l1.5-7.5z" fill="#fef3c7" stroke="#b45309" strokeWidth="1" />
-                        <path d="M13 20.5h10l-1.5 2.5h-7L13 20.5z" fill="#ef4444" />
+                        <path d="M13 20.5h10l-1.5 2.7h-7L13 20.5z" fill="#ef4444" />
                         {/* Boots */}
                         <rect x="13" y="29" width="4" height="3.5" rx="1" fill="#78350f" />
                         <rect x="19" y="29" width="4" height="3.5" rx="1" fill="#78350f" />
@@ -1286,17 +1333,17 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
             </div>
 
             {/* --------------------------------------------------------------- */}
-            {/* BOTTOM 3 ACTION BUTTONS: Restart | Hint (badge) | Skip Level AD */}
+            {/* BOTTOM 3 ACTION BUTTONS: Restart | Hint (1) | Skip Level (AD)   */}
             {/* --------------------------------------------------------------- */}
             <div className="relative z-20 px-2.5 pb-4 pt-1.5 grid grid-cols-3 gap-2">
               {/* 1. Restart */}
               <button
                 type="button"
                 onClick={() => startMazeLevel(playState.levelNumber, playState.isDailyChallenge)}
-                className="h-[46px] rounded-full bg-gradient-to-b from-[#5d2ed1] via-[#3c188f] to-[#280c66] border-2 border-[#9a8eff] shadow-[0_6px_14px_rgba(4,2,20,0.85),inset_0_1px_1px_rgba(255,255,255,0.4)] flex items-center justify-center gap-1.5 px-2 active:scale-95 transition-transform duration-150"
+                className="h-[46px] rounded-full bg-gradient-to-b from-[#7a3eff] via-[#4a1cb8] to-[#2b0b73] border-2 border-[#b19cff] shadow-[0_6px_14px_rgba(4,2,20,0.88),inset_0_2px_2px_rgba(255,255,255,0.45)] flex items-center justify-center gap-1.5 px-2 active:scale-95 transition-transform duration-150"
               >
-                <Gamepad2 className="w-5 h-5 text-white shrink-0" />
-                <span className="text-[13px] font-black text-white truncate">Restart</span>
+                <Gamepad2 className="w-5 h-5 text-white shrink-0 drop-shadow" />
+                <span className="text-[13px] font-black text-white truncate drop-shadow">Restart</span>
               </button>
 
               {/* 2. Hint (with badge) */}
@@ -1304,11 +1351,11 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                 type="button"
                 disabled={adBusy || playState.status !== 'playing'}
                 onClick={() => void handleRevealHint()}
-                className="relative h-[46px] rounded-full bg-gradient-to-b from-[#5d2ed1] via-[#3c188f] to-[#280c66] border-2 border-[#9a8eff] shadow-[0_6px_14px_rgba(4,2,20,0.85),inset_0_1px_1px_rgba(255,255,255,0.4)] flex items-center justify-center gap-1.5 px-2 active:scale-95 transition-transform duration-150 disabled:opacity-55"
+                className="relative h-[46px] rounded-full bg-gradient-to-b from-[#7a3eff] via-[#4a1cb8] to-[#2b0b73] border-2 border-[#b19cff] shadow-[0_6px_14px_rgba(4,2,20,0.88),inset_0_2px_2px_rgba(255,255,255,0.45)] flex items-center justify-center gap-1.5 px-2 active:scale-95 transition-transform duration-150 disabled:opacity-55"
               >
-                <Lightbulb className="w-5 h-5 text-amber-300 fill-amber-300 shrink-0" />
-                <span className="text-[13px] font-black text-white truncate">Hint</span>
-                <span className="absolute -top-1.5 -right-1 w-5 h-5 rounded-full bg-rose-600 border border-white text-white font-black text-[10px] flex items-center justify-center shadow">
+                <Lightbulb className="w-5 h-5 text-amber-300 fill-amber-300 shrink-0 drop-shadow-[0_0_5px_rgba(253,224,71,0.8)]" />
+                <span className="text-[13px] font-black text-white truncate drop-shadow">Hint</span>
+                <span className="absolute -top-1.5 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-red-600 border border-white text-white font-black text-[10px] flex items-center justify-center shadow">
                   {hintsRemaining > 0 ? hintsRemaining : 'AD'}
                 </span>
               </button>
@@ -1321,11 +1368,11 @@ export const TreasureMazeGameModal: React.FC<TreasureMazeGameModalProps> = ({
                   setSkipAdFeedback(null);
                   setSubModal('skip_ad');
                 }}
-                className="relative h-[46px] rounded-full bg-gradient-to-b from-[#5d2ed1] via-[#3c188f] to-[#280c66] border-2 border-[#9a8eff] shadow-[0_6px_14px_rgba(4,2,20,0.85),inset_0_1px_1px_rgba(255,255,255,0.4)] flex items-center justify-center gap-1 px-2 active:scale-95 transition-transform duration-150 disabled:opacity-55"
+                className="relative h-[46px] rounded-full bg-gradient-to-b from-[#7a3eff] via-[#4a1cb8] to-[#2b0b73] border-2 border-[#b19cff] shadow-[0_6px_14px_rgba(4,2,20,0.88),inset_0_2px_2px_rgba(255,255,255,0.45)] flex items-center justify-center gap-1 px-2 active:scale-95 transition-transform duration-150 disabled:opacity-55"
               >
-                <FastForward className="w-4 h-4 text-white fill-white shrink-0" />
-                <span className="text-[12px] font-black text-white truncate">Skip Level</span>
-                <span className="absolute -top-1.5 -right-1 px-1.5 h-4 rounded-full bg-rose-600 border border-white text-white font-black text-[9px] flex items-center justify-center shadow">
+                <FastForward className="w-4 h-4 text-white fill-white shrink-0 drop-shadow" />
+                <span className="text-[12px] font-black text-white truncate drop-shadow">Skip Level</span>
+                <span className="absolute -top-1.5 -right-1 px-1.5 h-4 rounded-full bg-red-600 border border-white text-white font-black text-[9px] flex items-center justify-center shadow">
                   AD
                 </span>
               </button>

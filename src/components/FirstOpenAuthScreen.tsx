@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -11,8 +11,10 @@ import {
   UserPlus,
 } from 'lucide-react';
 import {
+  consumeLastRedirectAuthError,
   emailPasswordRegister,
   emailPasswordSignIn,
+  formatAuthErrorMessage,
   googleSignIn,
   sendPasswordReset,
 } from '../services/googleAuth';
@@ -27,48 +29,24 @@ interface FirstOpenAuthScreenProps {
 }
 
 function mapFirebaseAuthError(err: any, seniorMode: boolean): string {
-  const code = String(err?.code || '');
-  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
-    return seniorMode
-      ? 'ای میل یا پاس ورڈ غلط ہے۔ دوبارہ چیک کریں یا نیا اکاؤنٹ بنائیں۔'
-      : 'Incorrect email or password. Please check and try again, or switch to Create Account.';
-  }
-  if (code === 'auth/email-already-in-use') {
-    return seniorMode
-      ? 'یہ ای میل پہلے سے رجسٹرڈ ہے۔ براہ کرم سائن ان کریں۔'
-      : 'An account with this email already exists. Switch to Sign In to continue.';
-  }
-  if (code === 'auth/weak-password') {
-    return seniorMode
-      ? 'پاس ورڈ کم از کم 6 حروف کا ہونا چاہیے۔'
-      : 'Password must be at least 6 characters long.';
-  }
-  if (code === 'auth/invalid-email') {
-    return seniorMode ? 'درست ای میل ایڈریس درج کریں۔' : 'Please enter a valid email address.';
-  }
-  if (code === 'auth/too-many-requests') {
-    return seniorMode
-      ? 'بہت زیادہ کوششیں ہوئیں۔ تھوڑی دیر بعد دوبارہ کوشش کریں۔'
-      : 'Too many attempts. Please wait a moment or reset your password.';
-  }
-  if (code === 'auth/network-request-failed') {
-    return seniorMode
-      ? 'انٹرنیٹ کنکشن درکار ہے۔ کنکشن چیک کر کے دوبارہ کوشش کریں۔'
-      : 'Network error. Please check your internet connection and try again.';
-  }
-  if (code === 'auth/operation-not-allowed') {
-    return 'Email sign-in is currently being enabled. Please use Continue with Google or try again shortly.';
-  }
-  return err?.message || 'Authentication failed. Please try again.';
+  return formatAuthErrorMessage(err, seniorMode);
 }
 
 export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
   onSuccessAuth,
   seniorMode,
 }) => {
+  const authSubmitLockRef = useRef(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    const redirectErr = consumeLastRedirectAuthError();
+    if (redirectErr) {
+      setErrorMessage(redirectErr);
+    }
+  }, []);
   const [showSignInForm, setShowSignInForm] = useState(false);
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [showPassword, setShowPassword] = useState(false);
@@ -129,6 +107,8 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
   };
 
   const handleGoogleContinue = async () => {
+    if (authSubmitLockRef.current || isLoading) return;
+    authSubmitLockRef.current = true;
     soundService.playClick();
     setIsLoading(true);
     setErrorMessage(null);
@@ -149,45 +129,26 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
         err?.message?.includes('disallowed_useragent')
       ) {
         setShowSignInForm(true);
-        setErrorMessage(
-          seniorMode
-            ? 'اس ایپ ویو میں گوگل لاگ ان دستیاب نہیں۔ نیچے ای میل اور پاس ورڈ سے محفوظ سائن ان کریں۔'
-            : 'Google OAuth popups are restricted in this embedded view. Sign in with your email and password below to connect your JoyEarn account.'
-        );
+        setErrorMessage(formatAuthErrorMessage(err, seniorMode));
         return;
       }
 
       if (err?.code === 'auth/popup-blocked' || err?.message?.includes('popup-blocked') || err?.isPopupBlocked) {
         setShowSignInForm(true);
-        setErrorMessage(
-          seniorMode
-            ? 'گوگل پاپ اپ بلاک ہو گیا ہے۔ براہ کرم ای میل سائن ان فارم استعمال کریں۔'
-            : 'Google Sign-In popup was blocked by your browser. Please allow popups or sign in with email below.'
-        );
+        setErrorMessage(formatAuthErrorMessage(err, seniorMode));
         return;
       }
 
       console.error('Google Sign In failed:', err);
-      if (err.message?.includes('popup-closed-by-user') || err.code === 'auth/popup-closed-by-user') {
-        setErrorMessage(
-          seniorMode
-            ? 'لاگ ان ونڈو بند کر دی گئی۔ براہ کرم دوبارہ کوشش کریں۔'
-            : 'Sign-in was cancelled. Please try again.'
-        );
-      } else if (err.code === 'auth/network-request-failed') {
-        setErrorMessage(
-          seniorMode
-            ? 'نیٹ ورک موجود نہیں۔ براہ کرم انٹرنیٹ چیک کر کے دوبارہ کوشش کریں۔'
-            : 'Network unavailable. Connect to the internet and try again.'
-        );
-      } else {
-        setErrorMessage(err.message || 'Unable to sign in with Google. Please try again.');
-      }
+      setErrorMessage(formatAuthErrorMessage(err, seniorMode));
+    } finally {
+      authSubmitLockRef.current = false;
     }
   };
 
   const handleSubmitEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (authSubmitLockRef.current || isLoading) return;
     const cleanEmail = email.trim();
     if (!cleanEmail || !password) {
       setErrorMessage('Please enter both your email address and password.');
@@ -198,6 +159,7 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
       return;
     }
 
+    authSubmitLockRef.current = true;
     soundService.playClick();
     setIsLoading(true);
     setErrorMessage(null);
@@ -212,15 +174,19 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
     } catch (err: any) {
       setIsLoading(false);
       setErrorMessage(mapFirebaseAuthError(err, seniorMode));
+    } finally {
+      authSubmitLockRef.current = false;
     }
   };
 
   const handleForgotPassword = async () => {
+    if (authSubmitLockRef.current || isLoading) return;
     const cleanEmail = email.trim();
     if (!cleanEmail) {
       setErrorMessage('Enter your email address first so we can send a password reset link.');
       return;
     }
+    authSubmitLockRef.current = true;
     setIsLoading(true);
     setErrorMessage(null);
     setInfoMessage(null);
@@ -230,6 +196,7 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
     } catch (err: any) {
       setErrorMessage(mapFirebaseAuthError(err, seniorMode));
     } finally {
+      authSubmitLockRef.current = false;
       setIsLoading(false);
     }
   };

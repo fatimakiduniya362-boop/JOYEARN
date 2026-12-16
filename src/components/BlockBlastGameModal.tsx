@@ -270,7 +270,6 @@ export const BlockBlastGameModal: React.FC<BlockBlastGameModalProps> = ({
   onClose,
   userUid,
   userEmail,
-  userName,
   userPoints = 0,
   reducedMotion = false,
   defaultUrdu = false,

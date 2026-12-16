@@ -64,9 +64,41 @@ export async function getAuthBearerHeader(forceRefresh = false): Promise<Record<
   return {};
 }
 
+const DEFAULT_API_TIMEOUT_MS = 12_000;
+const inFlightGetRequests = new Map<
+  string,
+  Promise<{ ok: boolean; status: number; data?: any; error?: string; authRequired?: boolean }>
+>();
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const externalSignal = init.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
 export async function apiFetch<T = any>(
   url: string,
-  options: RequestInit & { requireAuth?: boolean } = {}
+  options: RequestInit & { requireAuth?: boolean; timeoutMs?: number } = {}
 ): Promise<{ ok: boolean; status: number; data?: T; error?: string; authRequired?: boolean }> {
   if (
     typeof fetch !== 'function' ||
@@ -76,55 +108,111 @@ export async function apiFetch<T = any>(
   ) {
     return { ok: false, status: 0, error: 'Backend server unavailable in non-browser environment.' };
   }
-  try {
-    let authHeaders = await getAuthBearerHeader(false);
-    if (options.requireAuth && !authHeaders.Authorization) {
-      return {
-        ok: false,
-        status: 401,
-        authRequired: true,
-        error: 'Please sign in to perform this action.',
-      };
+
+  const method = String(options.method || 'GET').toUpperCase();
+  const isIdempotentGet = method === 'GET' && !options.signal;
+  const dedupeKey = isIdempotentGet ? `${options.requireAuth ? 'auth:' : 'pub:'}${url}` : null;
+
+  if (dedupeKey) {
+    const existing = inFlightGetRequests.get(dedupeKey);
+    if (existing) {
+      return existing as Promise<{ ok: boolean; status: number; data?: T; error?: string; authRequired?: boolean }>;
     }
-
-    const buildHeaders = (bearer: Record<string, string>): Record<string, string> => ({
-      ...(options.body && !(options.body instanceof ArrayBuffer) && !ArrayBuffer.isView(options.body)
-        ? { 'Content-Type': 'application/json' }
-        : {}),
-      ...bearer,
-      ...(options.headers as Record<string, string> | undefined),
-    });
-
-    let resp = await fetch(url, { ...options, headers: buildHeaders(authHeaders) });
-
-    // Transparently refresh expired Firebase ID token once on 401 if an active user exists
-    if (resp.status === 401 && options.requireAuth && auth?.currentUser) {
-      const refreshedHeaders = await getAuthBearerHeader(true);
-      if (refreshedHeaders.Authorization) {
-        authHeaders = refreshedHeaders;
-        resp = await fetch(url, { ...options, headers: buildHeaders(authHeaders) });
-      }
-    }
-
-    const contentType = resp.headers.get('content-type') || '';
-    const parsed = contentType.includes('application/json') ? await resp.json().catch(() => null) : null;
-    if (!resp.ok) {
-      return {
-        ok: false,
-        status: resp.status,
-        authRequired: resp.status === 401,
-        data: parsed ?? undefined,
-        error: parsed?.error || `Request failed (${resp.status})`,
-      };
-    }
-    return { ok: true, status: resp.status, data: parsed as T };
-  } catch (err: any) {
-    return {
-      ok: false,
-      status: 0,
-      error: err?.message || 'Backend server unreachable.',
-    };
   }
+
+  const timeoutMs = Math.max(1500, Math.min(60_000, options.timeoutMs ?? DEFAULT_API_TIMEOUT_MS));
+
+  const execute = async (): Promise<{ ok: boolean; status: number; data?: T; error?: string; authRequired?: boolean }> => {
+    try {
+      let authHeaders = await getAuthBearerHeader(false);
+      if (options.requireAuth && !authHeaders.Authorization) {
+        return {
+          ok: false,
+          status: 401,
+          authRequired: true,
+          error: 'Please sign in to perform this action.',
+        };
+      }
+
+      const buildHeaders = (bearer: Record<string, string>): Record<string, string> => ({
+        ...(options.body && !(options.body instanceof ArrayBuffer) && !ArrayBuffer.isView(options.body)
+          ? { 'Content-Type': 'application/json' }
+          : {}),
+        ...bearer,
+        ...(options.headers as Record<string, string> | undefined),
+      });
+
+      let resp: Response | null = null;
+      let lastNetErr: any = null;
+      const maxAttempts = isIdempotentGet ? 2 : 1;
+
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        try {
+          resp = await fetchWithTimeout(url, { ...options, headers: buildHeaders(authHeaders) }, timeoutMs);
+          if (resp.status >= 502 && resp.status <= 504 && attempt + 1 < maxAttempts) {
+            await new Promise((r) => setTimeout(r, 350));
+            continue;
+          }
+          lastNetErr = null;
+          break;
+        } catch (netErr: any) {
+          lastNetErr = netErr;
+          if (netErr?.name === 'AbortError' && options.signal?.aborted) {
+            throw netErr;
+          }
+          if (attempt + 1 < maxAttempts) {
+            await new Promise((r) => setTimeout(r, 350));
+          }
+        }
+      }
+
+      if (!resp) {
+        throw lastNetErr || new Error('Request timed out.');
+      }
+
+      // Transparently refresh expired Firebase ID token once on 401 if an active user exists
+      if (resp.status === 401 && options.requireAuth && auth?.currentUser) {
+        const refreshedHeaders = await getAuthBearerHeader(true);
+        if (refreshedHeaders.Authorization) {
+          authHeaders = refreshedHeaders;
+          resp = await fetchWithTimeout(url, { ...options, headers: buildHeaders(authHeaders) }, timeoutMs);
+        }
+      }
+
+      const contentType = resp.headers.get('content-type') || '';
+      const parsed = contentType.includes('application/json') ? await resp.json().catch(() => null) : null;
+      if (!resp.ok) {
+        return {
+          ok: false,
+          status: resp.status,
+          authRequired: resp.status === 401,
+          data: parsed ?? undefined,
+          error: parsed?.error || `Request failed (${resp.status})`,
+        };
+      }
+      return { ok: true, status: resp.status, data: parsed as T };
+    } catch (err: any) {
+      const isAbort = err?.name === 'AbortError';
+      return {
+        ok: false,
+        status: 0,
+        error: isAbort
+          ? 'The connection took too long. Please check your network and try again.'
+          : err?.message || 'Unable to reach server right now.',
+      };
+    }
+  };
+
+  const promise = execute();
+  if (dedupeKey) {
+    inFlightGetRequests.set(dedupeKey, promise);
+    promise.finally(() => {
+      if (inFlightGetRequests.get(dedupeKey) === promise) {
+        inFlightGetRequests.delete(dedupeKey);
+      }
+    });
+  }
+  return promise;
 }
 
 export interface ChunkedUploadCallbacks {

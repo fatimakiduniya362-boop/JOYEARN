@@ -10,7 +10,6 @@ import {
   Gift,
   Plus,
   Play,
-  Pause,
   Maximize,
   Radio,
   Sparkles,
@@ -129,7 +128,7 @@ interface EntertainmentHomeFeedProps {
   onOpenNotifications: () => void;
   onOpenAuth: () => void;
   onOpenCameraStudio: () => void;
-  onOpenGalleryUpload: () => void;
+  onOpenGalleryUpload: (file?: File) => void;
   onOpenLiveRooms: () => void;
   onOpenCreatorProfile: (uid: string, name?: string, photo?: string) => void;
   onOpenLearningHub: () => void;
@@ -266,6 +265,7 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
   const touchPullStartYRef = useRef<number | null>(null);
   const watchSecondsByVideoRef = useRef<Record<string, number>>({});
   const rewardedIdsRef = useRef<Set<string>>(new Set());
+  const reelsGalleryInputRef = useRef<HTMLInputElement | null>(null);
   const [documentHidden, setDocumentHidden] = useState(
     typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false
   );
@@ -1592,11 +1592,9 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
             const isLiked = likedIds.has(vid.id);
             const currentLikeCount = likeCounts[vid.id] ?? vid.likeCount ?? 0;
             const currentShareCount = shareCounts[vid.id] ?? vid.shareCount ?? 0;
-            const isBookmarked = bookmarkedIds.includes(vid.id);
             const isFollowing = followedCreators.includes(vid.uid);
             const progress = progressByVideo[vid.id] || { current: 0, duration: 0 };
             const pct = progress.duration > 0 ? Math.min(100, (progress.current / progress.duration) * 100) : 0;
-            const entCat = inferEntertainmentCategory(vid);
             const audioTrackStatus = audioTrackMap[vid.id] || 'unknown';
             const isNearSlide = Math.abs(idx - activeSlideIndex) <= 2;
             const detectedOrientation = videoAspectMap[vid.id] || 'portrait';
@@ -2170,8 +2168,8 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
                 >
                   <Camera className="w-7 h-7" />
                   <div>
-                    <p className="text-sm font-black">Record with Camera</p>
-                    <p className="text-[11px] text-pink-100">Live filters, timer & beauty</p>
+                    <p className="text-sm font-black">Record Video</p>
+                    <p className="text-[11px] text-pink-100">Open camera &amp; record</p>
                   </div>
                 </motion.button>
 
@@ -2181,14 +2179,19 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
                   onClick={() => {
                     soundService.playClick();
                     setIsCreateSheetOpen(false);
-                    onOpenGalleryUpload();
+                    if (reelsGalleryInputRef.current) {
+                      reelsGalleryInputRef.current.value = '';
+                      reelsGalleryInputRef.current.click();
+                    } else {
+                      onOpenGalleryUpload();
+                    }
                   }}
                   className="p-4 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-white text-left space-y-2 min-h-[110px]"
                 >
                   <Images className="w-7 h-7 text-pink-400" />
                   <div>
-                    <p className="text-sm font-black">Choose from Gallery</p>
-                    <p className="text-[11px] text-slate-300">Pick MP4/MOV/WebM & trim</p>
+                    <p className="text-sm font-black">Upload from Gallery</p>
+                    <p className="text-[11px] text-slate-300">Pick video &amp; post fast</p>
                   </div>
                 </motion.button>
               </div>
@@ -2196,6 +2199,20 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Dedicated Gallery File Picker for Reels (strictly Gallery, never intercepts Record Video) */}
+      <input
+        ref={reelsGalleryInputRef}
+        type="file"
+        accept="video/mp4,video/quicktime,video/webm,video/3gpp,video/x-matroska,video/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (!file) return;
+          onOpenGalleryUpload(file);
+        }}
+      />
 
       {/* COMMENTS BOTTOM SHEET WITH NESTED REPLIES, LIKES & REPORTING */}
       <AnimatePresence>

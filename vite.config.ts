@@ -99,7 +99,7 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
-          navigateFallbackDenylist: [/^\/api\//, /^\/app-ads\.txt$/, /^\/\.well-known\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/app-ads\.txt$/, /^\/\.well-known\//, /[?&]connectivity_ping=/],
           globIgnores: ['**/mediapipe/**', '**/*.aab', '**/*.zip'],
         },
       }),

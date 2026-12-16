@@ -421,6 +421,94 @@ function buildMazeLayout(seed: number, levelNumber: number, isDaily: boolean): {
   };
 }
 
+/**
+ * Exact 9x9 Level 1 layout matching the Treasure Maze Escape master reference:
+ * Explorer starts top-left (1,1), Golden Key crate sits bottom-left (6,1),
+ * Locked Archway Exit sits top-right (1,7), Overflowing Chest sits bottom-right (7,7),
+ * with 9 Gold Coins & 5 Purple Crystal Gems in exact reference quadrants.
+ */
+function buildLevel1ReferenceLayout(): {
+  rows: number;
+  cols: number;
+  grid: MazeTileType[][];
+  start: MazeCoord;
+  exit: MazeCoord;
+  keys: MazeKeyItem[];
+  chests: MazeChestItem[];
+  coins: MazeCoinItem[];
+  gems: MazeGemItem[];
+  parMoves: number;
+  maxMoves: number;
+} {
+  const rows = 9;
+  const cols = 9;
+  const template = [
+    '#########',
+    '#S.#...E#',
+    '#..#.##.#',
+    '#.......#',
+    '###.##..#',
+    '#...#...#',
+    '#..##.#.#',
+    '#.......#',
+    '#########',
+  ];
+
+  const grid: MazeTileType[][] = template.map((rowStr) =>
+    rowStr.split('').map((ch) => {
+      if (ch === '#') return 'wall';
+      if (ch === 'S') return 'start';
+      if (ch === 'E') return 'exit';
+      return 'floor';
+    })
+  );
+
+  const start: MazeCoord = { row: 1, col: 1 };
+  const exit: MazeCoord = { row: 1, col: 7 };
+
+  const keys: MazeKeyItem[] = [
+    { id: 'key_1_1', row: 6, col: 1, collected: false },
+  ];
+
+  const chests: MazeChestItem[] = [
+    { id: 'chest_1_1', row: 7, col: 7, opened: false, bonusCoins: 15, bonusScore: 150 },
+  ];
+
+  const gems: MazeGemItem[] = [
+    { id: 'gem_1_1', row: 2, col: 4, collected: false, points: 50 },
+    { id: 'gem_1_2', row: 3, col: 1, collected: false, points: 50 },
+    { id: 'gem_1_3', row: 4, col: 7, collected: false, points: 50 },
+    { id: 'gem_1_4', row: 5, col: 6, collected: false, points: 50 },
+    { id: 'gem_1_5', row: 7, col: 2, collected: false, points: 50 },
+  ];
+
+  const coins: MazeCoinItem[] = [
+    { id: 'coin_1_1', row: 2, col: 2, collected: false, coinsValue: 2, points: 20 },
+    { id: 'coin_1_2', row: 3, col: 4, collected: false, coinsValue: 2, points: 20 },
+    { id: 'coin_1_3', row: 3, col: 5, collected: false, coinsValue: 2, points: 20 },
+    { id: 'coin_1_4', row: 4, col: 3, collected: false, coinsValue: 2, points: 20 },
+    { id: 'coin_1_5', row: 5, col: 1, collected: false, coinsValue: 2, points: 20 },
+    { id: 'coin_1_6', row: 5, col: 7, collected: false, coinsValue: 2, points: 20 },
+    { id: 'coin_1_7', row: 6, col: 5, collected: false, coinsValue: 2, points: 20 },
+    { id: 'coin_1_8', row: 7, col: 1, collected: false, coinsValue: 2, points: 20 },
+    { id: 'coin_1_9', row: 7, col: 5, collected: false, coinsValue: 2, points: 20 },
+  ];
+
+  return {
+    rows,
+    cols,
+    grid,
+    start,
+    exit,
+    keys,
+    chests,
+    coins,
+    gems,
+    parMoves: 28,
+    maxMoves: 68,
+  };
+}
+
 export function createMazeLevelState(
   levelNumber: number,
   options?: { isDailyChallenge?: boolean; dailyDateKey?: string }
@@ -433,7 +521,9 @@ export function createMazeLevelState(
       ? hashStringSeed(`treasure_maze_daily_${dailyDateKey}`)
       : hashStringSeed(`treasure_maze_level_${safeLevel}_v1`);
 
-  const layout = buildMazeLayout(seed, safeLevel, isDaily);
+  const layout = !isDaily && safeLevel === 1
+    ? buildLevel1ReferenceLayout()
+    : buildMazeLayout(seed, safeLevel, isDaily);
   const chapter = getChapterForLevel(safeLevel);
 
   return {

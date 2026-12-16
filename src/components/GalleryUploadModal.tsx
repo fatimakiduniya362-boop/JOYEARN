@@ -19,6 +19,7 @@ import {
   Hash,
   Captions,
   ImagePlus,
+  ChevronDown,
 } from 'lucide-react';
 import { AppUser } from '../types';
 import {
@@ -103,6 +104,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
   );
   const [commentPrivacy, setCommentPrivacy] = useState<'public' | 'private'>('public');
   const [isEditorOpen, setIsEditorOpen] = useState(false);
+  const [showMoreOptions, setShowMoreOptions] = useState(false);
   const [showPublishPreview, setShowPublishPreview] = useState(false);
   const [activeDraftId, setActiveDraftId] = useState<string | undefined>(undefined);
   const [activeDraftBlobKey, setActiveDraftBlobKey] = useState<string | undefined>(undefined);
@@ -191,6 +193,8 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
     let cancelled = false;
     if (isOpen) {
       void waitForAuthReady();
+      setAcceptedTerms(hasAcceptedUgcTerms());
+      setShowMoreOptions(false);
     }
     if (isOpen && initialDraft) {
       setActiveDraftId(initialDraft.id);
@@ -689,7 +693,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
                           htmlFor="gallery-video-title"
                           className="text-xs font-extrabold text-slate-800 dark:text-slate-200"
                         >
-                          Title *
+                          Title / Caption *
                         </label>
                         <span className="text-[11px] text-slate-400 tabular-nums">{title.length}/120</span>
                       </div>
@@ -700,19 +704,19 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
                         disabled={isUploading}
                         value={title}
                         onChange={(e) => setTitle(e.target.value)}
-                        placeholder="Enter your video title..."
+                        placeholder="Add a title or caption..."
                         className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white font-semibold focus:outline-none focus:border-[#ec0078]"
                       />
                     </div>
 
-                    {/* Description */}
+                    {/* Optional Description */}
                     <div>
                       <div className="flex items-center justify-between mb-1">
                         <label
                           htmlFor="gallery-video-desc"
                           className="text-xs font-extrabold text-slate-800 dark:text-slate-200"
                         >
-                          Description
+                          Description (Optional)
                         </label>
                         <span className="text-[11px] text-slate-400 tabular-nums">{description.length}/400</span>
                       </div>
@@ -723,158 +727,176 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
                         disabled={isUploading}
                         value={description}
                         onChange={(e) => setDescription(e.target.value)}
-                        placeholder="Write a short description..."
+                        placeholder="Add an optional description..."
                         className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-sm text-slate-900 dark:text-white font-medium resize-none focus:outline-none focus:border-[#ec0078]"
                       />
                     </div>
 
-                    {/* Optional Hashtags */}
-                    <div>
-                      <label
-                        htmlFor="gallery-video-hashtags"
-                        className="text-xs font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-1 mb-1"
-                      >
-                        <Hash className="w-3.5 h-3.5 text-[#ec0078]" />
-                        <span>Hashtags (Optional)</span>
-                      </label>
-                      <input
-                        id="gallery-video-hashtags"
-                        type="text"
-                        maxLength={140}
-                        disabled={isUploading}
-                        value={hashtagsInput}
-                        onChange={(e) => setHashtagsInput(e.target.value)}
-                        placeholder="#study #travel #creative"
-                        className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs text-slate-900 dark:text-white font-semibold focus:outline-none focus:border-[#ec0078]"
+                    {/* Collapsible Advanced Options for clean TikTok-style default view */}
+                    <button
+                      type="button"
+                      onClick={() => setShowMoreOptions((prev) => !prev)}
+                      className="w-full flex items-center justify-between px-3 py-2 rounded-xl border border-pink-100 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-xs font-bold text-slate-700 dark:text-slate-200"
+                    >
+                      <span>More Options (Category, Visibility &amp; Comments)</span>
+                      <ChevronDown
+                        className={`w-4 h-4 text-slate-500 transition-transform ${
+                          showMoreOptions ? 'rotate-180' : ''
+                        }`}
                       />
-                    </div>
+                    </button>
 
-                    {/* Optional Captions & Category */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block mb-1">
-                          Category
-                        </label>
-                        <select
-                          disabled={isUploading}
-                          value={category}
-                          onChange={(e) => setCategory(e.target.value as VlogCategory)}
-                          className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-bold text-slate-900 dark:text-white"
-                        >
-                          {VLOG_CATEGORIES.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.icon} {c.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block mb-1">
-                          Funny / Entertainment World
-                        </label>
-                        <select
-                          disabled={isUploading}
-                          value={entertainmentCategory}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setEntertainmentCategory(val);
-                            if (val) setCategory(mapEntertainmentCategoryToVlogCategory(val));
-                          }}
-                          className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-bold text-slate-900 dark:text-white"
-                        >
-                          <option value="">General Vlog</option>
-                          {FUNNY_ENTERTAINMENT_CATEGORIES.map((cat) => (
-                            <option key={cat} value={cat}>
-                              🎭 {cat}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-1 mb-1">
-                        <Captions className="w-3.5 h-3.5 text-[#ec0078]" />
-                        <span>Captions (Optional)</span>
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={400}
-                        disabled={isUploading}
-                        value={captionsText}
-                        onChange={(e) => setCaptionsText(e.target.value)}
-                        placeholder="Subtitle line..."
-                        className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
-                      />
-                    </div>
-
-                    {/* Video Visibility (Public / Unlisted / Private) */}
-                    <div className="rounded-xl border border-pink-100 dark:border-slate-700 bg-pink-50/40 dark:bg-slate-800/50 p-3 space-y-2">
-                      <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100 block">
-                        Video Visibility
-                      </span>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {(
-                          [
-                            { id: 'public', label: 'Public', Icon: Globe },
-                            { id: 'unlisted', label: 'Unlisted', Icon: EyeOff },
-                            { id: 'private', label: 'Private', Icon: Lock },
-                          ] as const
-                        ).map(({ id, label, Icon }) => (
-                          <button
-                            key={id}
-                            type="button"
-                            disabled={isUploading}
-                            onClick={() => setVisibility(id)}
-                            className={`px-2 py-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border transition-colors ${
-                              visibility === id
-                                ? 'bg-[#ec0078] text-white border-[#ec0078]'
-                                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-pink-200 dark:border-slate-700'
-                            }`}
+                    {showMoreOptions && (
+                      <div className="space-y-3 pt-1">
+                        {/* Optional Hashtags */}
+                        <div>
+                          <label
+                            htmlFor="gallery-video-hashtags"
+                            className="text-xs font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-1 mb-1"
                           >
-                            <Icon className="w-3 h-3" />
-                            <span>{label}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                            <Hash className="w-3.5 h-3.5 text-[#ec0078]" />
+                            <span>Hashtags (Optional)</span>
+                          </label>
+                          <input
+                            id="gallery-video-hashtags"
+                            type="text"
+                            maxLength={140}
+                            disabled={isUploading}
+                            value={hashtagsInput}
+                            onChange={(e) => setHashtagsInput(e.target.value)}
+                            placeholder="#study #travel #creative"
+                            className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs text-slate-900 dark:text-white font-semibold focus:outline-none focus:border-[#ec0078]"
+                          />
+                        </div>
 
-                    {/* Comments Privacy Control */}
-                    <div className="rounded-xl border border-pink-100 dark:border-slate-700 bg-pink-50/50 dark:bg-slate-800/60 p-3 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
-                          Who can view &amp; post comments?
-                        </span>
+                        {/* Optional Captions & Category */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block mb-1">
+                              Category
+                            </label>
+                            <select
+                              disabled={isUploading}
+                              value={category}
+                              onChange={(e) => setCategory(e.target.value as VlogCategory)}
+                              className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-bold text-slate-900 dark:text-white"
+                            >
+                              {VLOG_CATEGORIES.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.icon} {c.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block mb-1">
+                              Funny / Entertainment World
+                            </label>
+                            <select
+                              disabled={isUploading}
+                              value={entertainmentCategory}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setEntertainmentCategory(val);
+                                if (val) setCategory(mapEntertainmentCategoryToVlogCategory(val));
+                              }}
+                              className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-bold text-slate-900 dark:text-white"
+                            >
+                              <option value="">General Vlog</option>
+                              {FUNNY_ENTERTAINMENT_CATEGORIES.map((cat) => (
+                                <option key={cat} value={cat}>
+                                  🎭 {cat}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="text-xs font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-1 mb-1">
+                            <Captions className="w-3.5 h-3.5 text-[#ec0078]" />
+                            <span>Captions (Optional)</span>
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={400}
+                            disabled={isUploading}
+                            value={captionsText}
+                            onChange={(e) => setCaptionsText(e.target.value)}
+                            placeholder="Subtitle line..."
+                            className="w-full rounded-xl border border-pink-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                          />
+                        </div>
+
+                        {/* Video Visibility (Public / Unlisted / Private) */}
+                        <div className="rounded-xl border border-pink-100 dark:border-slate-700 bg-pink-50/40 dark:bg-slate-800/50 p-3 space-y-2">
+                          <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100 block">
+                            Video Visibility
+                          </span>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {(
+                              [
+                                { id: 'public', label: 'Public', Icon: Globe },
+                                { id: 'unlisted', label: 'Unlisted', Icon: EyeOff },
+                                { id: 'private', label: 'Private', Icon: Lock },
+                              ] as const
+                            ).map(({ id, label, Icon }) => (
+                              <button
+                                key={id}
+                                type="button"
+                                disabled={isUploading}
+                                onClick={() => setVisibility(id)}
+                                className={`px-2 py-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 border transition-colors ${
+                                  visibility === id
+                                    ? 'bg-[#ec0078] text-white border-[#ec0078]'
+                                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-pink-200 dark:border-slate-700'
+                                }`}
+                              >
+                                <Icon className="w-3 h-3" />
+                                <span>{label}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Comments Privacy Control */}
+                        <div className="rounded-xl border border-pink-100 dark:border-slate-700 bg-pink-50/50 dark:bg-slate-800/60 p-3 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                              Who can view &amp; post comments?
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              disabled={isUploading}
+                              onClick={() => setCommentPrivacy('public')}
+                              className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors ${
+                                commentPrivacy === 'public'
+                                  ? 'bg-[#ec0078] text-white border-[#ec0078]'
+                                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-pink-200 dark:border-slate-700'
+                              }`}
+                            >
+                              <Globe className="w-3.5 h-3.5" />
+                              <span>Public Comments</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isUploading}
+                              onClick={() => setCommentPrivacy('private')}
+                              className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors ${
+                                commentPrivacy === 'private'
+                                  ? 'bg-slate-900 text-white border-slate-900 dark:bg-pink-950 dark:border-pink-500'
+                                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-pink-200 dark:border-slate-700'
+                              }`}
+                            >
+                              <Lock className="w-3.5 h-3.5" />
+                              <span>Private (Only Me)</span>
+                            </button>
+                          </div>
+                        </div>
                       </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          disabled={isUploading}
-                          onClick={() => setCommentPrivacy('public')}
-                          className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors ${
-                            commentPrivacy === 'public'
-                              ? 'bg-[#ec0078] text-white border-[#ec0078]'
-                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-pink-200 dark:border-slate-700'
-                          }`}
-                        >
-                          <Globe className="w-3.5 h-3.5" />
-                          <span>Public Comments</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isUploading}
-                          onClick={() => setCommentPrivacy('private')}
-                          className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors ${
-                            commentPrivacy === 'private'
-                              ? 'bg-slate-900 text-white border-slate-900 dark:bg-pink-950 dark:border-pink-500'
-                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-pink-200 dark:border-slate-700'
-                          }`}
-                        >
-                          <Lock className="w-3.5 h-3.5" />
-                          <span>Private (Only Me)</span>
-                        </button>
-                      </div>
-                    </div>
+                    )}
 
                     {/* Terms of Use & Community Guidelines Acceptance Gate */}
                     <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/20 p-3 space-y-1.5">
@@ -916,7 +938,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
                       {uploadStatus === 'paused'
                         ? 'Upload Paused'
                         : uploadStatus === 'processing'
-                        ? 'Processing video...'
+                        ? 'Optimizing & processing video...'
                         : 'Uploading video...'}
                     </span>
                   </span>

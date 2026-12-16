@@ -272,6 +272,12 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       void waitForAuthReady();
+      try {
+        setHasAcknowledgedSafety(
+          hasAcceptedUgcTerms() ||
+            localStorage.getItem('joyearn_camera_safety_acknowledged') === 'true'
+        );
+      } catch {}
       setMode(initialMode);
       setShowUploadForm(false);
       setPublishError(null);

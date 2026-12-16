@@ -139,9 +139,9 @@ export const CreatorAgencyModal: React.FC<CreatorAgencyModalProps> = ({
           {activeTab === 'creators' && (
             <div className="space-y-2.5">
               {[
-                { name: 'Dr. Aliyah Malik', field: 'Science & Biology Quiz Host', followers: '12.4K', earnings: '42,000 Pts' },
-                { name: 'Master Tariq', field: 'Mathematics & Speed Calculation', followers: '8.9K', earnings: '31,500 Pts' },
-                { name: 'Sana Qureshi', field: 'World Geography & Trivia', followers: '15.1K', earnings: '58,200 Pts' }
+                { name: 'Dr. Aliyah Malik', field: 'Science & Biology Quiz Host', badge: 'Verified Educator' },
+                { name: 'Master Tariq', field: 'Mathematics & Speed Calculation', badge: 'Verified Educator' },
+                { name: 'Sana Qureshi', field: 'World Geography & Trivia', badge: 'Verified Educator' }
               ].map((c, i) => (
                 <div key={i} className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
@@ -154,8 +154,8 @@ export const CreatorAgencyModal: React.FC<CreatorAgencyModalProps> = ({
                     </div>
                   </div>
                   <div className="text-right">
-                    <div className="text-xs font-black text-emerald-700">{c.earnings}</div>
-                    <div className="text-[10px] text-slate-400">{c.followers} followers</div>
+                    <div className="text-[11px] font-black text-emerald-700">{c.badge}</div>
+                    <div className="text-[10px] text-slate-400">Community Program</div>
                   </div>
                 </div>
               ))}

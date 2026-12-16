@@ -363,6 +363,17 @@
       "schema": { "$ref": "#/entities/VlogComment" },
       "description": "Comments and nested replies on a vlog with owner-controlled public/private comment privacy."
     },
+    "/vlogs/{vlogId}/views/{viewerId}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "uid": { "type": "string", "maxLength": 128 },
+          "createdAt": { "type": "string", "format": "date-time" }
+        },
+        "required": ["uid", "createdAt"]
+      },
+      "description": "Per-viewer deduplicated view marker documents preventing repeated view-count inflation."
+    },
     "/vlog_comment_reports/{reportId}": {
       "schema": { "$ref": "#/entities/VlogCommentReport" },
       "description": "Community safety reports for vlog comments."

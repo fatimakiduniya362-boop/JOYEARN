@@ -148,6 +148,13 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
   const [processingVideo, setProcessingVideo] = useState<boolean>(false);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const activeInlineVideoRef = React.useRef<HTMLVideoElement | null>(null);
+  const submittingLockRef = React.useRef<boolean>(false);
+  const retryVlogIdRef = React.useRef<string | undefined>(undefined);
+  const uploadedMediaCacheRef = React.useRef<{
+    vlogId: string;
+    videoUrl: string;
+    storagePath?: string;
+  } | null>(null);
 
   const [vlogTitle, setVlogTitle] = useState('');
   const [vlogDesc, setVlogDesc] = useState('');
@@ -560,6 +567,8 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
 
   const handleClearNativeVideo = () => {
     soundService.playClick();
+    retryVlogIdRef.current = undefined;
+    uploadedMediaCacheRef.current = null;
     if (nativeVideoPreviewUrl && nativeVideoPreviewUrl.startsWith('blob:')) {
       try {
         URL.revokeObjectURL(nativeVideoPreviewUrl);
@@ -577,20 +586,10 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
     }
   };
 
-  // Launch camera with Community Safety Gate confirmation
+  // Launch camera directly for 1-tap TikTok-style recording (UGC terms are verified at upload time)
   const handleLaunchCamera = () => {
     soundService.playClick();
-    let hasAgreed = false;
-    try {
-      hasAgreed = localStorage.getItem('joyearn_camera_safety_acknowledged') === 'true';
-    } catch {
-      hasAgreed = false;
-    }
-    if (!hasAgreed) {
-      setShowSafetyGateModal(true);
-    } else {
-      onOpenLiveCamera?.();
-    }
+    onOpenLiveCamera?.();
   };
 
   const handleConfirmSafetyGateAndOpenCam = () => {
@@ -630,6 +629,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
   // Handle Share Submission
   const handleSubmitVlog = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting || submittingLockRef.current) return;
     setFormError(null);
 
     if (!currentUser) {
@@ -671,10 +671,26 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
     }
     acceptUgcTerms();
 
+    if (hasNative && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setFormError('You appear to be offline. Connect to the internet and tap Retry Upload.');
+      warning();
+      return;
+    }
+
+    submittingLockRef.current = true;
     setSubmitting(true);
     setUploadProgress(hasNative ? 5 : 0);
     adMobManager.setWorkflowBusy('upload', true);
     try {
+      if (!retryVlogIdRef.current) {
+        retryVlogIdRef.current = `vlog_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      }
+      const vlogIdForAttempt = retryVlogIdRef.current;
+      const cachedUpload =
+        uploadedMediaCacheRef.current?.vlogId === vlogIdForAttempt
+          ? uploadedMediaCacheRef.current
+          : null;
+
       const res = await submitVlog({
         uid: currentUser.uid,
         creatorName: currentUser.displayName || 'Community Learner',
@@ -682,6 +698,9 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
         title: vlogTitle,
         description: vlogDesc,
         category: vlogCat,
+        vlogId: vlogIdForAttempt,
+        existingUploadedVideoUrl: cachedUpload?.videoUrl,
+        existingStoragePath: cachedUpload?.storagePath,
         videoId: cleanYtId || undefined,
         videoType: hasNative ? 'upload' : 'youtube',
         videoBlob: nativeVideoBlob || undefined,
@@ -695,6 +714,8 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
       });
 
       if (res.success && res.vlog) {
+        retryVlogIdRef.current = undefined;
+        uploadedMediaCacheRef.current = null;
         setUploadProgress(100);
         soundService.playFanfare();
         success();
@@ -711,6 +732,13 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
           setActiveTab('myVlogs');
         }, 1500);
       } else {
+        if (res.uploadedVideoUrl && res.vlogId) {
+          uploadedMediaCacheRef.current = {
+            vlogId: res.vlogId,
+            videoUrl: res.uploadedVideoUrl,
+            storagePath: res.storagePath,
+          };
+        }
         soundService.playWrong();
         warning();
         setFormError(res.error || 'Failed to submit vlog. Please check requirements.');
@@ -720,6 +748,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
       setFormError(err?.message || 'Error saving vlog. Please try again.');
     } finally {
       adMobManager.setWorkflowBusy('upload', false);
+      submittingLockRef.current = false;
       setSubmitting(false);
       setUploadProgress(0);
     }

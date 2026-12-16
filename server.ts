@@ -1942,11 +1942,12 @@ export async function createJoyEarnServer(options?: {
       lastViewedAt: new Date().toISOString(),
     };
 
-    const isNewViewStart = deltaSec === 0 || req.body?.isViewStart === true;
+    const isNewViewer = !existing.uniqueViewers.includes(viewerKey);
+    const isNewViewStart = (deltaSec === 0 || req.body?.isViewStart === true) && isNewViewer;
     if (isNewViewStart) {
       existing.totalViews += 1;
     }
-    if (!existing.uniqueViewers.includes(viewerKey)) {
+    if (isNewViewer) {
       existing.uniqueViewers.push(viewerKey);
     }
     existing.totalWatchSeconds = Number((existing.totalWatchSeconds + deltaSec).toFixed(2));
