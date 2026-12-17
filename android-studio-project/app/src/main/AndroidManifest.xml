@@ -48,6 +48,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:theme="@style/Theme.JoyEarn.Fullscreen">
             <intent-filter>
@@ -65,12 +66,13 @@
                     android:host="joyearn.fatimakiduniya362.workers.dev" />
             </intent-filter>
 
-            <!-- Custom Scheme Deep Links (Native Camera, UMP Privacy Options, Ad Inspector) -->
+            <!-- Custom Scheme Deep Links (Native Camera, Google Auth Callback, UMP Privacy Options, Ad Inspector) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="joyearn" android:host="camera" />
+                <data android:scheme="joyearn" android:host="auth" />
                 <data android:scheme="joyearn" android:host="privacy-options" />
                 <data android:scheme="joyearn" android:host="ad-inspector" />
             </intent-filter>

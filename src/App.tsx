@@ -37,6 +37,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
 import { AppRateModal } from './components/AppRateModal';
 import { FirstOpenAuthScreen } from './components/FirstOpenAuthScreen';
+import { AndroidOAuthBridgePage } from './components/AndroidOAuthBridgePage';
 import { ConfettiEffect } from './components/ConfettiEffect';
 import { PersonalDashboardModal } from './components/PersonalDashboardModal';
 import { StreakLeaderboardModal } from './components/StreakLeaderboardModal';
@@ -100,10 +101,13 @@ import {
   deleteCurrentAuthUser,
   getLastSavedProfile,
   clearLastProfile,
+  clearSessionKeepEmailHint,
   checkRedirectResult,
   ensureAuthenticatedFirebaseUser,
   isLegacyLocalProfileUid,
   saveLastProfile,
+  setupNativeGoogleAuthBridge,
+  waitForAuthReady,
 } from './services/googleAuth';
 import {
   loadUserSocialSettings,
@@ -690,11 +694,31 @@ export default function App() {
       setCompletedDailyTaskIds((prev) => prev.includes('daily_quiz') ? prev : [...prev, 'daily_quiz']);
     }
 
+    setupNativeGoogleAuthBridge();
+
     // Startup reliability guard: never hang indefinitely on splash on slow mobile connections.
     // Wait for redirect sign-in result before treating initial null auth state as signed out.
     let authSettled = false;
     let redirectSettled = false;
     let redirectResolvedUser = false;
+
+    const handleNativeAuthCompleted = (ev: Event) => {
+      const user = (ev as CustomEvent<{ user?: any }>)?.detail?.user;
+      if (user?.uid) {
+        redirectResolvedUser = true;
+        authSettled = true;
+        clearTimeout(startupGuardTimer);
+        setAuthReady(true);
+        handleUserChange({
+          uid: user.uid,
+          displayName: user.displayName,
+          email: user.email,
+          photoURL: user.photoURL,
+          confirmationEmailSent: localStorage.getItem(`joyearn_email_sent_${user.uid}`) === 'true',
+        });
+      }
+    };
+    window.addEventListener('joyearn_native_auth_completed', handleNativeAuthCompleted);
 
     const redirectPromise = checkRedirectResult()
       .then((res) => {
@@ -742,7 +766,7 @@ export default function App() {
         }
         setAuthReady(true);
       }
-    }, 3500);
+    }, 4500);
 
     let unsubSessionWatcher: (() => void) | null = null;
     const unsubscribe = initAuth(
@@ -939,6 +963,7 @@ export default function App() {
         });
       },
       async () => {
+        await waitForAuthReady(2500);
         if (!redirectSettled) {
           await redirectPromise;
         }
@@ -956,8 +981,8 @@ export default function App() {
           Boolean(cached?.uid && !isLegacyLocalProfileUid(cached.uid));
 
         if (!isOfflineWithRealCachedUid) {
-          // Do not leave stale or legacy local-only profiles appearing logged in when Firebase Auth is empty
-          clearLastProfile();
+          // Clear expired session markers while preserving email/name hint & all per-UID points/USD vaults
+          clearSessionKeepEmailHint();
           currentUserRef.current = null;
           setCurrentUser(null);
           adMobManager.setActiveUserUid(null);
@@ -966,6 +991,7 @@ export default function App() {
     );
 
     return () => {
+      window.removeEventListener('joyearn_native_auth_completed', handleNativeAuthCompleted);
       clearTimeout(startupGuardTimer);
       if (unsubSessionWatcher) {
         unsubSessionWatcher();
@@ -2412,6 +2438,14 @@ export default function App() {
   }, [handleOpenLearn]);
   const handleNotifClose = useCallback(() => setActiveModal(null), []);
   const handleOpenUpdateModal = useCallback(() => setIsUpdateModalOpen(true), []);
+
+  const isAndroidOAuthBridge =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('joyearn_oauth') === 'android';
+
+  if (isAndroidOAuthBridge) {
+    return <AndroidOAuthBridgePage />;
+  }
 
   // AUTHENTICATION SPLASH: While authReady is false, show a full-screen splash with the JoyEarn logo and a spinner, never the login screen
   if (!authReady) {

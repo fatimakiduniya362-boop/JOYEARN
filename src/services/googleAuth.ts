@@ -3,6 +3,7 @@ import {
   getAuth,
   signInWithPopup,
   signInWithRedirect,
+  signInWithCredential,
   getRedirectResult,
   setPersistence,
   browserLocalPersistence,
@@ -26,9 +27,18 @@ export const auth = getAuth(firebaseApp);
 
 export type AuthLifecycleStatus = 'initializing' | 'authenticated' | 'unauthenticated';
 
+export interface AuthDiagnosticRecord {
+  code: string;
+  stage: string;
+  message: string;
+  origin: string;
+  timestamp: string;
+}
+
 let authLifecycleStatus: AuthLifecycleStatus = 'initializing';
 let cachedPersistencePromise: Promise<void> | null = null;
 let authReadyPromise: Promise<User | null> | null = null;
+let lastAuthDiagnostic: AuthDiagnosticRecord | null = null;
 
 function ensurePersistenceConfigured(): Promise<void> {
   if (!cachedPersistencePromise) {
@@ -54,6 +64,59 @@ provider.setCustomParameters({
 let cachedAccessToken: string | null = null;
 let lastRedirectAuthError: string | null = null;
 let googleSignInInFlight: Promise<{ user: User; accessToken: string | null } | null> | null = null;
+let nativeGoogleAuthPending: {
+  resolve: (value: { user: User; accessToken: string | null } | null) => void;
+  reject: (reason?: any) => void;
+  timeoutId: ReturnType<typeof setTimeout>;
+} | null = null;
+
+function extractAuthErrorCode(err: unknown): string {
+  const errObj = (err && typeof err === 'object' ? err : {}) as { code?: unknown; message?: unknown };
+  const explicitCode = String(errObj.code || '').trim().toLowerCase();
+  if (explicitCode) return explicitCode;
+  const rawMessage = typeof err === 'string' ? err : String(errObj.message || '');
+  const match = rawMessage.match(/(auth\/[a-z0-9-]+)/i);
+  return match ? match[1].toLowerCase() : 'auth/unknown';
+}
+
+export function getShortAuthErrorRef(err: unknown): string {
+  return extractAuthErrorCode(err).replace(/^auth\//i, '');
+}
+
+export function recordAuthDiagnostic(stage: string, err: unknown): AuthDiagnosticRecord {
+  const code = extractAuthErrorCode(err);
+  const rawMsg =
+    typeof err === 'string'
+      ? err
+      : String(((err && typeof err === 'object' ? err : {}) as { message?: unknown }).message || '');
+  const origin =
+    typeof window !== 'undefined' && window.location
+      ? `${window.location.origin}`
+      : 'non-browser';
+  const record: AuthDiagnosticRecord = {
+    code,
+    stage,
+    message: rawMsg.slice(0, 240),
+    origin,
+    timestamp: new Date().toISOString(),
+  };
+  lastAuthDiagnostic = record;
+  crashlytics.recordError(err instanceof Error ? err : new Error(rawMsg || code), {
+    type: 'non-fatal',
+    source: stage,
+    metadata: {
+      errorCode: code,
+      origin,
+      projectId: firebaseConfig.projectId,
+      authDomain: firebaseConfig.authDomain,
+    },
+  });
+  return record;
+}
+
+export function getLastAuthDiagnostic(): AuthDiagnosticRecord | null {
+  return lastAuthDiagnostic;
+}
 
 /**
  * Formats any Firebase Auth or network error into a clear, friendly message
@@ -61,7 +124,7 @@ let googleSignInInFlight: Promise<{ user: User; accessToken: string | null } | n
  */
 export const formatAuthErrorMessage = (err: unknown, seniorMode = false): string => {
   const errObj = (err && typeof err === 'object' ? err : {}) as { code?: unknown; message?: unknown };
-  const code = String(errObj.code || '').toLowerCase();
+  const code = extractAuthErrorCode(err);
   const rawMessage = typeof err === 'string' ? err : String(errObj.message || '');
   const lowerMsg = rawMessage.toLowerCase();
 
@@ -103,7 +166,7 @@ export const formatAuthErrorMessage = (err: unknown, seniorMode = false): string
   ) {
     return seniorMode
       ? 'انٹرنیٹ کنکشن درکار ہے۔ کنکشن چیک کر کے دوبارہ کوشش کریں۔'
-      : 'Network error. Please check your internet connection and try again.';
+      : 'Network error while contacting Google sign-in servers. Check your internet connection and try again.';
   }
   if (
     code === 'auth/operation-not-supported-in-this-environment' ||
@@ -112,7 +175,7 @@ export const formatAuthErrorMessage = (err: unknown, seniorMode = false): string
   ) {
     return seniorMode
       ? 'اس ایپ ویو میں گوگل پاپ اپ دستیاب نہیں۔ نیچے ای میل اور پاس ورڈ سے محفوظ سائن ان کریں۔'
-      : 'Google sign-in popups are restricted in this embedded view. Use Email Sign-In below to continue safely.';
+      : 'Google sign-in popups are restricted in this embedded view. Use Email Sign-In below or update to the latest JoyEarn Android app.';
   }
   if (
     code === 'auth/popup-blocked' ||
@@ -121,13 +184,13 @@ export const formatAuthErrorMessage = (err: unknown, seniorMode = false): string
     lowerMsg.includes('cancelled-popup-request')
   ) {
     return seniorMode
-      ? 'گوگل پاپ اپ ونڈو بلاک ہو گئی ہے۔ براہ کرم نیچے ای میل سے سائن ان کریں۔'
+      ? 'گوگل پاپ اپ ونڈو بلاک ہو گئی ہے۔ براہ کرم پاپ اپ کی اجازت دیں یا نیچے ای میل سے سائن ان کریں۔'
       : 'Sign-in window was blocked by the browser. Please allow popups or sign in with email below.';
   }
   if (code === 'auth/popup-closed-by-user' || lowerMsg.includes('popup-closed-by-user')) {
     return seniorMode
       ? 'لاگ ان ونڈو بند کر دی گئی۔ براہ کرم دوبارہ کوشش کریں۔'
-      : 'Sign-in was cancelled. Please try again.';
+      : 'Google sign-in was cancelled before finishing. Tap Continue with Google to try again.';
   }
   if (code === 'auth/account-exists-with-different-credential' || lowerMsg.includes('account-exists-with-different-credential')) {
     return seniorMode
@@ -135,9 +198,13 @@ export const formatAuthErrorMessage = (err: unknown, seniorMode = false): string
       : 'This email is already registered with another sign-in method. Please sign in with your Email & Password.';
   }
   if (code === 'auth/unauthorized-domain' || lowerMsg.includes('unauthorized-domain')) {
+    const host =
+      typeof window !== 'undefined' && window.location?.hostname
+        ? window.location.hostname
+        : 'this domain';
     return seniorMode
       ? 'یہ ڈومین گوگل لاگ ان کے لیے مجاز نہیں۔ ای میل اور پاس ورڈ سے سائن ان کریں۔'
-      : 'Google sign-in is unavailable on this domain right now. Please sign in using Email & Password below.';
+      : `Google sign-in is not authorized for ${host} in Firebase Settings. Authorize this domain or sign in with Email & Password below.`;
   }
   if (code === 'auth/user-disabled' || lowerMsg.includes('user-disabled')) {
     return seniorMode
@@ -145,7 +212,21 @@ export const formatAuthErrorMessage = (err: unknown, seniorMode = false): string
       : 'This account has been disabled. Please contact support for assistance.';
   }
   if (code === 'auth/operation-not-allowed' || lowerMsg.includes('operation-not-allowed')) {
-    return 'This sign-in method is currently unavailable. Please try the alternate sign-in option.';
+    return seniorMode
+      ? 'گوگل سائن ان فی الحال پروجیکٹ کی ترتیبات میں بند ہے۔'
+      : 'Google sign-in provider is not enabled in Firebase Authentication settings. Please enable Google provider or use Email & Password.';
+  }
+  if (code === 'auth/invalid-oauth-client-id' || code === 'auth/invalid-app-credential' || lowerMsg.includes('redirect_uri_mismatch')) {
+    return 'Google OAuth configuration mismatch detected in Firebase / Google Cloud Console. Please verify the Web OAuth client ID and redirect URI.';
+  }
+  if (code === 'auth/missing-initial-state' || code === 'auth/web-storage-unsupported') {
+    return 'Browser storage or third-party cookies blocked the Google redirect session. Enable site cookies or tap Continue with Google again.';
+  }
+  if (code === 'auth/internal-error' || lowerMsg.includes('internal-error')) {
+    return 'Google sign-in could not initialize cleanly with Firebase Auth. Check Authorized Domains and Google Sign-In provider settings, or sign in with Email & Password below.';
+  }
+  if (code === 'auth/user-token-expired' || code === 'auth/invalid-user-token') {
+    return 'Your previous sign-in session expired. Please sign in again to restore your JoyEarn account.';
   }
   if (code === 'auth/requires-recent-login' || lowerMsg.includes('requires-recent-login')) {
     return 'For your security, please sign in again before completing this action.';
@@ -157,8 +238,8 @@ export const formatAuthErrorMessage = (err: unknown, seniorMode = false): string
   }
 
   return seniorMode
-    ? 'لاگ ان مکمل نہیں ہو سکا۔ براہ کرم دوبارہ کوشش کریں۔'
-    : 'Unable to complete sign-in right now. Please check your connection and try again.';
+    ? 'گوگل لاگ ان مکمل نہیں ہو سکا۔ کنکشن چیک کر کے دوبارہ کوشش کریں۔'
+    : 'Unable to complete Google sign-in right now. Please check your internet connection or try Email Sign-In below.';
 };
 
 export const consumeLastRedirectAuthError = (): string | null => {
@@ -179,6 +260,20 @@ const LAST_PROFILE_KEY = 'joyearn_last_profile';
 
 export const isLegacyLocalProfileUid = (uid?: string | null): boolean =>
   !uid || uid === 'guest' || uid === 'local' || uid.startsWith('joy_');
+
+export const hasNativeGoogleAuthBridge = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  const bridge = (window as any).AndroidGoogleAuth;
+  if (!bridge || typeof bridge.startGoogleSignIn !== 'function') return false;
+  if (typeof bridge.isSupported === 'function') {
+    try {
+      return Boolean(bridge.isSupported());
+    } catch {
+      return false;
+    }
+  }
+  return true;
+};
 
 export const isEmbeddedAndroidWebView = (): boolean => {
   if (typeof window === 'undefined') return false;
@@ -367,7 +462,7 @@ export const getLastSavedProfile = (): LastSavedUserProfile | null => {
 };
 
 /**
- * Clears the cached profile ONLY upon explicit user Logout or account deletion.
+ * Clears active session snapshot ONLY upon explicit user Logout or account deletion.
  */
 export const clearLastProfile = () => {
   try {
@@ -376,6 +471,180 @@ export const clearLastProfile = () => {
     localStorage.removeItem('joyearn_stable_device_uid');
     localStorage.removeItem('joyearn_userName');
     localStorage.removeItem('joyearn_user_email');
+  } catch {}
+};
+
+/**
+ * Clears expired auth session markers while preserving saved email/display name hints
+ * and all per-UID points/USD/wallet records so returning users can sign back in effortlessly.
+ */
+export const clearSessionKeepEmailHint = () => {
+  try {
+    localStorage.removeItem(LAST_PROFILE_KEY);
+    localStorage.removeItem('joyearn_app_user');
+    localStorage.removeItem('joyearn_stable_device_uid');
+    localStorage.removeItem('joyearn_points_owner_uid');
+  } catch {}
+};
+
+export interface NativeGoogleAuthPayload {
+  idToken?: string | null;
+  accessToken?: string | null;
+  error?: string | null;
+  errorCode?: string | null;
+  cancelled?: boolean;
+}
+
+function clearPendingNativeAuthTimeout() {
+  if (nativeGoogleAuthPending) {
+    clearTimeout(nativeGoogleAuthPending.timeoutId);
+  }
+}
+
+export async function completeNativeGoogleAuthPayload(
+  payload: NativeGoogleAuthPayload
+): Promise<{ user: User; accessToken: string | null } | null> {
+  const pending = nativeGoogleAuthPending;
+
+  if (payload?.cancelled) {
+    clearPendingNativeAuthTimeout();
+    nativeGoogleAuthPending = null;
+    const cancelErr: any = new Error('Google sign-in was cancelled before finishing.');
+    cancelErr.code = 'auth/popup-closed-by-user';
+    recordAuthDiagnostic('native_oauth_cancelled', cancelErr);
+    if (pending) {
+      pending.reject(cancelErr);
+    }
+    return null;
+  }
+
+  if (payload?.error || payload?.errorCode) {
+    clearPendingNativeAuthTimeout();
+    nativeGoogleAuthPending = null;
+    const rawCode = String(payload.errorCode || '').trim();
+    const errObj: any = new Error(String(payload.error || 'Google sign-in failed.'));
+    errObj.code = rawCode ? (rawCode.startsWith('auth/') ? rawCode : `auth/${rawCode}`) : 'auth/internal-error';
+    recordAuthDiagnostic('native_oauth_callback', errObj);
+    const formatted = formatAuthErrorMessage(errObj);
+    lastRedirectAuthError = formatted;
+    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('joyearn_auth_redirect_error', {
+          detail: { message: formatted, code: getShortAuthErrorRef(errObj) },
+        })
+      );
+    }
+    if (pending) {
+      pending.reject(errObj);
+      return null;
+    }
+    throw errObj;
+  }
+
+  const idToken = typeof payload?.idToken === 'string' && payload.idToken.trim() ? payload.idToken.trim() : null;
+  const accessToken =
+    typeof payload?.accessToken === 'string' && payload.accessToken.trim() ? payload.accessToken.trim() : null;
+
+  if (!idToken && !accessToken) {
+    clearPendingNativeAuthTimeout();
+    nativeGoogleAuthPending = null;
+    const missingErr: any = new Error('Google sign-in did not return valid credentials.');
+    missingErr.code = 'auth/invalid-credential';
+    recordAuthDiagnostic('native_oauth_missing_token', missingErr);
+    if (pending) {
+      pending.reject(missingErr);
+      return null;
+    }
+    throw missingErr;
+  }
+
+  try {
+    await ensurePersistenceConfigured();
+    const credential = GoogleAuthProvider.credential(idToken, accessToken);
+    const userCredential = await signInWithCredential(auth, credential);
+    cachedAccessToken = accessToken;
+    authLifecycleStatus = 'authenticated';
+    lastRedirectAuthError = null;
+    saveLastProfile(userCredential.user);
+    crashlytics.setUserId(userCredential.user.uid);
+    crashlytics.log(`Native Google OAuth credential exchanged for ${userCredential.user.email}`);
+
+    const resolved = { user: userCredential.user, accessToken: cachedAccessToken };
+    clearPendingNativeAuthTimeout();
+    nativeGoogleAuthPending = null;
+
+    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('joyearn_native_auth_completed', {
+          detail: resolved,
+        })
+      );
+    }
+    if (pending) {
+      pending.resolve(resolved);
+    }
+    return resolved;
+  } catch (err: any) {
+    clearPendingNativeAuthTimeout();
+    nativeGoogleAuthPending = null;
+    recordAuthDiagnostic('native_sign_in_with_credential', err);
+    const formatted = formatAuthErrorMessage(err);
+    lastRedirectAuthError = formatted;
+    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('joyearn_auth_redirect_error', {
+          detail: { message: formatted, code: getShortAuthErrorRef(err) },
+        })
+      );
+    }
+    if (pending) {
+      pending.reject(err);
+      return null;
+    }
+    throw err;
+  }
+}
+
+let nativeBridgeInitialized = false;
+
+export const setupNativeGoogleAuthBridge = () => {
+  if (typeof window === 'undefined') return;
+  const w = window as any;
+
+  if (!nativeBridgeInitialized) {
+    nativeBridgeInitialized = true;
+    w.__joyearnOnNativeGoogleAuth = (payloadJsonOrObj: string | NativeGoogleAuthPayload) => {
+      try {
+        const parsed: NativeGoogleAuthPayload =
+          typeof payloadJsonOrObj === 'string' ? JSON.parse(payloadJsonOrObj) : payloadJsonOrObj;
+        void completeNativeGoogleAuthPayload(parsed);
+      } catch (err) {
+        recordAuthDiagnostic('native_oauth_parse', err);
+      }
+    };
+
+    w.__joyearnOnNativeAuthResumed = () => {
+      // Allow a brief grace period for onNewIntent / intent deep-link delivery when Chrome Custom Tabs closes
+      setTimeout(() => {
+        try {
+          const pendingRaw = w.AndroidGoogleAuth?.consumePendingAuthResult?.();
+          if (pendingRaw) {
+            w.__joyearnOnNativeGoogleAuth(pendingRaw);
+            return;
+          }
+        } catch {}
+        if (nativeGoogleAuthPending) {
+          void completeNativeGoogleAuthPayload({ cancelled: true });
+        }
+      }, 1100);
+    };
+  }
+
+  try {
+    const initialPending = w.AndroidGoogleAuth?.consumePendingAuthResult?.();
+    if (initialPending) {
+      w.__joyearnOnNativeGoogleAuth(initialPending);
+    }
   } catch {}
 };
 
@@ -398,7 +667,16 @@ export const checkRedirectResult = async (): Promise<{ user: User; accessToken: 
   } catch (err: any) {
     const code = String(err?.code || '');
     if (code && code !== 'auth/no-auth-event') {
-      lastRedirectAuthError = formatAuthErrorMessage(err);
+      recordAuthDiagnostic('redirect_result', err);
+      const formatted = formatAuthErrorMessage(err);
+      lastRedirectAuthError = formatted;
+      if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('joyearn_auth_redirect_error', {
+            detail: { message: formatted, code: getShortAuthErrorRef(err) },
+          })
+        );
+      }
     }
     console.warn('getRedirectResult notice:', err);
   }
@@ -406,32 +684,48 @@ export const checkRedirectResult = async (): Promise<{ user: User; accessToken: 
 };
 
 /**
- * Initialize auth state listener. Clears memory token on logout.
- * Keeps user session persistent and updates local profile snapshot.
+ * Initialize auth state listener after Firebase persistence restoration completes.
+ * Prevents premature unauthenticated flashes during browserLocalPersistence / IndexedDB hydration.
  */
 export const initAuth = (
   onAuthSuccess?: (user: User, token: string | null) => void,
   onAuthFailure?: () => void
 ) => {
-  return onAuthStateChanged(auth, async (user: User | null) => {
-    if (user) {
-      authLifecycleStatus = 'authenticated';
-      crashlytics.setUserId(user.uid);
-      crashlytics.setCustomKey('email', user.email || 'none');
-      crashlytics.log(`User authenticated: ${user.uid}`);
-      saveLastProfile(user);
-      if (onAuthSuccess) {
-        onAuthSuccess(user, cachedAccessToken);
+  let disposed = false;
+  let unsubInner: (() => void) | null = null;
+
+  void (async () => {
+    await waitForAuthReady(4500);
+    if (disposed) return;
+
+    unsubInner = onAuthStateChanged(auth, async (user: User | null) => {
+      if (disposed) return;
+      if (user) {
+        authLifecycleStatus = 'authenticated';
+        crashlytics.setUserId(user.uid);
+        crashlytics.setCustomKey('email', user.email || 'none');
+        crashlytics.log(`User authenticated: ${user.uid}`);
+        saveLastProfile(user);
+        if (onAuthSuccess) {
+          onAuthSuccess(user, cachedAccessToken);
+        }
+      } else {
+        authLifecycleStatus = 'unauthenticated';
+        cachedAccessToken = null;
+        crashlytics.log('Auth state: no active Firebase user session');
+        if (onAuthFailure) {
+          onAuthFailure();
+        }
       }
-    } else {
-      authLifecycleStatus = 'unauthenticated';
-      cachedAccessToken = null;
-      crashlytics.log('Auth state: no active Firebase user session');
-      if (onAuthFailure) {
-        onAuthFailure();
-      }
+    });
+  })();
+
+  return () => {
+    disposed = true;
+    if (unsubInner) {
+      unsubInner();
     }
-  });
+  };
 };
 
 /**
@@ -485,7 +779,10 @@ export const sendPasswordReset = async (email: string): Promise<void> => {
 };
 
 /**
- * Sign in with Google: uses signInWithPopup first with signInWithRedirect fallback
+ * Sign in with Google:
+ * - Android APK with Chrome Custom Tabs bridge: launches secure Chrome Custom Tab on Workers origin & returns via joyearn://auth
+ * - Legacy embedded WebView without bridge: directs cleanly to Email Sign-In instead of hitting Google 403 disallowed_useragent
+ * - Web Browser: uses signInWithPopup with safe signInWithRedirect fallback ONLY when popup is blocked
  */
 export const googleSignIn = async (): Promise<{ user: User; accessToken: string | null } | null> => {
   if (googleSignInInFlight) {
@@ -495,12 +792,51 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
   googleSignInInFlight = (async () => {
     try {
       await ensurePersistenceConfigured();
+
+      if (hasNativeGoogleAuthBridge()) {
+        setupNativeGoogleAuthBridge();
+        crashlytics.log('Initiating native Android Chrome Custom Tabs Google Sign-In bridge');
+        return await new Promise<{ user: User; accessToken: string | null } | null>((resolve, reject) => {
+          clearPendingNativeAuthTimeout();
+          const timeoutId = setTimeout(() => {
+            nativeGoogleAuthPending = null;
+            const timeoutErr: any = new Error('Google sign-in timed out. Please try again.');
+            timeoutErr.code = 'auth/network-request-failed';
+            recordAuthDiagnostic('native_oauth_timeout', timeoutErr);
+            reject(timeoutErr);
+          }, 180000);
+
+          nativeGoogleAuthPending = { resolve, reject, timeoutId };
+
+          try {
+            const bridge = (window as any).AndroidGoogleAuth;
+            const launchOk = bridge.startGoogleSignIn(
+              'https://joyearn.fatimakiduniya362.workers.dev/?joyearn_oauth=android'
+            );
+            if (launchOk === false) {
+              clearTimeout(timeoutId);
+              nativeGoogleAuthPending = null;
+              const err: any = new Error('Could not open secure Google Sign-In browser.');
+              err.code = 'auth/internal-error';
+              recordAuthDiagnostic('native_oauth_launch_failed', err);
+              reject(err);
+            }
+          } catch (launchErr: any) {
+            clearTimeout(timeoutId);
+            nativeGoogleAuthPending = null;
+            recordAuthDiagnostic('native_oauth_launch_exception', launchErr);
+            reject(launchErr);
+          }
+        });
+      }
+
       if (isEmbeddedAndroidWebView()) {
         const webViewErr: any = new Error(
           'Google OAuth popups are restricted in this embedded Android WebView. Use Email Sign-In below to continue safely.'
         );
         webViewErr.code = 'auth/operation-not-supported-in-this-environment';
         webViewErr.isUnsupportedWebView = true;
+        recordAuthDiagnostic('webview_guard', webViewErr);
         throw webViewErr;
       }
 
@@ -518,12 +854,15 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
         return { user: result.user, accessToken: cachedAccessToken };
       } catch (popupError: any) {
         const msg = String(popupError?.message || '');
-        const code = String(popupError?.code || '');
+        const lowerMsg = msg.toLowerCase();
+        const code = String(popupError?.code || '').toLowerCase();
+        recordAuthDiagnostic('google_popup', popupError);
+
         if (
           isEmbeddedAndroidWebView() ||
           code === 'auth/operation-not-supported-in-this-environment' ||
-          msg.includes('disallowed_useragent') ||
-          msg.includes('operation-not-supported-in-this-environment')
+          lowerMsg.includes('disallowed_useragent') ||
+          lowerMsg.includes('operation-not-supported-in-this-environment')
         ) {
           const webViewErr: any = new Error(
             'Google OAuth popups are restricted in this embedded Android WebView. Use Email Sign-In below to continue safely.'
@@ -533,14 +872,19 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
           throw webViewErr;
         }
 
-        // If popup is blocked or unavailable in browser/iframe, fall back to redirect
+        // Never redirect if the user intentionally closed the sign-in window
+        if (code === 'auth/popup-closed-by-user' || lowerMsg.includes('popup-closed-by-user')) {
+          throw popupError;
+        }
+
+        // If popup is genuinely blocked by browser or third-party opener restriction, fall back to redirect
         if (
           code === 'auth/popup-blocked' ||
           code === 'auth/cancelled-popup-request' ||
-          msg.includes('popup') ||
-          msg.includes('blocked')
+          lowerMsg.includes('popup-blocked') ||
+          lowerMsg.includes('blocked')
         ) {
-          console.warn('Popup blocked or failed, falling back to signInWithRedirect:', popupError);
+          console.warn('Popup blocked, falling back to signInWithRedirect:', popupError);
           crashlytics.log('Falling back to signInWithRedirect');
           await signInWithRedirect(auth, provider);
           return null;
@@ -549,11 +893,7 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
       }
     } catch (error: any) {
       console.error('Google Sign In error:', error);
-      crashlytics.recordError(error, {
-        type: 'non-fatal',
-        source: 'googleSignInFlow',
-        metadata: { errorCode: error?.code || 'unknown' },
-      });
+      recordAuthDiagnostic('googleSignInFlow', error);
       throw error;
     } finally {
       googleSignInInFlight = null;

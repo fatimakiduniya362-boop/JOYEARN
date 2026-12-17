@@ -1,6 +1,7 @@
 import {
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   collection,
   query,
@@ -1501,6 +1502,25 @@ export async function loadVerifiedUserBalance(uid: string): Promise<VerifiedBala
           };
         })
       : vault.verifiedTxs;
+
+    if (!userSnap.exists() && userSnap.metadata?.fromCache) {
+      try {
+        userSnap = await getDocFromServer(userRef);
+      } catch (serverErr: any) {
+        return {
+          syncStatus: 'cached_unverified',
+          points: vault.points,
+          todayPoints: vault.todayPoints,
+          totalEarned: Math.max(vault.totalEarned, vault.points),
+          streakDays: vault.streakDays,
+          approvedBalanceUSD: vault.approvedBalanceUSD,
+          pendingSyncCount: vault.pendingTxs.length,
+          transactions: [...vault.pendingTxs, ...vault.verifiedTxs].slice(0, 150),
+          errorReason:
+            serverErr?.message || 'Unable to verify cloud account right now; showing last confirmed balance.',
+        };
+      }
+    }
 
     if (!userSnap.exists()) {
       return {

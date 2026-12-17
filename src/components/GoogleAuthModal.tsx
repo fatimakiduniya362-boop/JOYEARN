@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Mail,
   CheckCircle2,
@@ -16,6 +16,7 @@ import {
   emailPasswordRegister,
   emailPasswordSignIn,
   formatAuthErrorMessage,
+  getShortAuthErrorRef,
   googleSignIn,
   isLegacyLocalProfileUid,
   logout,
@@ -47,6 +48,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorRefCode, setErrorRefCode] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
   const [showEmailConfirmDialog, setShowEmailConfirmDialog] = useState(false);
   const [showEmailAuthForm, setShowEmailAuthForm] = useState(false);
@@ -54,6 +56,20 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
   const [emailInput, setEmailInput] = useState(() => currentUser?.email || '');
   const [passwordInput, setPasswordInput] = useState('');
   const [nameInput, setNameInput] = useState(() => currentUser?.displayName || '');
+
+  useEffect(() => {
+    const onRedirectAuthError = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ message?: string; code?: string }>)?.detail;
+      if (detail?.message) {
+        setErrorMessage(detail.message);
+        setErrorRefCode(detail.code || null);
+        setIsLoading(false);
+        authLockRef.current = false;
+      }
+    };
+    window.addEventListener('joyearn_auth_redirect_error', onRedirectAuthError);
+    return () => window.removeEventListener('joyearn_auth_redirect_error', onRedirectAuthError);
+  }, []);
 
   const hasVerifiedFirebaseSession = Boolean(
     currentUser?.uid &&
@@ -92,6 +108,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
     authLockRef.current = true;
     setIsLoading(true);
     setErrorMessage(null);
+    setErrorRefCode(null);
     setSuccessNotice(null);
 
     try {
@@ -100,6 +117,7 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
         finalizeSignedInUser(result.user);
       }
     } catch (err: any) {
+      setErrorRefCode(getShortAuthErrorRef(err));
       if (
         err?.isUnsupportedWebView ||
         err?.code === 'auth/operation-not-supported-in-this-environment' ||
@@ -265,7 +283,12 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
         {errorMessage && (
           <div className="p-3 bg-red-50 border border-red-200 rounded-2xl text-xs text-red-700 flex items-start gap-2 text-left">
             <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
-            <span>{errorMessage}</span>
+            <div className="space-y-0.5">
+              <span>{errorMessage}</span>
+              {errorRefCode && (
+                <div className="text-[10px] font-mono text-red-400">Ref: {errorRefCode}</div>
+              )}
+            </div>
           </div>
         )}
 

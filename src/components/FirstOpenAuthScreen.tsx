@@ -15,6 +15,7 @@ import {
   emailPasswordRegister,
   emailPasswordSignIn,
   formatAuthErrorMessage,
+  getShortAuthErrorRef,
   googleSignIn,
   sendPasswordReset,
 } from '../services/googleAuth';
@@ -39,6 +40,7 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
   const authSubmitLockRef = useRef(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorRefCode, setErrorRefCode] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -46,6 +48,17 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
     if (redirectErr) {
       setErrorMessage(redirectErr);
     }
+    const onRedirectAuthError = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ message?: string; code?: string }>)?.detail;
+      if (detail?.message) {
+        setErrorMessage(detail.message);
+        setErrorRefCode(detail.code || null);
+        setIsLoading(false);
+        authSubmitLockRef.current = false;
+      }
+    };
+    window.addEventListener('joyearn_auth_redirect_error', onRedirectAuthError);
+    return () => window.removeEventListener('joyearn_auth_redirect_error', onRedirectAuthError);
   }, []);
   const [showSignInForm, setShowSignInForm] = useState(false);
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
@@ -112,6 +125,7 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
     soundService.playClick();
     setIsLoading(true);
     setErrorMessage(null);
+    setErrorRefCode(null);
     setInfoMessage(null);
 
     try {
@@ -123,6 +137,7 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
       }
     } catch (err: any) {
       setIsLoading(false);
+      setErrorRefCode(getShortAuthErrorRef(err));
       if (
         err?.isUnsupportedWebView ||
         err?.code === 'auth/operation-not-supported-in-this-environment' ||
@@ -222,7 +237,12 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
         {errorMessage && (
           <div className="p-3 bg-red-50 border border-red-200 rounded-2xl text-left text-xs text-red-700 flex items-start gap-2">
             <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
-            <p className="text-[11px] leading-relaxed text-red-600 font-medium">{errorMessage}</p>
+            <div className="space-y-0.5">
+              <p className="text-[11px] leading-relaxed text-red-600 font-medium">{errorMessage}</p>
+              {errorRefCode && (
+                <p className="text-[10px] font-mono text-red-400">Ref: {errorRefCode}</p>
+              )}
+            </div>
           </div>
         )}
 
