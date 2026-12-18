@@ -81,36 +81,36 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": "1872c500de691dce40960bb85481de07"
   }, {
     "url": "index.html",
-    "revision": "81efc3b71535637616fa53439170bbba"
+    "revision": "b867d293ebcf9a0653b0367ae5159556"
   }, {
-    "url": "assets/vendor-ui-DWzyXfU7.js",
+    "url": "assets/vendor-ui-mxqTnU4j.js",
     "revision": null
   }, {
-    "url": "assets/vendor-react-BXDx2j4T.js",
+    "url": "assets/vendor-react-DNNQHqnB.js",
     "revision": null
   }, {
     "url": "assets/vendor-physics-B8orhif-.js",
     "revision": null
   }, {
-    "url": "assets/vendor-charts-CMYWxqDt.js",
+    "url": "assets/vendor-charts-CsKGVg2U.js",
     "revision": null
   }, {
     "url": "assets/rolldown-runtime-Dwys_PaA.js",
     "revision": null
   }, {
-    "url": "assets/index-BjaRms4Z.js",
+    "url": "assets/index-Dje8-jUN.css",
     "revision": null
   }, {
-    "url": "assets/index-BNuz7SGg.css",
+    "url": "assets/index-CiRkcvvJ.js",
     "revision": null
   }, {
-    "url": "assets/feature-studio-D-ApAJf2.js",
+    "url": "assets/feature-studio-pZAuE2ee.js",
     "revision": null
   }, {
-    "url": "assets/feature-owner-BBlI4X7W.js",
+    "url": "assets/feature-owner-CWLXz2oP.js",
     "revision": null
   }, {
-    "url": "assets/feature-games-CGWEZtr1.js",
+    "url": "assets/feature-games-BUWS3lNM.js",
     "revision": null
   }, {
     "url": "assets/data-videos-Cm1e9gA9.js",
@@ -145,7 +145,7 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html"), {
-    denylist: [/^\/api\//, /^\/app-ads\.txt$/, /^\/\.well-known\//, /[?&]connectivity_ping=/]
+    denylist: [/^\/api\//, /^\/__\//, /^\/app-ads\.txt$/, /^\/\.well-known\//, /[?&]connectivity_ping=/]
   }));
 
 }));

@@ -59,7 +59,11 @@ async function runTasksNavAndCloudflareBuildTests() {
 
   // 3. Verify package manager & Cloudflare Workers configuration consistency
   assert.ok(fs.existsSync(path.join(root, 'package-lock.json')), 'package-lock.json must exist');
-  assert.ok(!fs.existsSync(path.join(root, 'bun.lock')), 'Conflicting bun.lock must not exist');
+  const gitIgnoreLines = fs
+    .readFileSync(path.join(root, '.gitignore'), 'utf8')
+    .split(/\r?\n/)
+    .map((line) => line.trim());
+  assert.ok(gitIgnoreLines.includes('bun.lock'), '.gitignore must exclude container bun.lock so npm package-lock.json stays canonical');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   assert.ok(

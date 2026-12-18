@@ -7,6 +7,8 @@
  * 2. Native Android TWA / WebView / Capacitor runtime (bridges to FirebaseCrashlytics.recordException)
  */
 
+import { redactSensitiveText, sanitizeLogMeta } from '../utils/safeLogger';
+
 export interface CrashReport {
   id: string;
   timestamp: string;
@@ -79,9 +81,10 @@ class FirebaseCrashlyticsService {
    * Set custom key-value pairs to provide context in crash reports
    */
   public setCustomKey(key: string, value: string | number | boolean) {
-    this.customKeys[key] = value;
+    const cleanVal = typeof value === 'string' ? redactSensitiveText(value) : value;
+    this.customKeys[key] = cleanVal;
     if ((window as any).FirebaseCrashlytics?.setCustomKey) {
-      (window as any).FirebaseCrashlytics.setCustomKey(key, value);
+      (window as any).FirebaseCrashlytics.setCustomKey(key, cleanVal);
     }
   }
 
@@ -90,14 +93,15 @@ class FirebaseCrashlyticsService {
    */
   public log(message: string) {
     const time = new Date().toLocaleTimeString();
-    const entry = `[${time}] ${message}`;
+    const safeMessage = redactSensitiveText(message);
+    const entry = `[${time}] ${safeMessage}`;
     this.breadcrumbs.push(entry);
     if (this.breadcrumbs.length > 50) {
       this.breadcrumbs.shift(); // keep last 50 breadcrumbs
     }
 
     if ((window as any).FirebaseCrashlytics?.log) {
-      (window as any).FirebaseCrashlytics.log(message);
+      (window as any).FirebaseCrashlytics.log(safeMessage);
     }
   }
 
@@ -114,18 +118,19 @@ class FirebaseCrashlyticsService {
     }
   ) {
     const errObj = typeof error === 'string' ? new Error(error) : error;
+    const sanitizedMeta = sanitizeLogMeta(context?.metadata) || {};
     const report: CrashReport = {
       id: `crash-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
       timestamp: new Date().toISOString(),
       type: context?.type || 'non-fatal',
-      message: errObj.message || 'Unknown Error',
-      stack: errObj.stack,
-      componentStack: context?.componentStack,
+      message: redactSensitiveText(errObj.message || 'Unknown Error'),
+      stack: errObj.stack ? redactSensitiveText(errObj.stack) : undefined,
+      componentStack: context?.componentStack ? redactSensitiveText(context.componentStack) : undefined,
       breadcrumbs: [...this.breadcrumbs],
       customKeys: {
         ...this.customKeys,
-        ...(context?.metadata || {}),
-        source: context?.source || 'app-runtime',
+        ...(sanitizedMeta as Record<string, string | number | boolean>),
+        source: redactSensitiveText(context?.source || 'app-runtime'),
       },
       userId: this.userId,
       deviceInfo: {
@@ -140,7 +145,12 @@ class FirebaseCrashlyticsService {
       },
     };
 
-    console.warn('[Firebase Crashlytics Recorded]', report);
+    console.warn('[Firebase Crashlytics Recorded]', {
+      id: report.id,
+      type: report.type,
+      message: report.message,
+      customKeys: report.customKeys,
+    });
 
     // Save report in persistent localStorage queue for crash triage
     this.persistReport(report);

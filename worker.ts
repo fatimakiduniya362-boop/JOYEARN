@@ -272,6 +272,33 @@ export async function handleAdMobWorkerRequest(
   const projectId = env.FIREBASE_PROJECT_ID || FIREBASE_PROJECT_ID;
   const corsHeaders = buildSsvCorsHeaders(request);
 
+  // 0. Reverse-proxy Firebase Auth helper endpoints (/__/auth/*, /__/firebase/*)
+  // Prevents third-party storage partitioning blocks in Chrome Custom Tabs / Safari when Workers origin is configured
+  if (url.pathname.startsWith('/__/auth/') || url.pathname.startsWith('/__/firebase/')) {
+    const upstreamOrigin = `https://${projectId}.firebaseapp.com`;
+    const upstreamUrl = new URL(`${upstreamOrigin}${url.pathname}${url.search}`);
+    const fwdHeaders = new Headers(request.headers);
+    fwdHeaders.delete('host');
+    const upstreamReq = new Request(upstreamUrl.toString(), {
+      method: request.method,
+      headers: fwdHeaders,
+      body: request.method !== 'GET' && request.method !== 'HEAD' ? request.body : undefined,
+      redirect: 'manual',
+    });
+    const upstreamRes = await fetch(upstreamReq);
+    const resHeaders = new Headers(upstreamRes.headers);
+    const loc = resHeaders.get('location');
+    if (loc && loc.startsWith(`${upstreamOrigin}/__/`)) {
+      resHeaders.set('location', `${url.origin}${loc.slice(upstreamOrigin.length)}`);
+    }
+    resHeaders.set('Cache-Control', 'no-store');
+    return new Response(upstreamRes.body, {
+      status: upstreamRes.status,
+      statusText: upstreamRes.statusText,
+      headers: resHeaders,
+    });
+  }
+
   if (
     (url.pathname.startsWith('/api/v1/admob/ssv') ||
       url.pathname.startsWith('/api/v1/ads') ||

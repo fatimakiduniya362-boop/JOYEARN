@@ -12,7 +12,13 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { auth } from './googleAuth';
-import { getFirestoreDB } from './firestoreService';
+import {
+  getFirestoreDB,
+  isFirestoreServiceUnavailableBlocked,
+  isServiceLevelFirestoreUnavailable,
+  markFirestoreServiceUnavailable,
+  clearFirestoreServiceUnavailable,
+} from './firestoreService';
 import {
   getLocalNotificationPreferences,
   evaluateNotificationDelivery,
@@ -147,8 +153,8 @@ export async function registerCurrentSession(uid: string): Promise<{
     return { registered: false, isNewSession: false, sessionId };
   }
 
-  // Verify live Firebase Auth matches requested uid
-  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+  // Verify live Firebase Auth matches requested uid and service is available
+  if (!auth.currentUser || auth.currentUser.uid !== uid || isFirestoreServiceUnavailableBlocked()) {
     return { registered: false, isNewSession: false, sessionId };
   }
 
@@ -162,6 +168,7 @@ export async function registerCurrentSession(uid: string): Promise<{
     const nowIso = new Date().toISOString();
     const sessionRef = doc(db, 'users', uid, 'sessions', sessionId);
     const existingSnap = await getDoc(sessionRef);
+    clearFirestoreServiceUnavailable();
     const existingData = existingSnap.exists() ? existingSnap.data() : null;
     const isNewSession = !existingData || existingData.status !== 'active';
 
@@ -219,7 +226,10 @@ export async function registerCurrentSession(uid: string): Promise<{
     }
 
     return { registered: true, isNewSession, sessionId };
-  } catch {
+  } catch (err: any) {
+    if (isServiceLevelFirestoreUnavailable(err)) {
+      markFirestoreServiceUnavailable(err, 'registerCurrentSession');
+    }
     return { registered: false, isNewSession: false, sessionId };
   }
 }
@@ -228,33 +238,53 @@ export async function registerCurrentSession(uid: string): Promise<{
  * Watches the current device's session document in Firestore.
  * If another device revokes this session (`status === 'revoked'`), invokes `onRevoked`
  * immediately so this device signs out cleanly without altering points or wallet data.
+ * Detaches cleanly if Firestore returns permission-denied or service-level unavailable.
  */
 export function watchCurrentSessionRevocation(
   uid: string,
   onRevoked: () => void
 ): () => void {
-  if (!isAuthenticatedUid(uid)) return () => {};
+  if (!isAuthenticatedUid(uid) || isFirestoreServiceUnavailableBlocked()) return () => {};
   const db = getFirestoreDB();
   if (!db) return () => {};
 
   const sessionId = getOrCreateDeviceSessionId();
   const sessionRef = doc(db, 'users', uid, 'sessions', sessionId);
   let handled = false;
+  let unsub: (() => void) | null = null;
 
-  return onSnapshot(
+  unsub = onSnapshot(
     sessionRef,
     (snap) => {
       if (handled || !snap.exists()) return;
+      clearFirestoreServiceUnavailable();
       const data = snap.data();
       if (data?.status === 'revoked') {
         handled = true;
         onRevoked();
       }
     },
-    () => {
-      // Ignore transient offline listener errors; never force-logout due to offline state
+    (err: any) => {
+      if (isServiceLevelFirestoreUnavailable(err)) {
+        markFirestoreServiceUnavailable(err, 'watchCurrentSessionRevocation');
+      }
+      const code = String(err?.code || '').toLowerCase();
+      if (code === 'permission-denied' || isServiceLevelFirestoreUnavailable(err)) {
+        try {
+          unsub?.();
+        } catch {}
+        unsub = null;
+      }
+      // Never force-logout due to transient offline/service listener errors
     }
   );
+
+  return () => {
+    try {
+      unsub?.();
+    } catch {}
+    unsub = null;
+  };
 }
 
 /**
@@ -316,7 +346,7 @@ export async function loadAccountSecuritySnapshot(uid?: string): Promise<Securit
   }
 
   const db = getFirestoreDB();
-  if (!db) {
+  if (!db || isFirestoreServiceUnavailableBlocked()) {
     return {
       status: 'offline_or_unavailable',
       currentSessionId,
@@ -390,14 +420,19 @@ export async function loadAccountSecuritySnapshot(uid?: string): Promise<Securit
       lastSecurityUpdateAt,
     };
   } catch (err: any) {
+    const serviceErr = isServiceLevelFirestoreUnavailable(err);
+    if (serviceErr) {
+      markFirestoreServiceUnavailable(err, 'loadAccountSecuritySnapshot');
+    }
     return {
       status: 'offline_or_unavailable',
       currentSessionId,
       sessions: [],
       recentEvents: [],
       lastSecurityUpdateAt: null,
-      errorMessage:
-        err?.code === 'permission-denied'
+      errorMessage: serviceErr
+        ? 'Cloud security verification is temporarily paused. Please retry shortly.'
+        : err?.code === 'permission-denied'
           ? 'Session authorization expired. Please sign in again.'
           : 'Unable to load security sessions right now. Please check your connection and retry.',
     };

@@ -55,6 +55,7 @@ import {
   recordAdRewardVerificationInFirestore,
   loadUserWithdrawals,
   flushOfflineWriteQueue,
+  isFirestoreServiceUnavailableBlocked,
 } from './services/firestoreService';
 import { executeServerAccountErasure } from './services/taskMarketplaceService';
 import {
@@ -100,7 +101,6 @@ import {
   logout,
   deleteCurrentAuthUser,
   getLastSavedProfile,
-  clearLastProfile,
   clearSessionKeepEmailHint,
   checkRedirectResult,
   ensureAuthenticatedFirebaseUser,
@@ -749,26 +749,49 @@ export default function App() {
 
     const startupGuardTimer = setTimeout(() => {
       if (!authSettled) {
-        const saved = getLastSavedProfile();
-        if (saved && saved.uid && !isLegacyLocalProfileUid(saved.uid) && !currentUserRef.current) {
-          const fallbackUser: AppUser = {
-            uid: saved.uid,
-            displayName: saved.displayName,
-            email: saved.email,
-            photoURL: saved.photoURL,
-            confirmationEmailSent: saved.confirmationEmailSent,
+        const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        const activeFirebaseUser = auth.currentUser;
+        if (activeFirebaseUser && !currentUserRef.current) {
+          const restoredUser: AppUser = {
+            uid: activeFirebaseUser.uid,
+            displayName: activeFirebaseUser.displayName,
+            email: activeFirebaseUser.email,
+            photoURL: activeFirebaseUser.photoURL,
+            confirmationEmailSent: localStorage.getItem(`joyearn_email_sent_${activeFirebaseUser.uid}`) === 'true',
           };
-          currentUserRef.current = fallbackUser;
-          setCurrentUser(fallbackUser);
-          if (saved.displayName) {
-            setUserName(saved.displayName.split(' ')[0]);
+          currentUserRef.current = restoredUser;
+          setCurrentUser(restoredUser);
+          if (activeFirebaseUser.displayName) {
+            setUserName(activeFirebaseUser.displayName.split(' ')[0]);
           }
+        } else if (isOffline) {
+          const saved = getLastSavedProfile();
+          if (saved && saved.uid && !isLegacyLocalProfileUid(saved.uid) && !currentUserRef.current) {
+            const fallbackUser: AppUser = {
+              uid: saved.uid,
+              displayName: saved.displayName,
+              email: saved.email,
+              photoURL: saved.photoURL,
+              confirmationEmailSent: saved.confirmationEmailSent,
+            };
+            currentUserRef.current = fallbackUser;
+            setCurrentUser(fallbackUser);
+            if (saved.displayName) {
+              setUserName(saved.displayName.split(' ')[0]);
+            }
+          }
+        } else {
+          clearSessionKeepEmailHint();
+          currentUserRef.current = null;
+          setCurrentUser(null);
+          adMobManager.setActiveUserUid(null);
         }
         setAuthReady(true);
       }
     }, 4500);
 
     let unsubSessionWatcher: (() => void) | null = null;
+    let lastSyncedUid: string | null = null;
     const unsubscribe = initAuth(
       (user) => {
         redirectResolvedUser = true;
@@ -790,29 +813,38 @@ export default function App() {
           setUserName(user.displayName.split(' ')[0]);
         }
 
-        // Register current device session & watch for remote sign-out from another device
-        void registerCurrentSession(user.uid);
-        void loadUserSocialSettings(user.uid).then(({ settings }) => {
-          applyAccessibilityPreferencesToDocument(settings);
-          if (settings.textSize === 'senior') {
-            setSeniorMode(true);
-          }
-          if (settings.accountStatus === 'deactivated') {
-            void saveUserSocialSettings(user.uid, { accountStatus: 'active' });
-          }
-        });
-        void syncGameTaskProgressFromCloud(user.uid).then(() => {
-          setGameProgressVersion((v) => v + 1);
-        });
-        if (unsubSessionWatcher) {
-          unsubSessionWatcher();
-          unsubSessionWatcher = null;
+        const shouldRunStartupSync = lastSyncedUid !== user.uid;
+        lastSyncedUid = user.uid;
+        if (!shouldRunStartupSync) {
+          return;
         }
-        unsubSessionWatcher = watchCurrentSessionRevocation(user.uid, () => {
-          logout();
-          handleUserChange(null);
-          showToast('This device was signed out from another session.', 'info');
-        });
+
+        // Register current device session & watch for remote sign-out when Firestore service is available
+        if (!isFirestoreServiceUnavailableBlocked()) {
+          void registerCurrentSession(user.uid);
+          void loadUserSocialSettings(user.uid).then(({ settings }) => {
+            applyAccessibilityPreferencesToDocument(settings);
+            if (settings.textSize === 'senior') {
+              setSeniorMode(true);
+            }
+            if (settings.accountStatus === 'deactivated') {
+              void saveUserSocialSettings(user.uid, { accountStatus: 'active' });
+            }
+          });
+          void syncGameTaskProgressFromCloud(user.uid).then(() => {
+            setGameProgressVersion((v) => v + 1);
+          });
+          if (unsubSessionWatcher) {
+            unsubSessionWatcher();
+            unsubSessionWatcher = null;
+          }
+          unsubSessionWatcher = watchCurrentSessionRevocation(user.uid, () => {
+            lastSyncedUid = null;
+            logout();
+            handleUserChange(null);
+            showToast('This device was signed out from another session.', 'info');
+          });
+        }
 
         // Replay any offline queued reward writes before restoring verified balance from Firestore.
         // CRITICAL: Never treat a failed/offline cloud request as a 0-point account!
@@ -981,6 +1013,7 @@ export default function App() {
           Boolean(cached?.uid && !isLegacyLocalProfileUid(cached.uid));
 
         if (!isOfflineWithRealCachedUid) {
+          lastSyncedUid = null;
           // Clear expired session markers while preserving email/name hint & all per-UID points/USD vaults
           clearSessionKeepEmailHint();
           currentUserRef.current = null;
@@ -2450,15 +2483,34 @@ export default function App() {
   // AUTHENTICATION SPLASH: While authReady is false, show a full-screen splash with the JoyEarn logo and a spinner, never the login screen
   if (!authReady) {
     return (
-      <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-gradient-to-br from-rose-500 via-pink-600 to-rose-700 text-white p-6">
-        <div className="w-20 h-20 rounded-3xl bg-white/20 backdrop-blur-md flex items-center justify-center text-4xl shadow-xl animate-float">
-          🌸
+      <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#090812] text-white p-6">
+        <div className="flex h-20 w-20 items-center justify-center rounded-[24px] bg-gradient-to-br from-pink-500 via-rose-500 to-purple-600 p-[1px] shadow-[0_14px_34px_-6px_rgba(236,72,153,0.45)] animate-float">
+          <div className="flex h-full w-full items-center justify-center rounded-[23px] bg-[#130f22]/90">
+            <svg className="h-10 w-10" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="joyearn-splash-logo" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#F472B6" />
+                  <stop offset="52%" stopColor="#EC4899" />
+                  <stop offset="100%" stopColor="#A855F7" />
+                </linearGradient>
+              </defs>
+              <path
+                d="M24 6C26.2 13.6 31.4 18.8 39 21C31.4 23.2 26.2 28.4 24 36C21.8 28.4 16.6 23.2 9 21C16.6 18.8 21.8 13.6 24 6Z"
+                fill="url(#joyearn-splash-logo)"
+              />
+              <path
+                d="M24 13.5C25.2 17.5 27.9 20.2 31.9 21.4C27.9 22.6 25.2 25.3 24 29.3C22.8 25.3 20.1 22.6 16.1 21.4C20.1 20.2 22.8 17.5 24 13.5Z"
+                fill="#FFF7FB"
+              />
+            </svg>
+          </div>
         </div>
-        <h1 className="font-black text-2xl mt-4 tracking-tight">JoyEarn</h1>
-        <p className="text-xs text-rose-100 font-medium mt-1">Safe • Family-Friendly • Genuine Rewards</p>
-        <div className="flex items-center gap-2.5 mt-6 px-4 py-2 rounded-full bg-white/15 backdrop-blur-sm border border-white/20">
-          <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-          <span className="text-xs font-bold text-white">Starting JoyEarn...</span>
+        <h1 className="font-display font-extrabold text-2xl mt-4 tracking-tight">
+          Joy<span className="bg-gradient-to-r from-pink-400 to-purple-400 bg-clip-text text-transparent">Earn</span>
+        </h1>
+        <div className="flex items-center gap-2.5 mt-5 px-4 py-2 rounded-full bg-white/[0.06] border border-white/10">
+          <div className="w-3.5 h-3.5 border-2 border-pink-400 border-t-transparent rounded-full animate-spin" />
+          <span className="text-xs font-semibold text-slate-200">Starting JoyEarn...</span>
         </div>
       </div>
     );

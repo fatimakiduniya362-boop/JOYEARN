@@ -15,7 +15,6 @@ import {
   Lightbulb,
   FastForward,
   Gamepad2,
-  Heart,
   Play,
 } from 'lucide-react';
 import { getLocalDateKey } from '../services/learningStreakService';

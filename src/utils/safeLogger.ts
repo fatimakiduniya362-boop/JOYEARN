@@ -12,8 +12,10 @@ const ADMOB_ID_REGEX = /\bca-app-pub-\d{10,}~?\d*\b/g;
 const ADMOB_UNIT_REGEX = /\bca-app-pub-\d{10,}\/\d{6,}\b/g;
 const PHONE_REGEX = /\b(?:\+?\d{1,3}[\s-]?)?(?:\d[\s-]?){9,13}\b/g;
 
+const USER_PATH_UID_REGEX = /(\busers\/)([A-Za-z0-9_-]{6,})/g;
+
 const SENSITIVE_KEY_PATTERN =
-  /secret|token|apikey|api_key|password|passwd|auth|bearer|credential|email|phone|account|iban|card|balance|usd|dollar|cash|pin|otp|signature|private/i;
+  /secret|token|apikey|api_key|password|passwd|auth|bearer|credential|email|phone|account|iban|card|balance|usd|dollar|cash|pin|otp|signature|private|displayname|username|user_name|userid|user_uid|^uid$/i;
 
 export function redactSensitiveText(input: string): string {
   return String(input || '')
@@ -22,6 +24,7 @@ export function redactSensitiveText(input: string): string {
     .replace(ADMOB_UNIT_REGEX, 'ca-app-pub-[REDACTED_UNIT]')
     .replace(ADMOB_ID_REGEX, 'ca-app-pub-[REDACTED_APP]')
     .replace(EMAIL_REGEX, '[REDACTED_EMAIL]')
+    .replace(USER_PATH_UID_REGEX, '$1[REDACTED_UID]')
     .replace(PHONE_REGEX, (match) => (match.replace(/\D/g, '').length >= 10 ? '[REDACTED_NUMBER]' : match))
     .slice(0, 400);
 }

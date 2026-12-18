@@ -1,5 +1,11 @@
 import { doc, setDoc, onSnapshot } from 'firebase/firestore';
-import { getFirestoreDB } from './firestoreService';
+import {
+  getFirestoreDB,
+  isFirestoreServiceUnavailableBlocked,
+  isServiceLevelFirestoreUnavailable,
+  markFirestoreServiceUnavailable,
+  clearFirestoreServiceUnavailable,
+} from './firestoreService';
 
 export interface AppGeneralSettings {
   appName: string;
@@ -211,7 +217,7 @@ class AppSettingsService {
   }
 
   public initRealtimeSync() {
-    if (this.initialized) return;
+    if (this.initialized || isFirestoreServiceUnavailableBlocked()) return;
     this.initialized = true;
 
     try {
@@ -221,6 +227,7 @@ class AppSettingsService {
       this.unsubscribeSnapshot = onSnapshot(
         settingsDocRef,
         (snap) => {
+          clearFirestoreServiceUnavailable();
           if (snap.exists()) {
             const data = snap.data() as Partial<FullAppSettings> & { settingsSchemaVersion?: number };
             const remotePoints = data.points || ({} as Partial<PointsSettings>);
@@ -268,7 +275,15 @@ class AppSettingsService {
             this.notifyListeners();
           }
         },
-        (err) => {
+        (err: any) => {
+          if (isServiceLevelFirestoreUnavailable(err)) {
+            markFirestoreServiceUnavailable(err, 'appSettingsService');
+          }
+          const code = String(err?.code || '').toLowerCase();
+          if (code === 'permission-denied' || isServiceLevelFirestoreUnavailable(err)) {
+            this.dispose();
+            return;
+          }
           console.warn('Firestore real-time settings snapshot listener notice:', err);
         }
       );

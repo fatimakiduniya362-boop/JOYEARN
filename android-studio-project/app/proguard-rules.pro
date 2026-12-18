@@ -24,6 +24,7 @@
 -keep class com.joyearn.rewards.learning.MainActivity { *; }
 -keep class com.joyearn.rewards.learning.JoyEarnWebViewActivity { *; }
 -keep class com.joyearn.rewards.learning.JoyEarnWebViewActivity$* { *; }
+-keep class com.joyearn.rewards.learning.JoyEarnWebViewActivity$AndroidGoogleAuthBridge { *; }
 -keep class com.joyearn.rewards.learning.JoyEarnAdsController { *; }
 -keep class com.joyearn.rewards.learning.JoyEarnAdsController$* { *; }
 -keep class com.joyearn.rewards.learning.AndroidAdMobBridge { *; }

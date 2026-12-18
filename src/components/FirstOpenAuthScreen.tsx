@@ -1,23 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
-import {
-  AlertCircle,
-  ArrowLeft,
-  CheckCircle2,
-  Eye,
-  EyeOff,
-  Lock,
-  LogIn,
-  RefreshCw,
-  UserPlus,
-} from 'lucide-react';
+import { AlertCircle, ArrowLeft, Lock, Mail } from 'lucide-react';
 import {
   consumeLastRedirectAuthError,
-  emailPasswordRegister,
   emailPasswordSignIn,
   formatAuthErrorMessage,
   getShortAuthErrorRef,
   googleSignIn,
-  sendPasswordReset,
 } from '../services/googleAuth';
 import { AppUser } from '../types';
 import { soundService } from '../services/soundService';
@@ -29,40 +17,14 @@ interface FirstOpenAuthScreenProps {
   seniorMode: boolean;
 }
 
-function mapFirebaseAuthError(err: any, seniorMode: boolean): string {
-  return formatAuthErrorMessage(err, seniorMode);
-}
-
 export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
   onSuccessAuth,
   seniorMode,
 }) => {
   const authSubmitLockRef = useRef(false);
-  const [isLoading, setIsLoading] = useState(false);
+  const [loadingMethod, setLoadingMethod] = useState<'email' | 'google' | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [errorRefCode, setErrorRefCode] = useState<string | null>(null);
-  const [infoMessage, setInfoMessage] = useState<string | null>(null);
-
-  useEffect(() => {
-    const redirectErr = consumeLastRedirectAuthError();
-    if (redirectErr) {
-      setErrorMessage(redirectErr);
-    }
-    const onRedirectAuthError = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ message?: string; code?: string }>)?.detail;
-      if (detail?.message) {
-        setErrorMessage(detail.message);
-        setErrorRefCode(detail.code || null);
-        setIsLoading(false);
-        authSubmitLockRef.current = false;
-      }
-    };
-    window.addEventListener('joyearn_auth_redirect_error', onRedirectAuthError);
-    return () => window.removeEventListener('joyearn_auth_redirect_error', onRedirectAuthError);
-  }, []);
   const [showSignInForm, setShowSignInForm] = useState(false);
-  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
-  const [showPassword, setShowPassword] = useState(false);
   const [email, setEmail] = useState(() => {
     try {
       return localStorage.getItem('joyearn_user_email') || '';
@@ -71,15 +33,27 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
     }
   });
   const [password, setPassword] = useState('');
-  const [name, setName] = useState(() => {
-    try {
-      return localStorage.getItem('joyearn_userName') || '';
-    } catch {
-      return '';
-    }
-  });
 
-  const finalizeAuthenticatedUser = async (firebaseUser: {
+  const isLoading = loadingMethod !== null;
+
+  useEffect(() => {
+    const redirectErr = consumeLastRedirectAuthError();
+    if (redirectErr) {
+      setErrorMessage(redirectErr);
+    }
+    const onRedirectAuthError = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ message?: string }>)?.detail;
+      if (detail?.message) {
+        setErrorMessage(detail.message);
+        setLoadingMethod(null);
+        authSubmitLockRef.current = false;
+      }
+    };
+    window.addEventListener('joyearn_auth_redirect_error', onRedirectAuthError);
+    return () => window.removeEventListener('joyearn_auth_redirect_error', onRedirectAuthError);
+  }, []);
+
+  const finalizeAuthenticatedUser = (firebaseUser: {
     uid: string;
     displayName: string | null;
     email: string | null;
@@ -103,59 +77,48 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
       if (firebaseUser.email) {
         localStorage.setItem('joyearn_user_email', firebaseUser.email);
       }
-    } catch {}
-
-    try {
-      await claimWelcomeBonusInFirestore(
-        firebaseUser.uid,
-        firebaseUser.email,
-        firebaseUser.displayName
-      );
     } catch {
-      // Do not block sign-in if Firestore check is offline
+      // Ignore storage quota restrictions on restricted WebViews
     }
+
+    // Never delay or block account restoration if Firestore is offline or restricted
+    void claimWelcomeBonusInFirestore(
+      firebaseUser.uid,
+      firebaseUser.email,
+      firebaseUser.displayName
+    ).catch(() => {});
 
     soundService.playFanfare();
     onSuccessAuth(appUser, 0);
+  };
+
+  const handleOpenEmailSignIn = () => {
+    if (authSubmitLockRef.current || isLoading) return;
+    soundService.playClick();
+    setErrorMessage(null);
+    setShowSignInForm(true);
   };
 
   const handleGoogleContinue = async () => {
     if (authSubmitLockRef.current || isLoading) return;
     authSubmitLockRef.current = true;
     soundService.playClick();
-    setIsLoading(true);
+    setLoadingMethod('google');
     setErrorMessage(null);
-    setErrorRefCode(null);
-    setInfoMessage(null);
 
     try {
       const result = await googleSignIn();
       if (result?.user) {
-        await finalizeAuthenticatedUser(result.user);
+        finalizeAuthenticatedUser(result.user);
       } else {
-        setIsLoading(false);
+        setLoadingMethod(null);
       }
     } catch (err: any) {
-      setIsLoading(false);
-      setErrorRefCode(getShortAuthErrorRef(err));
-      if (
-        err?.isUnsupportedWebView ||
-        err?.code === 'auth/operation-not-supported-in-this-environment' ||
-        err?.message?.includes('disallowed_useragent')
-      ) {
-        setShowSignInForm(true);
-        setErrorMessage(formatAuthErrorMessage(err, seniorMode));
-        return;
+      setLoadingMethod(null);
+      if (getShortAuthErrorRef(err) !== 'popup-closed-by-user') {
+        console.error('Google Sign In failed:', getShortAuthErrorRef(err));
       }
-
-      if (err?.code === 'auth/popup-blocked' || err?.message?.includes('popup-blocked') || err?.isPopupBlocked) {
-        setShowSignInForm(true);
-        setErrorMessage(formatAuthErrorMessage(err, seniorMode));
-        return;
-      }
-
-      console.error('Google Sign In failed:', err);
-      setErrorMessage(formatAuthErrorMessage(err, seniorMode));
+      setErrorMessage(formatAuthErrorMessage(err, seniorMode, 'google'));
     } finally {
       authSubmitLockRef.current = false;
     }
@@ -166,111 +129,133 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
     if (authSubmitLockRef.current || isLoading) return;
     const cleanEmail = email.trim();
     if (!cleanEmail || !password) {
-      setErrorMessage('Please enter both your email address and password.');
-      return;
-    }
-    if (authMode === 'signup' && password.length < 6) {
-      setErrorMessage('Password must be at least 6 characters.');
+      setErrorMessage(
+        seniorMode
+          ? 'براہ کرم اپنا ای میل اور پاس ورڈ دونوں درج کریں۔'
+          : 'Please enter both your email address and password.'
+      );
       return;
     }
 
     authSubmitLockRef.current = true;
     soundService.playClick();
-    setIsLoading(true);
+    setLoadingMethod('email');
     setErrorMessage(null);
-    setInfoMessage(null);
 
     try {
-      const res =
-        authMode === 'signup'
-          ? await emailPasswordRegister(cleanEmail, password, name)
-          : await emailPasswordSignIn(cleanEmail, password);
-      await finalizeAuthenticatedUser(res.user);
+      const res = await emailPasswordSignIn(cleanEmail, password);
+      finalizeAuthenticatedUser(res.user);
     } catch (err: any) {
-      setIsLoading(false);
-      setErrorMessage(mapFirebaseAuthError(err, seniorMode));
+      setLoadingMethod(null);
+      setErrorMessage(formatAuthErrorMessage(err, seniorMode, 'email'));
     } finally {
       authSubmitLockRef.current = false;
-    }
-  };
-
-  const handleForgotPassword = async () => {
-    if (authSubmitLockRef.current || isLoading) return;
-    const cleanEmail = email.trim();
-    if (!cleanEmail) {
-      setErrorMessage('Enter your email address first so we can send a password reset link.');
-      return;
-    }
-    authSubmitLockRef.current = true;
-    setIsLoading(true);
-    setErrorMessage(null);
-    setInfoMessage(null);
-    try {
-      await sendPasswordReset(cleanEmail);
-      setInfoMessage(`Password reset link sent to ${cleanEmail}. Check your inbox.`);
-    } catch (err: any) {
-      setErrorMessage(mapFirebaseAuthError(err, seniorMode));
-    } finally {
-      authSubmitLockRef.current = false;
-      setIsLoading(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-gradient-to-br from-rose-500 via-pink-600 to-amber-500 p-4 overflow-y-auto">
-      <div className="absolute inset-0 bg-black/20 backdrop-blur-xs pointer-events-none" />
+    <div className="fixed inset-0 z-50 min-h-[100dvh] w-full overflow-y-auto bg-[#090812] text-white flex items-center justify-center px-5 py-8 selection:bg-pink-500/30">
+      {/* Dark atmospheric pink & purple radial accent lighting */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 overflow-hidden"
+      >
+        <div className="animate-login-glow absolute -top-28 -left-24 h-80 w-80 sm:h-96 sm:w-96 rounded-full bg-[radial-gradient(circle,rgba(236,72,153,0.34)_0%,rgba(236,72,153,0.08)_48%,transparent_72%)] blur-2xl" />
+        <div className="animate-login-glow-reverse absolute -bottom-32 -right-24 h-96 w-96 sm:h-[28rem] sm:w-[28rem] rounded-full bg-[radial-gradient(circle,rgba(139,92,246,0.36)_0%,rgba(168,85,247,0.1)_50%,transparent_74%)] blur-2xl" />
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(236,72,153,0.12),transparent_55%),radial-gradient(ellipse_at_bottom,rgba(124,58,237,0.14),transparent_58%)]" />
+      </div>
 
-      <div className="w-full max-w-sm bg-white rounded-3xl p-6 sm:p-7 shadow-2xl border-4 border-white/80 relative space-y-5 my-auto text-center z-10 animate-fade-in">
-        {/* JoyEarn Rewards Brand Header */}
-        <div className="space-y-3">
-          <div className="mx-auto w-18 h-18 rounded-3xl bg-gradient-to-tr from-rose-500 to-pink-500 flex items-center justify-center shadow-xl shadow-pink-500/35 text-4xl border-2 border-white">
-            🌸
-          </div>
-          <div>
-            <h1 className="font-black text-2xl text-slate-900 tracking-tight">
-              JoyEarn <span className="text-rose-600">Rewards</span>
-            </h1>
-          </div>
-        </div>
+      {/* Centered glassmorphic login shell */}
+      <main className="relative z-10 w-full max-w-[390px] my-auto rounded-[28px] border border-white/12 bg-white/[0.04] backdrop-blur-xl shadow-[0_28px_80px_-16px_rgba(0,0,0,0.85),0_0_50px_-18px_rgba(236,72,153,0.28)] px-6 py-8 sm:px-7 sm:py-9 animate-fade-in">
+        {/* Top inner hairline highlight */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-pink-400/50 to-transparent"
+        />
 
-        {/* Error Alert (only displayed on failure) */}
-        {errorMessage && (
-          <div className="p-3 bg-red-50 border border-red-200 rounded-2xl text-left text-xs text-red-700 flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
-            <div className="space-y-0.5">
-              <p className="text-[11px] leading-relaxed text-red-600 font-medium">{errorMessage}</p>
-              {errorRefCode && (
-                <p className="text-[10px] font-mono text-red-400">Ref: {errorRefCode}</p>
-              )}
+        {/* Custom JoyEarn Logo SVG & Brand Header */}
+        <div className="flex flex-col items-center text-center mb-7">
+          <div className="relative mb-4 flex h-[74px] w-[74px] items-center justify-center rounded-[22px] bg-gradient-to-br from-pink-500 via-rose-500 to-purple-600 p-[1px] shadow-[0_14px_34px_-6px_rgba(236,72,153,0.55)]">
+            <div className="flex h-full w-full items-center justify-center rounded-[21px] bg-[#130f22]/90">
+              <svg
+                className="h-10 w-10"
+                viewBox="0 0 48 48"
+                fill="none"
+                aria-hidden="true"
+              >
+                <defs>
+                  <linearGradient id="joyearn-logo-grad" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#F472B6" />
+                    <stop offset="52%" stopColor="#EC4899" />
+                    <stop offset="100%" stopColor="#A855F7" />
+                  </linearGradient>
+                </defs>
+                <path
+                  d="M24 6C26.2 13.6 31.4 18.8 39 21C31.4 23.2 26.2 28.4 24 36C21.8 28.4 16.6 23.2 9 21C16.6 18.8 21.8 13.6 24 6Z"
+                  fill="url(#joyearn-logo-grad)"
+                />
+                <path
+                  d="M24 13.5C25.2 17.5 27.9 20.2 31.9 21.4C27.9 22.6 25.2 25.3 24 29.3C22.8 25.3 20.1 22.6 16.1 21.4C20.1 20.2 22.8 17.5 24 13.5Z"
+                  fill="#FFF7FB"
+                />
+                <circle cx="37" cy="11" r="2.6" fill="#F9A8D4" />
+                <circle cx="11.5" cy="34.5" r="2" fill="#C4B5FD" />
+              </svg>
             </div>
           </div>
-        )}
 
-        {infoMessage && (
-          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl text-left text-xs text-emerald-800 flex items-start gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-            <p className="text-[11px] leading-relaxed font-semibold">{infoMessage}</p>
+          <h1 className="font-display text-[30px] font-extrabold tracking-tight leading-none text-white">
+            Joy<span className="bg-gradient-to-r from-pink-400 via-fuchsia-400 to-purple-400 bg-clip-text text-transparent">Earn</span>
+          </h1>
+          <p className="mt-2.5 text-[14px] font-medium text-slate-300/80 leading-snug">
+            {seniorMode
+              ? 'اپنے اکاؤنٹ تک رسائی کے لیے سائن ان کریں'
+              : 'Sign in to continue to your account'}
+          </p>
+        </div>
+
+        {/* Error feedback alert (shown only on failure) */}
+        {errorMessage && (
+          <div
+            role="alert"
+            className="mb-5 flex items-start gap-2.5 rounded-2xl border border-rose-500/35 bg-rose-950/55 px-3.5 py-3 text-left"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+            <p className="text-[12.5px] font-medium leading-relaxed text-rose-100">
+              {errorMessage}
+            </p>
           </div>
         )}
 
         {!showSignInForm ? (
-          /* Initial Login View: Exactly Two Buttons */
-          <div className="space-y-3 pt-1">
+          /* Initial Login View — STRICTLY TWO BUTTONS ONLY */
+          <div className="space-y-3.5">
+            <button
+              type="button"
+              onClick={handleOpenEmailSignIn}
+              disabled={isLoading}
+              className="w-full h-[54px] px-5 rounded-2xl bg-gradient-to-r from-pink-500 via-rose-500 to-purple-600 hover:from-pink-400 hover:via-rose-500 hover:to-purple-500 active:scale-[0.985] text-white font-semibold text-[15px] tracking-[0.01em] shadow-[0_12px_28px_-6px_rgba(236,72,153,0.5)] transition-all duration-150 flex items-center justify-center cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              Sign In
+            </button>
+
             <button
               type="button"
               onClick={handleGoogleContinue}
               disabled={isLoading}
-              className="w-full h-13 px-4 bg-white hover:bg-slate-50 text-slate-800 font-bold rounded-2xl border-2 border-slate-200 hover:border-slate-300 shadow-md tap-bounce flex items-center justify-center gap-3 transition-all disabled:opacity-70"
-              style={{ fontFamily: 'Roboto, -apple-system, sans-serif' }}
+              className="w-full h-[54px] px-5 rounded-2xl bg-white hover:bg-slate-100 active:scale-[0.985] text-slate-900 font-semibold text-[15px] tracking-[0.01em] shadow-[0_10px_24px_-8px_rgba(0,0,0,0.6)] border border-white/80 transition-all duration-150 flex items-center justify-center gap-3 cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed"
             >
-              {isLoading ? (
+              {loadingMethod === 'google' ? (
                 <>
-                  <RefreshCw className="w-4 h-4 animate-spin text-rose-600" />
-                  <span className="text-sm font-bold text-rose-600">Connecting with Google...</span>
+                  <span
+                    aria-hidden="true"
+                    className="h-4 w-4 rounded-full border-2 border-purple-600 border-t-transparent animate-spin shrink-0"
+                  />
+                  <span>Continue with Google</span>
                 </>
               ) : (
                 <>
-                  <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                     <path
                       fill="#4285F4"
                       d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
@@ -288,154 +273,83 @@ export const FirstOpenAuthScreen: React.FC<FirstOpenAuthScreenProps> = ({
                       d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
                     />
                   </svg>
-                  <span className="text-sm font-extrabold text-slate-800">
-                    Continue with Google
-                  </span>
+                  <span>Continue with Google</span>
                 </>
               )}
             </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                soundService.playClick();
-                setErrorMessage(null);
-                setInfoMessage(null);
-                setShowSignInForm(true);
-              }}
-              disabled={isLoading}
-              className="w-full h-12 px-4 bg-gradient-to-r from-rose-500 to-pink-600 hover:from-rose-600 hover:to-pink-700 text-white font-extrabold rounded-2xl shadow-md shadow-rose-500/25 tap-bounce flex items-center justify-center gap-2 text-sm transition-all disabled:opacity-70"
-            >
-              <LogIn className="w-4 h-4" />
-              <span>Sign In with Email</span>
-            </button>
           </div>
         ) : (
-          /* Real Firebase Email & Password Sign-In / Sign-Up Form */
-          <form onSubmit={handleSubmitEmailAuth} className="space-y-3 text-left pt-1">
+          /* Existing Account Email Sign-In Sub-View */
+          <form onSubmit={handleSubmitEmailAuth} className="space-y-4 text-left">
             <div className="flex items-center justify-between">
               <button
                 type="button"
+                disabled={isLoading}
                 onClick={() => {
                   soundService.playClick();
                   setShowSignInForm(false);
                   setErrorMessage(null);
-                  setInfoMessage(null);
                 }}
-                className="inline-flex items-center gap-1 text-xs font-bold text-slate-500 hover:text-slate-800 py-1"
+                className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
+                <ArrowLeft className="h-4 w-4" />
                 <span>Back</span>
               </button>
-              <div className="flex items-center gap-1 bg-slate-100 rounded-xl p-0.5 text-[11px] font-bold">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode('signin');
-                    setErrorMessage(null);
-                  }}
-                  className={`px-2.5 py-1 rounded-lg transition-colors ${
-                    authMode === 'signin' ? 'bg-white text-rose-600 shadow-xs' : 'text-slate-600'
-                  }`}
-                >
-                  Sign In
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode('signup');
-                    setErrorMessage(null);
-                  }}
-                  className={`px-2.5 py-1 rounded-lg transition-colors ${
-                    authMode === 'signup' ? 'bg-white text-rose-600 shadow-xs' : 'text-slate-600'
-                  }`}
-                >
-                  Create Account
-                </button>
-              </div>
+              <span className="text-xs font-semibold uppercase tracking-[0.12em] text-pink-300/90">
+                Account Sign In
+              </span>
             </div>
 
-            <div className="space-y-2.5">
-              {authMode === 'signup' && (
-                <input
-                  type="text"
-                  placeholder="Creator Name (e.g., Ayesha)"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  disabled={isLoading}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-semibold text-slate-800 placeholder-slate-400 focus:outline-hidden focus:border-rose-500 focus:bg-white transition-colors"
-                />
-              )}
-              <input
-                type="email"
-                required
-                placeholder="Email Address"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                disabled={isLoading}
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-semibold text-slate-800 placeholder-slate-400 focus:outline-hidden focus:border-rose-500 focus:bg-white transition-colors"
-              />
+            <div className="space-y-3">
               <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
-                  type={showPassword ? 'text' : 'password'}
+                  type="email"
                   required
-                  minLength={6}
-                  placeholder={authMode === 'signup' ? 'Create Password (min 6 chars)' : 'Password'}
+                  autoComplete="email"
+                  placeholder="Email Address"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  disabled={isLoading}
+                  className="w-full h-12 rounded-2xl border border-white/15 bg-[#131122] pl-10 pr-4 text-sm font-medium text-white placeholder-slate-400 focus:border-pink-400/70 focus:outline-hidden focus:ring-2 focus:ring-pink-500/25 transition-all disabled:opacity-60"
+                />
+              </div>
+
+              <div className="relative">
+                <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  placeholder="Password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   disabled={isLoading}
-                  className="w-full pl-9 pr-10 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-semibold text-slate-800 placeholder-slate-400 focus:outline-hidden focus:border-rose-500 focus:bg-white transition-colors"
+                  className="w-full h-12 rounded-2xl border border-white/15 bg-[#131122] pl-10 pr-4 text-sm font-medium text-white placeholder-slate-400 focus:border-pink-400/70 focus:outline-hidden focus:ring-2 focus:ring-pink-500/25 transition-all disabled:opacity-60"
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((p) => !p)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
               </div>
             </div>
-
-            {authMode === 'signin' && (
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  disabled={isLoading}
-                  onClick={handleForgotPassword}
-                  className="text-[11px] font-bold text-rose-600 hover:text-rose-700"
-                >
-                  Forgot Password?
-                </button>
-              </div>
-            )}
 
             <button
               type="submit"
               disabled={isLoading}
-              className="w-full h-12 bg-gradient-to-r from-rose-500 to-pink-600 hover:from-rose-600 hover:to-pink-700 text-white font-extrabold rounded-2xl text-sm shadow-md shadow-rose-500/25 tap-bounce flex items-center justify-center gap-2 transition-all disabled:opacity-70"
+              className="w-full h-[52px] rounded-2xl bg-gradient-to-r from-pink-500 via-rose-500 to-purple-600 hover:from-pink-400 hover:via-rose-500 hover:to-purple-500 active:scale-[0.985] text-white font-semibold text-[15px] shadow-[0_12px_28px_-6px_rgba(236,72,153,0.5)] transition-all duration-150 flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              {isLoading ? (
+              {loadingMethod === 'email' ? (
                 <>
-                  <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>{authMode === 'signup' ? 'Creating Account...' : 'Signing In...'}</span>
-                </>
-              ) : authMode === 'signup' ? (
-                <>
-                  <UserPlus className="w-4 h-4" />
-                  <span>Create Verified Account</span>
+                  <span
+                    aria-hidden="true"
+                    className="h-4 w-4 rounded-full border-2 border-white border-t-transparent animate-spin shrink-0"
+                  />
+                  <span>Signing In...</span>
                 </>
               ) : (
-                <>
-                  <LogIn className="w-4 h-4" />
-                  <span>Sign In</span>
-                </>
+                <span>Sign In</span>
               )}
             </button>
           </form>
         )}
-      </div>
+      </main>
     </div>
   );
 };

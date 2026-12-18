@@ -69,6 +69,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
     private boolean appShellLoaded = false;
     private boolean mainFrameHttpError = false;
     private boolean customTabAuthLaunched = false;
+    private boolean deliveringNativeGoogleAuth = false;
     @Nullable
     private String pendingNativeGoogleAuthPayloadJson = null;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -683,8 +684,10 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
             for (String pair : pairs) {
                 int eqIdx = pair.indexOf('=');
                 if (eqIdx > 0) {
-                    String k = Uri.decode(pair.substring(0, eqIdx));
-                    String v = Uri.decode(pair.substring(eqIdx + 1));
+                    String rawK = pair.substring(0, eqIdx);
+                    String rawV = pair.substring(eqIdx + 1);
+                    String k = Uri.decode(rawK.replace('+', ' '));
+                    String v = Uri.decode(rawV.replace('+', ' '));
                     if (k != null && !k.isEmpty()) {
                         params.put(k, v != null ? v : "");
                     }
@@ -711,6 +714,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
                 payload.put("cancelled", true);
             }
             pendingNativeGoogleAuthPayloadJson = payload.toString();
+            deliveringNativeGoogleAuth = false;
             deliverPendingGoogleAuthToWeb();
         } catch (Exception ignored) {
         }
@@ -718,19 +722,23 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
 
     private void deliverPendingGoogleAuthToWeb() {
         final String payload = pendingNativeGoogleAuthPayloadJson;
-        if (payload == null || webView == null || isFinishing() || isDestroyed()) {
+        if (payload == null || deliveringNativeGoogleAuth || webView == null || isFinishing() || isDestroyed()) {
             return;
         }
+        deliveringNativeGoogleAuth = true;
         String js = "(function(){ if (typeof window.__joyearnOnNativeGoogleAuth === 'function') { window.__joyearnOnNativeGoogleAuth("
             + JSONObject.quote(payload)
             + "); return 'handled'; } return 'deferred'; })()";
         webView.post(() -> {
             if (webView != null && !isFinishing() && !isDestroyed()) {
                 webView.evaluateJavascript(js, value -> {
-                    if (value != null && value.contains("handled")) {
+                    deliveringNativeGoogleAuth = false;
+                    if (value != null && value.contains("handled") && payload.equals(pendingNativeGoogleAuthPayloadJson)) {
                         pendingNativeGoogleAuthPayloadJson = null;
                     }
                 });
+            } else {
+                deliveringNativeGoogleAuth = false;
             }
         });
     }
@@ -748,22 +756,30 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
                 : (APP_ORIGIN + "/?joyearn_oauth=android");
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
+                pendingNativeGoogleAuthPayloadJson = null;
+                deliveringNativeGoogleAuth = false;
+                customTabAuthLaunched = true;
+                Uri authUri = Uri.parse(targetUrl);
                 try {
-                    pendingNativeGoogleAuthPayloadJson = null;
-                    customTabAuthLaunched = true;
                     CustomTabsIntent customTabsIntent = new CustomTabsIntent.Builder()
                         .setShowTitle(true)
                         .build();
-                    customTabsIntent.launchUrl(JoyEarnWebViewActivity.this, Uri.parse(targetUrl));
+                    customTabsIntent.launchUrl(JoyEarnWebViewActivity.this, authUri);
                 } catch (Exception e) {
-                    customTabAuthLaunched = false;
                     try {
-                        JSONObject errPayload = new JSONObject();
-                        errPayload.put("errorCode", "auth/internal-error");
-                        errPayload.put("error", "Could not open secure Chrome sign-in browser.");
-                        pendingNativeGoogleAuthPayloadJson = errPayload.toString();
-                        deliverPendingGoogleAuthToWeb();
-                    } catch (Exception ignored) {
+                        Intent browserIntent = new Intent(Intent.ACTION_VIEW, authUri);
+                        browserIntent.addCategory(Intent.CATEGORY_BROWSABLE);
+                        startActivity(browserIntent);
+                    } catch (Exception fallbackErr) {
+                        customTabAuthLaunched = false;
+                        try {
+                            JSONObject errPayload = new JSONObject();
+                            errPayload.put("errorCode", "auth/internal-error");
+                            errPayload.put("error", "Could not open secure Chrome sign-in browser.");
+                            pendingNativeGoogleAuthPayloadJson = errPayload.toString();
+                            deliverPendingGoogleAuthToWeb();
+                        } catch (Exception ignored) {
+                        }
                     }
                 }
             });
@@ -775,6 +791,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         public String consumePendingAuthResult() {
             String payload = pendingNativeGoogleAuthPayloadJson;
             pendingNativeGoogleAuthPayloadJson = null;
+            deliveringNativeGoogleAuth = false;
             return payload;
         }
     }

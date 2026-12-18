@@ -35,7 +35,7 @@ import { WithdrawalRequest, WithdrawalStatus } from '../types';
 import { getConfiguredPointsPerDollar, WELCOME_BONUS_POINTS } from '../config/paymentConfig';
 import { calculatePayoutFee } from './monthlyPoolService';
 import { getLocalDateKey, getLocalMonthKey } from './learningStreakService';
-import { safeLog } from '../utils/safeLogger';
+import { redactSensitiveText, safeLog } from '../utils/safeLogger';
 
 export enum OperationType {
   CREATE = 'create',
@@ -70,15 +70,16 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
-  const errMsg = error instanceof Error ? error.message : String(error);
+  const errMsg = redactSensitiveText(error instanceof Error ? error.message : String(error));
+  const safePath = path ? redactSensitiveText(path) : null;
   const currentUser = auth.currentUser;
   const info: FirestoreErrorInfo = {
     error: errMsg.slice(0, 260),
     operationType,
-    path,
+    path: safePath,
     authInfo: {
-      userId: currentUser?.uid ?? null,
-      email: currentUser?.email ?? null,
+      userId: currentUser?.uid ? '[REDACTED_UID]' : null,
+      email: currentUser?.email ? '[REDACTED_EMAIL]' : null,
       emailVerified: currentUser?.emailVerified ?? null,
       isAnonymous: currentUser?.isAnonymous ?? null,
       tenantId: currentUser?.tenantId ?? null,
@@ -87,13 +88,13 @@ export function handleFirestoreError(
       providerInfo:
         currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
-          email: provider.email,
+          email: provider.email ? '[REDACTED_EMAIL]' : null,
         })) || [],
     },
   };
-  safeLog('Security', 'error', `Firestore ${operationType} failed on ${path || 'unknown'}`, {
+  safeLog('Security', 'error', `Firestore ${operationType} failed on ${safePath || 'unknown'}`, {
     operationType,
-    path: path || 'unknown',
+    path: safePath || 'unknown',
     error: info.error,
   });
   throw new Error(JSON.stringify(info));
@@ -113,7 +114,12 @@ type AtomicPointsTxHandler = (params: {
   displayName?: string | null;
   streakDays?: number;
   isOfflineReplay?: boolean;
-}) => Promise<{ status: string }>;
+}) => Promise<{
+  status: string;
+  errorClassification?: FirestoreErrorClassification;
+  errorCode?: string;
+  requiresReauth?: boolean;
+}>;
 
 let registeredAtomicPointsTxHandler: AtomicPointsTxHandler | null = null;
 
@@ -179,6 +185,23 @@ export const USER_TASKS_CACHE_TTL = 10 * 60 * 1000;  // 10 minutes for user's co
 let firestoreInstance: Firestore | null = null;
 let storageInstance: FirebaseStorage | null = null;
 let connectionTestRun = false;
+let connectionTestInFlight: Promise<{
+  online: boolean;
+  reason?: string;
+  code?: string;
+}> | null = null;
+let lastConnectionTestResult: {
+  online: boolean;
+  reason?: string;
+  code?: string;
+  checkedAt: number;
+} | null = null;
+const CONNECTION_HEALTHY_CACHE_TTL_MS = 30_000;
+
+let firestoreServiceBlockedUntil = 0;
+let firestoreServiceFailureCount = 0;
+let firestoreServiceFailureReason: string | null = null;
+let firestoreServiceLastWarnedAt = 0;
 
 function getOrInitFirebaseApp() {
   return firebaseApp;
@@ -192,7 +215,105 @@ export function getConfiguredDatabaseId(): string | undefined {
   return undefined;
 }
 
-function isPermissionOrAuthError(err: any): boolean {
+export function isServiceLevelFirestoreUnavailable(err: any): boolean {
+  if (!err) return false;
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || err || '').toLowerCase();
+  return (
+    msg.includes('permission denied on the service') ||
+    msg.includes('has not been used in project') ||
+    (msg.includes('firestore.googleapis.com') &&
+      (msg.includes('disabled') || msg.includes('denied') || msg.includes('access_denied'))) ||
+    (code === 'not-found' && (msg.includes('database') || msg.includes('does not exist')))
+  );
+}
+
+export function markFirestoreServiceUnavailable(
+  errOrReason?: unknown,
+  source: string = 'firestore'
+): { blockedUntil: number; failureCount: number; reason: string } {
+  firestoreServiceFailureCount = Math.min(10, firestoreServiceFailureCount + 1);
+  const backoffMs = Math.min(
+    300_000,
+    30_000 * Math.pow(2, Math.min(4, firestoreServiceFailureCount - 1))
+  );
+  firestoreServiceBlockedUntil = Date.now() + backoffMs;
+  const rawMsg =
+    errOrReason instanceof Error
+      ? errOrReason.message
+      : typeof errOrReason === 'string'
+        ? errOrReason
+        : 'Cloud Firestore service unavailable';
+  const reason = rawMsg.toLowerCase().includes('permission denied on the service')
+    ? `Cloud Firestore API/database is unavailable or disabled on project "${firebaseConfig.projectId}" (PERMISSION_DENIED on firestore.googleapis.com).`
+    : rawMsg.slice(0, 240);
+  firestoreServiceFailureReason = reason;
+  lastConnectionTestResult = {
+    online: false,
+    code: 'service-unavailable',
+    reason,
+    checkedAt: Date.now(),
+  };
+
+  const now = Date.now();
+  if (now - firestoreServiceLastWarnedAt >= 60_000) {
+    firestoreServiceLastWarnedAt = now;
+    safeLog('Security', 'warn', 'Firestore service circuit breaker opened after cloud error', {
+      source,
+      projectId: firebaseConfig.projectId,
+      databaseId: getConfiguredDatabaseId() || '(default)',
+      failureCount: firestoreServiceFailureCount,
+      retryInSec: Math.round(backoffMs * 0.001),
+    });
+  }
+
+  return {
+    blockedUntil: firestoreServiceBlockedUntil,
+    failureCount: firestoreServiceFailureCount,
+    reason,
+  };
+}
+
+export function clearFirestoreServiceUnavailable(): void {
+  firestoreServiceBlockedUntil = 0;
+  firestoreServiceFailureCount = 0;
+  firestoreServiceFailureReason = null;
+}
+
+export function isFirestoreServiceUnavailableBlocked(): boolean {
+  return Date.now() < firestoreServiceBlockedUntil;
+}
+
+export function getFirestoreServiceAvailabilityState(): {
+  blocked: boolean;
+  blockedUntil: number;
+  failureCount: number;
+  reason: string | null;
+} {
+  return {
+    blocked: isFirestoreServiceUnavailableBlocked(),
+    blockedUntil: firestoreServiceBlockedUntil,
+    failureCount: firestoreServiceFailureCount,
+    reason: firestoreServiceFailureReason,
+  };
+}
+
+export function resetFirestoreCircuitBreakerForTests(): void {
+  clearFirestoreServiceUnavailable();
+  lastConnectionTestResult = null;
+  connectionTestInFlight = null;
+  firestoreServiceLastWarnedAt = 0;
+}
+
+export type FirestoreErrorClassification =
+  | 'service_unavailable'
+  | 'permission_denied'
+  | 'unauthenticated'
+  | 'quota_exceeded'
+  | 'offline'
+  | 'transient_error';
+
+export function isPermissionOrAuthError(err: any): boolean {
   if (!err) return false;
   const code = String(err?.code || '').toLowerCase();
   const msg = String(err?.message || '').toLowerCase();
@@ -204,6 +325,37 @@ function isPermissionOrAuthError(err: any): boolean {
     msg.includes('missing or insufficient permissions') ||
     msg.includes('unauthenticated')
   );
+}
+
+export function classifyFirestoreError(err: any): FirestoreErrorClassification {
+  if (!err) return 'transient_error';
+  if (isServiceLevelFirestoreUnavailable(err)) {
+    return 'service_unavailable';
+  }
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || err || '').toLowerCase();
+  if (
+    code === 'permission-denied' ||
+    msg.includes('permission-denied') ||
+    msg.includes('permission_denied') ||
+    msg.includes('missing or insufficient permissions')
+  ) {
+    return 'permission_denied';
+  }
+  if (code === 'unauthenticated' || msg.includes('unauthenticated')) {
+    return 'unauthenticated';
+  }
+  if (isQuotaOrResourceExhausted(err)) {
+    return 'quota_exceeded';
+  }
+  if (
+    code === 'unavailable' ||
+    msg.includes('the client is offline') ||
+    msg === 'connectivity_timeout'
+  ) {
+    return 'offline';
+  }
+  return 'transient_error';
 }
 
 async function ensureAuthenticatedFirestoreUser(userId?: string | null): Promise<boolean> {
@@ -283,8 +435,10 @@ export function getFirebaseStorage(): FirebaseStorage | null {
 
 /**
  * Verifies real server connectivity to Firestore using getDocFromServer.
+ * Uses single-flight deduplication, healthy TTL caching, and a service-level circuit breaker
+ * so transient outages or disabled cloud APIs never spam repeated RPC failures.
  */
-export async function testFirestoreConnection(): Promise<{
+export async function testFirestoreConnection(options?: { force?: boolean }): Promise<{
   online: boolean;
   reason?: string;
   code?: string;
@@ -293,42 +447,89 @@ export async function testFirestoreConnection(): Promise<{
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { online: false, code: 'device-offline', reason: 'Device is offline.' };
   }
+
+  if (!options?.force) {
+    if (isFirestoreServiceUnavailableBlocked()) {
+      return {
+        online: false,
+        code: 'service-unavailable',
+        reason:
+          firestoreServiceFailureReason ||
+          `Cloud Firestore API/database is unavailable or disabled on project "${firebaseConfig.projectId}".`,
+      };
+    }
+    if (
+      lastConnectionTestResult &&
+      lastConnectionTestResult.online &&
+      Date.now() - lastConnectionTestResult.checkedAt < CONNECTION_HEALTHY_CACHE_TTL_MS
+    ) {
+      return { online: true };
+    }
+  }
+
+  if (connectionTestInFlight) {
+    return connectionTestInFlight;
+  }
+
   const db = firestoreInstance || getFirestoreDB();
   if (!db) {
     return { online: false, code: 'not-initialized', reason: 'Firestore is not initialized.' };
   }
-  try {
-    await Promise.race([
-      getDocFromServer(doc(db, 'test', 'connection')),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('connectivity_timeout')), 8000)
-      ),
-    ]);
-    return { online: true };
-  } catch (error: any) {
-    const code = String(error?.code || '');
-    const msg = error instanceof Error ? error.message : String(error);
-    if (code === 'permission-denied' || msg.includes('Permission denied on the service')) {
-      const reason = msg.includes('Permission denied on the service')
-        ? `Cloud Firestore API/database is unavailable or disabled on project "${firebaseConfig.projectId}" (PERMISSION_DENIED on firestore.googleapis.com).`
-        : msg;
-      safeLog('Security', 'warn', 'Firestore server check denied by service or rules', {
-        code: code || 'permission-denied',
-        projectId: firebaseConfig.projectId,
-        databaseId: getConfiguredDatabaseId() || '(default)',
-      });
-      return { online: false, code: code || 'permission-denied', reason };
+
+  connectionTestInFlight = (async () => {
+    try {
+      await Promise.race([
+        getDocFromServer(doc(db, 'test', 'connection')),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('connectivity_timeout')), 8000)
+        ),
+      ]);
+      clearFirestoreServiceUnavailable();
+      lastConnectionTestResult = { online: true, checkedAt: Date.now() };
+      return { online: true };
+    } catch (error: any) {
+      const code = String(error?.code || '');
+      const msg = error instanceof Error ? error.message : String(error);
+      if (isServiceLevelFirestoreUnavailable(error)) {
+        const opened = markFirestoreServiceUnavailable(error, 'testFirestoreConnection');
+        return { online: false, code: code || 'service-unavailable', reason: opened.reason };
+      }
+      if (code === 'permission-denied') {
+        const res = {
+          online: false,
+          code: 'permission-denied',
+          reason: msg,
+        };
+        lastConnectionTestResult = { ...res, checkedAt: Date.now() };
+        safeLog('Security', 'warn', 'Firestore server check denied by rules', {
+          code: 'permission-denied',
+          projectId: firebaseConfig.projectId,
+          databaseId: getConfiguredDatabaseId() || '(default)',
+        });
+        return res;
+      }
+      if (code === 'not-found') {
+        const opened = markFirestoreServiceUnavailable(
+          `Firestore database "${getConfiguredDatabaseId() || '(default)'}" was not found for project "${firebaseConfig.projectId}".`,
+          'testFirestoreConnection'
+        );
+        return { online: false, code: 'not-found', reason: opened.reason };
+      }
+      if (msg.includes('the client is offline') || code === 'unavailable' || msg === 'connectivity_timeout') {
+        safeLog('Security', 'info', 'Firestore connectivity check offline/unavailable; using local cache until cloud channel is reachable');
+        const res = { online: false, code: code || 'unavailable', reason: msg };
+        lastConnectionTestResult = { ...res, checkedAt: Date.now() };
+        return res;
+      }
+      const res = { online: false, code: code || 'unknown', reason: msg };
+      lastConnectionTestResult = { ...res, checkedAt: Date.now() };
+      return res;
+    } finally {
+      connectionTestInFlight = null;
     }
-    if (code === 'not-found') {
-      const reason = `Firestore database "${getConfiguredDatabaseId() || '(default)'}" was not found for project "${firebaseConfig.projectId}".`;
-      return { online: false, code: 'not-found', reason };
-    }
-    if (msg.includes('the client is offline') || code === 'unavailable' || msg === 'connectivity_timeout') {
-      safeLog('Security', 'info', 'Firestore connectivity check offline/unavailable; using local cache until cloud channel is reachable');
-      return { online: false, code: code || 'unavailable', reason: msg };
-    }
-    return { online: false, code: code || 'unknown', reason: msg };
-  }
+  })();
+
+  return connectionTestInFlight;
 }
 
 /**
@@ -404,7 +605,10 @@ export interface OfflineQueuedWrite {
   retryCount?: number;
   lastErrorCode?: string;
   requiresReauth?: boolean;
+  nextRetryAt?: number;
 }
+
+let flushQueueInFlight: Promise<{ synced: number; remaining: number }> | null = null;
 
 export function queueWriteLocally(action: OfflineQueuedWrite): void {
   try {
@@ -437,187 +641,349 @@ export function getPendingWriteQueueCount(): number {
   }
 }
 
+function computeNextRetryTimestamp(retryCount: number): number {
+  const backoffMs = Math.min(300_000, 15_000 * Math.pow(2, Math.min(4, Math.max(0, retryCount))));
+  return Date.now() + backoffMs;
+}
+
 /**
  * Safely flushes queued offline writes to Firestore when connectivity returns.
+ * Uses single-flight locking, circuit-breaker gating, and exponential backoff.
  * Never processes offline withdrawals (withdrawals strictly require live server verification).
  */
-export async function flushOfflineWriteQueue(): Promise<{ synced: number; remaining: number }> {
+async function probeUserFirestoreReadPermission(
+  db: Firestore,
+  uid: string
+): Promise<'granted' | 'denied' | 'service_unavailable' | 'offline'> {
+  try {
+    await getFreshFirebaseIdToken(true).catch(() => null);
+    await getDocFromServer(doc(db, 'users', uid));
+    clearFirestoreServiceUnavailable();
+    return 'granted';
+  } catch (err: any) {
+    const cls = classifyFirestoreError(err);
+    if (cls === 'service_unavailable') {
+      markFirestoreServiceUnavailable(err, 'probeUserFirestoreReadPermission');
+      return 'service_unavailable';
+    }
+    if (cls === 'permission_denied' || cls === 'unauthenticated') {
+      return 'denied';
+    }
+    return 'offline';
+  }
+}
+
+export async function flushOfflineWriteQueue(options?: {
+  respectBackoff?: boolean;
+  forcePermissionRetry?: boolean;
+  permissionProbe?: (uid: string) => Promise<'granted' | 'denied' | 'service_unavailable' | 'offline'>;
+}): Promise<{ synced: number; remaining: number }> {
   if (typeof window === 'undefined') return { synced: 0, remaining: 0 };
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { synced: 0, remaining: getPendingWriteQueueCount() };
   }
+  if (isFirestoreServiceUnavailableBlocked()) {
+    return { synced: 0, remaining: getPendingWriteQueueCount() };
+  }
+  if (flushQueueInFlight) {
+    return flushQueueInFlight;
+  }
+
   const db = getFirestoreDB();
   if (!db) return { synced: 0, remaining: getPendingWriteQueueCount() };
 
-  let queue: OfflineQueuedWrite[] = [];
-  try {
-    queue = JSON.parse(localStorage.getItem('joyearn_pending_write_queue') || '[]');
-  } catch {
-    return { synced: 0, remaining: 0 };
-  }
-  if (!Array.isArray(queue) || queue.length === 0) return { synced: 0, remaining: 0 };
+  flushQueueInFlight = (async () => {
+    let queue: OfflineQueuedWrite[] = [];
+    try {
+      queue = JSON.parse(localStorage.getItem('joyearn_pending_write_queue') || '[]');
+    } catch {
+      return { synced: 0, remaining: 0 };
+    }
+    if (!Array.isArray(queue) || queue.length === 0) return { synced: 0, remaining: 0 };
 
-  const remaining: OfflineQueuedWrite[] = [];
-  let synced = 0;
+    const remaining: OfflineQueuedWrite[] = [];
+    const reconciledUids = new Set<string>();
+    const reconciledTxIds: string[] = [];
+    const permissionProbeByUid = new Map<string, 'granted' | 'denied' | 'service_unavailable' | 'offline'>();
+    let synced = 0;
+    let circuitOpenedMidBatch = false;
 
-  for (const item of queue) {
-    const targetUid = item.payload?.uid || item.payload?.userId;
-    const isReauthBlocked = Boolean(item.requiresReauth || item.payload?.requiresReauth);
-    const retries = typeof item.retryCount === 'number' ? item.retryCount : 0;
+    for (const item of queue) {
+      if (circuitOpenedMidBatch || isFirestoreServiceUnavailableBlocked()) {
+        remaining.push(item);
+        continue;
+      }
 
-    // Stop blind infinite permission-denied retries unless a valid matching Firebase session exists
-    if ((isReauthBlocked || retries >= 3) && !(await ensureAuthenticatedFirestoreUser(targetUid))) {
-      remaining.push(item);
-      continue;
+      const targetUid = item.payload?.uid || item.payload?.userId;
+      const isReauthBlocked = Boolean(
+        item.requiresReauth ||
+          item.payload?.requiresReauth ||
+          item.lastErrorCode === 'permission-denied'
+      );
+      const retries = typeof item.retryCount === 'number' ? item.retryCount : 0;
+
+      // Respect per-item exponential backoff during background/periodic flushes
+      if (
+        options?.respectBackoff &&
+        typeof item.nextRetryAt === 'number' &&
+        Date.now() < item.nextRetryAt
+      ) {
+        remaining.push(item);
+        continue;
+      }
+
+      // Stop blind permission-denied loops without an active matching Firebase Auth session
+      if ((isReauthBlocked || retries >= 3) && !(await ensureAuthenticatedFirestoreUser(targetUid))) {
+        remaining.push(item);
+        continue;
+      }
+
+      // For items previously blocked by permission-denied, verify permission is actually restored before replaying writes
+      if (isReauthBlocked && targetUid && !options?.forcePermissionRetry) {
+        let probeStatus = permissionProbeByUid.get(targetUid);
+        if (!probeStatus) {
+          probeStatus = options?.permissionProbe
+            ? await options.permissionProbe(targetUid)
+            : await probeUserFirestoreReadPermission(db, targetUid);
+          permissionProbeByUid.set(targetUid, probeStatus);
+        }
+        if (probeStatus === 'service_unavailable') {
+          circuitOpenedMidBatch = true;
+          remaining.push({
+            ...item,
+            lastErrorCode: 'service-unavailable',
+            nextRetryAt: computeNextRetryTimestamp(retries),
+          });
+          continue;
+        }
+        if (probeStatus !== 'granted') {
+          remaining.push({
+            ...item,
+            lastErrorCode: probeStatus === 'denied' ? 'permission-denied' : item.lastErrorCode,
+            requiresReauth: probeStatus === 'denied' ? true : item.requiresReauth,
+            nextRetryAt: computeNextRetryTimestamp(retries),
+          });
+          continue;
+        }
+      }
+
+      try {
+        if (item.type === 'syncUserData' && item.payload?.uid) {
+          if (!(await ensureAuthenticatedFirestoreUser(item.payload.uid))) {
+            remaining.push(item);
+            continue;
+          }
+          const ok = await syncUserDataToCloud(item.payload.uid, item.payload.data || {});
+          if (ok) synced++;
+          else {
+            remaining.push({
+              ...item,
+              retryCount: retries + 1,
+              nextRetryAt: computeNextRetryTimestamp(retries),
+            });
+            if (isFirestoreServiceUnavailableBlocked()) {
+              circuitOpenedMidBatch = true;
+            }
+          }
+        } else if (item.type === 'recordTask' && item.payload?.userId && item.payload?.taskId) {
+          if (!(await ensureAuthenticatedFirestoreUser(item.payload.userId))) {
+            if (item.payload.userId !== 'guest' && item.payload.userId !== 'device_user') {
+              remaining.push(item);
+            }
+            continue;
+          }
+          const taskRecordId = `${item.payload.taskId}_${item.payload.dateStr}`;
+          const taskRef = doc(db, 'users', item.payload.userId, 'completed_tasks', taskRecordId);
+          await setDoc(taskRef, {
+            userId: item.payload.userId,
+            taskId: item.payload.taskId,
+            date: item.payload.dateStr,
+            completedAt: new Date(item.timestamp || Date.now()).toISOString(),
+          });
+          clearFirestoreServiceUnavailable();
+          synced++;
+        } else if (item.type === 'recordDailySummary' && item.payload?.userId && item.payload?.dateStr) {
+          if (!(await ensureAuthenticatedFirestoreUser(item.payload.userId))) {
+            if (item.payload.userId !== 'guest' && item.payload.userId !== 'device_user') {
+              remaining.push(item);
+            }
+            continue;
+          }
+          const summaryDocRef = doc(db, 'users', item.payload.userId, 'daily_summaries', item.payload.dateStr);
+          await setDoc(
+            summaryDocRef,
+            {
+              userId: item.payload.userId,
+              date: item.payload.dateStr,
+              completedTasks: Array.isArray(item.payload.completedTasks) ? item.payload.completedTasks : [],
+              is100Percent: Boolean(item.payload.is100Percent),
+              points: typeof item.payload.points === 'number' ? item.payload.points : 0,
+              updatedAt: new Date(item.timestamp || Date.now()).toISOString(),
+            },
+            { merge: true }
+          );
+          clearFirestoreServiceUnavailable();
+          synced++;
+        } else if (item.type === 'claimWelcomeBonus' && item.payload?.uid) {
+          if (!(await ensureAuthenticatedFirestoreUser(item.payload.uid))) {
+            remaining.push(item);
+            continue;
+          }
+          await claimWelcomeBonusInFirestore(item.payload.uid, item.payload.email || null, item.payload.displayName || null);
+          synced++;
+        } else if (item.type === 'syncLearningStreak' && item.payload?.uid) {
+          if (!(await ensureAuthenticatedFirestoreUser(item.payload.uid))) {
+            remaining.push(item);
+            continue;
+          }
+          const streakRef = doc(db, 'users', item.payload.uid, 'learning_streak', 'state');
+          const existingSnap = await getDoc(streakRef);
+          const existingData = existingSnap.exists() ? existingSnap.data() : {};
+          const cloudDates: string[] = Array.isArray(existingData.completedDates) ? existingData.completedDates : [];
+          const queuedDates: string[] = Array.isArray(item.payload.completedDates) ? item.payload.completedDates : [];
+          const mergedDates = Array.from(new Set([...cloudDates, ...queuedDates])).sort();
+          const cloudBest = typeof existingData.bestStreak === 'number' ? existingData.bestStreak : 0;
+          const queuedBest = typeof item.payload.bestStreak === 'number' ? item.payload.bestStreak : 0;
+          const cloudMilestones: number[] = Array.isArray(existingData.claimedMilestones) ? existingData.claimedMilestones : [];
+          const queuedMilestones: number[] = Array.isArray(item.payload.claimedMilestones) ? item.payload.claimedMilestones : [];
+          const mergedMilestones = Array.from(new Set([...cloudMilestones, ...queuedMilestones])).sort((a, b) => a - b);
+
+          await setDoc(
+            streakRef,
+            {
+              uid: item.payload.uid,
+              completedDates: mergedDates,
+              bestStreak: Math.max(cloudBest, queuedBest),
+              claimedMilestones: mergedMilestones,
+              lastCompletedDate: mergedDates.length > 0 ? mergedDates[mergedDates.length - 1] : null,
+              lastActivityLabel: item.payload.lastActivityLabel || existingData.lastActivityLabel || 'Daily Learning',
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          );
+          clearFirestoreServiceUnavailable();
+          synced++;
+        } else if (item.type === 'syncNotificationPreferences' && item.payload?.uid && item.payload?.prefs) {
+          if (!(await ensureAuthenticatedFirestoreUser(item.payload.uid))) {
+            remaining.push(item);
+            continue;
+          }
+          const prefRef = doc(db, 'users', item.payload.uid, 'notification_settings', 'preferences');
+          await setDoc(
+            prefRef,
+            {
+              ...item.payload.prefs,
+              uid: item.payload.uid,
+              updatedAt: item.payload.prefs.updatedAt || new Date().toISOString(),
+            },
+            { merge: true }
+          );
+          clearFirestoreServiceUnavailable();
+          synced++;
+        } else if (item.type === 'atomicPointsTx' && item.payload?.uid && item.payload?.txId) {
+          if (!registeredAtomicPointsTxHandler) {
+            remaining.push(item);
+            continue;
+          }
+          const res = await registeredAtomicPointsTxHandler({
+            uid: item.payload.uid,
+            txId: item.payload.txId,
+            pointsDelta: item.payload.pointsDelta,
+            reason: item.payload.reason || 'Offline reward sync',
+            activityRef: item.payload.activityRef || 'offline_sync',
+            category: item.payload.category,
+            sdkVerified: item.payload.sdkVerified,
+            adStatus: item.payload.adStatus,
+            adFormat: item.payload.adFormat,
+            email: item.payload.email || null,
+            displayName: item.payload.displayName || null,
+            streakDays: item.payload.streakDays,
+            isOfflineReplay: true,
+          });
+          if (res.status === 'committed' || res.status === 'duplicate' || res.status === 'rejected') {
+            synced++;
+            if (res.status === 'committed' || res.status === 'duplicate') {
+              reconciledUids.add(item.payload.uid);
+              reconciledTxIds.push(item.payload.txId);
+            }
+          } else if (res.status === 'queued_offline') {
+            const isServiceErr =
+              res.errorClassification === 'service_unavailable' ||
+              (!res.errorClassification && isFirestoreServiceUnavailableBlocked());
+            const isPermErr =
+              res.errorClassification === 'permission_denied' ||
+              res.errorClassification === 'unauthenticated' ||
+              res.errorCode === 'permission-denied' ||
+              Boolean(res.requiresReauth);
+            if (isServiceErr) {
+              circuitOpenedMidBatch = true;
+            }
+            remaining.push({
+              ...item,
+              retryCount: retries + 1,
+              lastErrorCode: isServiceErr
+                ? 'service-unavailable'
+                : isPermErr
+                  ? 'permission-denied'
+                  : res.errorCode || item.lastErrorCode,
+              requiresReauth: isPermErr ? true : Boolean(item.requiresReauth),
+              nextRetryAt: computeNextRetryTimestamp(retries),
+            });
+          }
+        } else if (item.type === 'submitWithdrawal') {
+          // Security rule: never auto-submit offline withdrawals without live user confirmation
+          continue;
+        }
+      } catch (err: any) {
+        const cls = classifyFirestoreError(err);
+        const serviceErr = cls === 'service_unavailable';
+        if (serviceErr) {
+          markFirestoreServiceUnavailable(err, 'flushOfflineWriteQueue');
+          circuitOpenedMidBatch = true;
+        }
+        const denied = cls === 'permission_denied' || cls === 'unauthenticated';
+        remaining.push({
+          ...item,
+          retryCount: retries + 1,
+          lastErrorCode: serviceErr
+            ? 'service-unavailable'
+            : denied
+              ? 'permission-denied'
+              : String(err?.code || 'error'),
+          requiresReauth: denied ? true : item.requiresReauth,
+          nextRetryAt: computeNextRetryTimestamp(retries),
+        });
+      }
     }
 
     try {
-      if (item.type === 'syncUserData' && item.payload?.uid) {
-        if (!(await ensureAuthenticatedFirestoreUser(item.payload.uid))) {
-          remaining.push(item);
-          continue;
-        }
-        const ok = await syncUserDataToCloud(item.payload.uid, item.payload.data || {});
-        if (ok) synced++;
-        else remaining.push({ ...item, retryCount: retries + 1 });
-      } else if (item.type === 'recordTask' && item.payload?.userId && item.payload?.taskId) {
-        if (!(await ensureAuthenticatedFirestoreUser(item.payload.userId))) {
-          if (item.payload.userId !== 'guest' && item.payload.userId !== 'device_user') {
-            remaining.push(item);
-          }
-          continue;
-        }
-        const taskRecordId = `${item.payload.taskId}_${item.payload.dateStr}`;
-        const taskRef = doc(db, 'users', item.payload.userId, 'completed_tasks', taskRecordId);
-        await setDoc(taskRef, {
-          userId: item.payload.userId,
-          taskId: item.payload.taskId,
-          date: item.payload.dateStr,
-          completedAt: new Date(item.timestamp || Date.now()).toISOString(),
-        });
-        synced++;
-      } else if (item.type === 'recordDailySummary' && item.payload?.userId && item.payload?.dateStr) {
-        if (!(await ensureAuthenticatedFirestoreUser(item.payload.userId))) {
-          if (item.payload.userId !== 'guest' && item.payload.userId !== 'device_user') {
-            remaining.push(item);
-          }
-          continue;
-        }
-        const summaryDocRef = doc(db, 'users', item.payload.userId, 'daily_summaries', item.payload.dateStr);
-        await setDoc(
-          summaryDocRef,
-          {
-            userId: item.payload.userId,
-            date: item.payload.dateStr,
-            completedTasks: Array.isArray(item.payload.completedTasks) ? item.payload.completedTasks : [],
-            is100Percent: Boolean(item.payload.is100Percent),
-            points: typeof item.payload.points === 'number' ? item.payload.points : 0,
-            updatedAt: new Date(item.timestamp || Date.now()).toISOString(),
-          },
-          { merge: true }
-        );
-        synced++;
-      } else if (item.type === 'claimWelcomeBonus' && item.payload?.uid) {
-        if (!(await ensureAuthenticatedFirestoreUser(item.payload.uid))) {
-          remaining.push(item);
-          continue;
-        }
-        await claimWelcomeBonusInFirestore(item.payload.uid, item.payload.email || null, item.payload.displayName || null);
-        synced++;
-      } else if (item.type === 'syncLearningStreak' && item.payload?.uid) {
-        if (!(await ensureAuthenticatedFirestoreUser(item.payload.uid))) {
-          remaining.push(item);
-          continue;
-        }
-        const streakRef = doc(db, 'users', item.payload.uid, 'learning_streak', 'state');
-        const existingSnap = await getDoc(streakRef);
-        const existingData = existingSnap.exists() ? existingSnap.data() : {};
-        const cloudDates: string[] = Array.isArray(existingData.completedDates) ? existingData.completedDates : [];
-        const queuedDates: string[] = Array.isArray(item.payload.completedDates) ? item.payload.completedDates : [];
-        const mergedDates = Array.from(new Set([...cloudDates, ...queuedDates])).sort();
-        const cloudBest = typeof existingData.bestStreak === 'number' ? existingData.bestStreak : 0;
-        const queuedBest = typeof item.payload.bestStreak === 'number' ? item.payload.bestStreak : 0;
-        const cloudMilestones: number[] = Array.isArray(existingData.claimedMilestones) ? existingData.claimedMilestones : [];
-        const queuedMilestones: number[] = Array.isArray(item.payload.claimedMilestones) ? item.payload.claimedMilestones : [];
-        const mergedMilestones = Array.from(new Set([...cloudMilestones, ...queuedMilestones])).sort((a, b) => a - b);
+      localStorage.setItem('joyearn_pending_write_queue', JSON.stringify(remaining));
+    } catch {}
 
-        await setDoc(
-          streakRef,
-          {
-            uid: item.payload.uid,
-            completedDates: mergedDates,
-            bestStreak: Math.max(cloudBest, queuedBest),
-            claimedMilestones: mergedMilestones,
-            lastCompletedDate: mergedDates.length > 0 ? mergedDates[mergedDates.length - 1] : null,
-            lastActivityLabel: item.payload.lastActivityLabel || existingData.lastActivityLabel || 'Daily Learning',
-            updatedAt: new Date().toISOString(),
+    if (
+      reconciledUids.size > 0 &&
+      typeof window !== 'undefined' &&
+      typeof window.dispatchEvent === 'function' &&
+      typeof CustomEvent !== 'undefined'
+    ) {
+      window.dispatchEvent(
+        new CustomEvent('joyearn_wallet_queue_reconciled', {
+          detail: {
+            uids: Array.from(reconciledUids),
+            txIds: reconciledTxIds,
+            syncedCount: synced,
+            remainingCount: remaining.length,
           },
-          { merge: true }
-        );
-        synced++;
-      } else if (item.type === 'syncNotificationPreferences' && item.payload?.uid && item.payload?.prefs) {
-        if (!(await ensureAuthenticatedFirestoreUser(item.payload.uid))) {
-          remaining.push(item);
-          continue;
-        }
-        const prefRef = doc(db, 'users', item.payload.uid, 'notification_settings', 'preferences');
-        await setDoc(
-          prefRef,
-          {
-            ...item.payload.prefs,
-            uid: item.payload.uid,
-            updatedAt: item.payload.prefs.updatedAt || new Date().toISOString(),
-          },
-          { merge: true }
-        );
-        synced++;
-      } else if (item.type === 'atomicPointsTx' && item.payload?.uid && item.payload?.txId) {
-        if (!registeredAtomicPointsTxHandler) {
-          remaining.push(item);
-          continue;
-        }
-        const res = await registeredAtomicPointsTxHandler({
-          uid: item.payload.uid,
-          txId: item.payload.txId,
-          pointsDelta: item.payload.pointsDelta,
-          reason: item.payload.reason || 'Offline reward sync',
-          activityRef: item.payload.activityRef || 'offline_sync',
-          category: item.payload.category,
-          sdkVerified: item.payload.sdkVerified,
-          adStatus: item.payload.adStatus,
-          adFormat: item.payload.adFormat,
-          email: item.payload.email || null,
-          displayName: item.payload.displayName || null,
-          streakDays: item.payload.streakDays,
-          isOfflineReplay: true,
-        });
-        if (res.status === 'committed' || res.status === 'duplicate' || res.status === 'rejected') {
-          synced++;
-        } else if (res.status === 'queued_offline') {
-          remaining.push({
-            ...item,
-            retryCount: retries + 1,
-          });
-        }
-      } else if (item.type === 'submitWithdrawal') {
-        // Security rule: never auto-submit offline withdrawals without live user confirmation
-        continue;
-      }
-    } catch (err: any) {
-      const denied = isPermissionOrAuthError(err);
-      remaining.push({
-        ...item,
-        retryCount: retries + 1,
-        lastErrorCode: denied ? 'permission-denied' : String(err?.code || 'error'),
-        requiresReauth: denied ? true : item.requiresReauth,
-      });
+        })
+      );
     }
-  }
 
-  try {
-    localStorage.setItem('joyearn_pending_write_queue', JSON.stringify(remaining));
-  } catch {}
-  return { synced, remaining: remaining.length };
+    return { synced, remaining: remaining.length };
+  })().finally(() => {
+    flushQueueInFlight = null;
+  });
+
+  return flushQueueInFlight;
 }
 
 export interface UserCloudData {
@@ -649,12 +1015,13 @@ export async function checkWelcomeBonusClaimed(uid: string): Promise<boolean> {
     if (local === 'true') return true;
   } catch {}
 
-  // 2. One-time check in Firestore user doc (only when Firebase Auth UID is verified)
+  // 2. One-time check in Firestore user doc (only when Firebase Auth UID is verified and service available)
   const db = getFirestoreDB();
-  if (db && (await ensureAuthenticatedFirestoreUser(uid))) {
+  if (db && !isFirestoreServiceUnavailableBlocked() && (await ensureAuthenticatedFirestoreUser(uid))) {
     try {
       const userRef = doc(db, 'users', uid);
       const snap = await getDoc(userRef);
+      clearFirestoreServiceUnavailable();
       if (snap.exists()) {
         const data = snap.data();
         if (data?.welcomeBonusClaimed === true) {
@@ -669,11 +1036,18 @@ export async function checkWelcomeBonusClaimed(uid: string): Promise<boolean> {
         localStorage.setItem(`joyearn_auth_bonus_${uid}`, 'true');
         return true;
       }
-    } catch (err) {
-      if (isQuotaOrResourceExhausted(err)) {
+    } catch (err: any) {
+      const cls = classifyFirestoreError(err);
+      if (cls === 'service_unavailable') {
+        markFirestoreServiceUnavailable(err, 'checkWelcomeBonusClaimed');
+      } else if (cls === 'quota_exceeded') {
         notifyServerBusy();
+      } else {
+        safeLog('Firestore', 'warn', 'Welcome bonus check deferred to local state', {
+          classification: cls,
+          code: err?.code || 'unknown',
+        });
       }
-      console.warn('Error checking welcome bonus in Firestore, using local state:', err);
     }
   }
 
@@ -699,7 +1073,11 @@ export async function claimWelcomeBonusInFirestore(
     localStorage.setItem(`joyearn_auth_bonus_${uid}`, 'true');
   } catch {}
 
-  if (!canPerformFirestoreWrite(uid) || !(await ensureAuthenticatedFirestoreUser(uid))) {
+  if (
+    isFirestoreServiceUnavailableBlocked() ||
+    !canPerformFirestoreWrite(uid) ||
+    !(await ensureAuthenticatedFirestoreUser(uid))
+  ) {
     queueWriteLocally({ type: 'claimWelcomeBonus', payload: { uid, email, displayName }, timestamp: Date.now() });
     return { success: true, alreadyClaimed: false };
   }
@@ -734,14 +1112,29 @@ export async function claimWelcomeBonusInFirestore(
       });
 
       await batch.commit();
+      clearFirestoreServiceUnavailable();
       incrementDailyWriteCount(uid);
       return { success: true, alreadyClaimed: false };
-    } catch (err) {
-      if (isQuotaOrResourceExhausted(err)) {
+    } catch (err: any) {
+      const cls = classifyFirestoreError(err);
+      const denied = cls === 'permission_denied' || cls === 'unauthenticated';
+      if (cls === 'service_unavailable') {
+        markFirestoreServiceUnavailable(err, 'claimWelcomeBonusInFirestore');
+      } else if (cls === 'quota_exceeded') {
         notifyServerBusy();
-        queueWriteLocally({ type: 'claimWelcomeBonus', payload: { uid, email, displayName }, timestamp: Date.now() });
+      } else {
+        safeLog('Firestore', 'warn', 'Welcome bonus sync queued locally', {
+          classification: cls,
+          code: err?.code || 'unknown',
+        });
       }
-      console.warn('Firestore welcome bonus sync notice, saved locally:', err);
+      queueWriteLocally({
+        type: 'claimWelcomeBonus',
+        payload: { uid, email, displayName },
+        timestamp: Date.now(),
+        lastErrorCode: cls === 'service_unavailable' ? 'service-unavailable' : denied ? 'permission-denied' : String(err?.code || 'error'),
+        requiresReauth: denied,
+      });
       return { success: true, alreadyClaimed: false };
     }
   }
@@ -774,7 +1167,12 @@ export async function recordPermanentRewardTransaction(
     localStorage.setItem(ledgerKey, JSON.stringify(seen));
   } catch {}
 
-  if (!uid || uid === 'guest' || !(await ensureAuthenticatedFirestoreUser(uid))) {
+  if (
+    !uid ||
+    uid === 'guest' ||
+    isFirestoreServiceUnavailableBlocked() ||
+    !(await ensureAuthenticatedFirestoreUser(uid))
+  ) {
     return { recorded: true, alreadyClaimed: false };
   }
 
@@ -798,9 +1196,14 @@ export async function recordPermanentRewardTransaction(
         });
         return { recorded: true, alreadyClaimed: false };
       });
+      clearFirestoreServiceUnavailable();
       return result;
     } catch (err) {
-      if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
+      if (isServiceLevelFirestoreUnavailable(err)) {
+        markFirestoreServiceUnavailable(err, 'recordPermanentRewardTransaction');
+      } else if (isQuotaOrResourceExhausted(err)) {
+        notifyServerBusy();
+      }
       // Keep local duplicate guard active if offline
       return { recorded: true, alreadyClaimed: false };
     }
@@ -844,8 +1247,17 @@ export async function syncUserDataToCloud(
 
   if (!uid) return false;
 
-  if (!canPerformFirestoreWrite(uid) || !(await ensureAuthenticatedFirestoreUser(uid))) {
-    queueWriteLocally({ type: 'syncUserData', payload: { uid, data: cloudPayload }, timestamp: Date.now() });
+  if (
+    isFirestoreServiceUnavailableBlocked() ||
+    !canPerformFirestoreWrite(uid) ||
+    !(await ensureAuthenticatedFirestoreUser(uid))
+  ) {
+    queueWriteLocally({
+      type: 'syncUserData',
+      payload: { uid, data: cloudPayload },
+      timestamp: Date.now(),
+      lastErrorCode: isFirestoreServiceUnavailableBlocked() ? 'service-unavailable' : undefined,
+    });
     return false;
   }
 
@@ -910,13 +1322,19 @@ export async function syncUserDataToCloud(
       try {
         finalMerged = await executeSyncTx();
       } catch (firstErr: any) {
-        if (isPermissionOrAuthError(firstErr) && auth.currentUser?.uid === uid && (await getFreshFirebaseIdToken(true).catch(() => null))) {
+        if (
+          !isServiceLevelFirestoreUnavailable(firstErr) &&
+          isPermissionOrAuthError(firstErr) &&
+          auth.currentUser?.uid === uid &&
+          (await getFreshFirebaseIdToken(true).catch(() => null))
+        ) {
           finalMerged = await executeSyncTx();
         } else {
           throw firstErr;
         }
       }
 
+      clearFirestoreServiceUnavailable();
       incrementDailyWriteCount(uid);
       try {
         localStorage.setItem(cacheKey, JSON.stringify({ ...finalMerged, localDirty: false }));
@@ -924,18 +1342,30 @@ export async function syncUserDataToCloud(
       } catch {}
       return true;
     } catch (err: any) {
-      if (isQuotaOrResourceExhausted(err)) {
+      const cls = classifyFirestoreError(err);
+      const serviceErr = cls === 'service_unavailable';
+      const denied = cls === 'permission_denied' || cls === 'unauthenticated';
+      if (serviceErr) {
+        markFirestoreServiceUnavailable(err, 'syncUserDataToCloud');
+      } else if (cls === 'quota_exceeded') {
         notifyServerBusy();
+      } else {
+        safeLog('Firestore', 'warn', 'User profile sync queued for retry', {
+          classification: cls,
+          code: err?.code || 'unknown',
+        });
       }
-      const denied = isPermissionOrAuthError(err);
       queueWriteLocally({
         type: 'syncUserData',
         payload: { uid, data: cloudPayload },
         timestamp: Date.now(),
-        lastErrorCode: denied ? 'permission-denied' : String(err?.code || 'error'),
+        lastErrorCode: serviceErr
+          ? 'service-unavailable'
+          : denied
+            ? 'permission-denied'
+            : String(err?.code || 'error'),
         requiresReauth: denied,
       });
-      console.warn('Could not sync to cloud Firestore, queued for retry:', err);
       return false;
     }
   }
@@ -972,7 +1402,7 @@ export async function loadUserDataFromCloud(uid: string, forceRefresh = false): 
     } catch {}
   }
 
-  if (!(await ensureAuthenticatedFirestoreUser(uid))) {
+  if (isFirestoreServiceUnavailableBlocked() || !(await ensureAuthenticatedFirestoreUser(uid))) {
     return localCached;
   }
 
@@ -984,12 +1414,18 @@ export async function loadUserDataFromCloud(uid: string, forceRefresh = false): 
       try {
         snap = await getDoc(userRef);
       } catch (firstErr: any) {
-        if (isPermissionOrAuthError(firstErr) && auth.currentUser?.uid === uid && (await getFreshFirebaseIdToken(true).catch(() => null))) {
+        if (
+          !isServiceLevelFirestoreUnavailable(firstErr) &&
+          isPermissionOrAuthError(firstErr) &&
+          auth.currentUser?.uid === uid &&
+          (await getFreshFirebaseIdToken(true).catch(() => null))
+        ) {
           snap = await getDoc(userRef);
         } else {
           throw firstErr;
         }
       }
+      clearFirestoreServiceUnavailable();
       if (snap.exists()) {
         const cloudData = snap.data() as UserCloudData;
         // If local has higher/dirty points from recent offline activity, preserve local points
@@ -1007,11 +1443,18 @@ export async function loadUserDataFromCloud(uid: string, forceRefresh = false): 
         localStorage.setItem(timeKey, String(now));
         return cloudData;
       }
-    } catch (err) {
-      if (isQuotaOrResourceExhausted(err)) {
+    } catch (err: any) {
+      const cls = classifyFirestoreError(err);
+      if (cls === 'service_unavailable') {
+        markFirestoreServiceUnavailable(err, 'loadUserDataFromCloud');
+      } else if (cls === 'quota_exceeded') {
         notifyServerBusy();
+      } else {
+        safeLog('Firestore', 'warn', 'User cloud load fell back to cached state', {
+          classification: cls,
+          code: err?.code || 'unknown',
+        });
       }
-      console.warn('Could not load from Firestore, falling back to local storage:', err);
     }
   }
 
@@ -1293,11 +1736,12 @@ export async function loadUserWithdrawals(userUid: string, forceRefresh = false)
   }
 
   const db = getFirestoreDB();
-  if (db && (await ensureAuthenticatedFirestoreUser(userUid))) {
+  if (db && !isFirestoreServiceUnavailableBlocked() && (await ensureAuthenticatedFirestoreUser(userUid))) {
     try {
       const colRef = collection(db, 'withdrawals');
       const q = query(colRef, where('userUid', '==', userUid));
       const querySnapshot = await getDocs(q);
+      clearFirestoreServiceUnavailable();
       const list: WithdrawalRequest[] = [];
       querySnapshot.forEach((d) => {
         list.push(d.data() as WithdrawalRequest);
@@ -1308,11 +1752,18 @@ export async function loadUserWithdrawals(userUid: string, forceRefresh = false)
         localStorage.setItem(timeKey, String(now));
         return list;
       }
-    } catch (err) {
-      if (isQuotaOrResourceExhausted(err)) {
+    } catch (err: any) {
+      const cls = classifyFirestoreError(err);
+      if (cls === 'service_unavailable') {
+        markFirestoreServiceUnavailable(err, 'loadUserWithdrawals');
+      } else if (cls === 'quota_exceeded') {
         notifyServerBusy();
+      } else {
+        safeLog('Firestore', 'warn', 'Withdrawals load fell back to local state', {
+          classification: cls,
+          code: err?.code || 'unknown',
+        });
       }
-      console.warn('Error loading withdrawals from Firestore, using local fallback:', err);
     }
   }
 
@@ -1711,7 +2162,11 @@ export async function recordTaskCompletionInFirestore(
     return true;
   }
 
-  if (!canPerformFirestoreWrite(userId) || !(await ensureAuthenticatedFirestoreUser(userId))) {
+  if (
+    isFirestoreServiceUnavailableBlocked() ||
+    !canPerformFirestoreWrite(userId) ||
+    !(await ensureAuthenticatedFirestoreUser(userId))
+  ) {
     queueWriteLocally({ type: 'recordTask', payload: { userId, taskId, dateStr }, timestamp: Date.now() });
     return true;
   }
@@ -1726,14 +2181,29 @@ export async function recordTaskCompletionInFirestore(
         date: dateStr,
         completedAt: new Date().toISOString(),
       });
+      clearFirestoreServiceUnavailable();
       incrementDailyWriteCount(userId);
       return true;
-    } catch (err) {
-      if (isQuotaOrResourceExhausted(err)) {
+    } catch (err: any) {
+      const cls = classifyFirestoreError(err);
+      const denied = cls === 'permission_denied' || cls === 'unauthenticated';
+      if (cls === 'service_unavailable') {
+        markFirestoreServiceUnavailable(err, 'recordTaskCompletionInFirestore');
+      } else if (cls === 'quota_exceeded') {
         notifyServerBusy();
+      } else {
+        safeLog('Firestore', 'warn', 'Daily task completion queued locally', {
+          classification: cls,
+          code: err?.code || 'unknown',
+        });
       }
-      queueWriteLocally({ type: 'recordTask', payload: { userId, taskId, dateStr }, timestamp: Date.now() });
-      console.warn('Firestore daily task record error, queued for sync and preserved locally:', err);
+      queueWriteLocally({
+        type: 'recordTask',
+        payload: { userId, taskId, dateStr },
+        timestamp: Date.now(),
+        lastErrorCode: cls === 'service_unavailable' ? 'service-unavailable' : denied ? 'permission-denied' : String(err?.code || 'error'),
+        requiresReauth: denied,
+      });
     }
   }
   return true;
@@ -1895,7 +2365,11 @@ export async function recordDailySummaryInFirestore(
     return true;
   }
 
-  if (!canPerformFirestoreWrite(userId) || !(await ensureAuthenticatedFirestoreUser(userId))) {
+  if (
+    isFirestoreServiceUnavailableBlocked() ||
+    !canPerformFirestoreWrite(userId) ||
+    !(await ensureAuthenticatedFirestoreUser(userId))
+  ) {
     queueWriteLocally({
       type: 'recordDailySummary',
       payload: { userId, dateStr, completedTasks, is100Percent, points },
@@ -1920,6 +2394,7 @@ export async function recordDailySummaryInFirestore(
         },
         { merge: true }
       );
+      clearFirestoreServiceUnavailable();
       try {
         const summaries: Record<string, UserDailySummary> = JSON.parse(
           localStorage.getItem(localSummariesKey) || '{}'
@@ -1931,16 +2406,26 @@ export async function recordDailySummaryInFirestore(
       } catch {}
       incrementDailyWriteCount(userId);
       return true;
-    } catch (err) {
-      if (isQuotaOrResourceExhausted(err)) {
+    } catch (err: any) {
+      const cls = classifyFirestoreError(err);
+      const denied = cls === 'permission_denied' || cls === 'unauthenticated';
+      if (cls === 'service_unavailable') {
+        markFirestoreServiceUnavailable(err, 'recordDailySummaryInFirestore');
+      } else if (cls === 'quota_exceeded') {
         notifyServerBusy();
+      } else {
+        safeLog('Firestore', 'warn', 'Daily summary queued locally', {
+          classification: cls,
+          code: err?.code || 'unknown',
+        });
       }
       queueWriteLocally({
         type: 'recordDailySummary',
         payload: { userId, dateStr, completedTasks, is100Percent, points },
         timestamp: Date.now(),
+        lastErrorCode: cls === 'service_unavailable' ? 'service-unavailable' : denied ? 'permission-denied' : String(err?.code || 'error'),
+        requiresReauth: denied,
       });
-      console.warn('Firestore daily summary sync queued, stored locally:', err);
     }
   }
   return true;
@@ -2002,6 +2487,15 @@ export async function loadUserMonthlySummaries(
       source: 'local_cache',
       synced: false,
       errorReason: 'Device is offline; showing cached local summaries until connection resumes.',
+    };
+  }
+
+  if (isFirestoreServiceUnavailableBlocked()) {
+    return {
+      ...localFallback,
+      source: 'local_cache',
+      synced: false,
+      errorReason: firestoreServiceFailureReason || 'Cloud Firestore temporarily unavailable; showing cached local summaries.',
     };
   }
 
@@ -2117,9 +2611,15 @@ export async function loadUserMonthlySummaries(
       } catch {}
       return result;
     } catch (err: any) {
-      if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
+      if (isServiceLevelFirestoreUnavailable(err)) {
+        markFirestoreServiceUnavailable(err, 'loadUserMonthlySummaries');
+      } else if (isQuotaOrResourceExhausted(err)) {
+        notifyServerBusy();
+      }
       const errMsg = err instanceof Error ? err.message : String(err);
-      safeLog('Firestore', 'warn', `Monthly summaries using cached local data (${errMsg})`);
+      if (!isServiceLevelFirestoreUnavailable(err)) {
+        safeLog('Firestore', 'warn', `Monthly summaries using cached local data (${errMsg})`);
+      }
       return {
         ...localFallback,
         source: 'local_cache',

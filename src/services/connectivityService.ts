@@ -12,7 +12,13 @@
  *    navigator.connection (Wi-Fi <-> mobile data handoff) events.
  */
 
-import { testFirestoreConnection, flushOfflineWriteQueue, getPendingWriteQueueCount } from './firestoreService';
+import {
+  testFirestoreConnection,
+  flushOfflineWriteQueue,
+  getPendingWriteQueueCount,
+  isFirestoreServiceUnavailableBlocked,
+  getFirestoreServiceAvailabilityState,
+} from './firestoreService';
 
 export type ConnectivityMode = 'online' | 'firebase_unavailable' | 'offline';
 
@@ -42,6 +48,7 @@ class ConnectivityService {
   private started = false;
   private checkInFlight: Promise<ConnectivitySnapshot> | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private nextAutomaticCheckAt = 0;
 
   private readConnectionType(): string {
     if (typeof navigator === 'undefined') return 'unknown';
@@ -78,19 +85,25 @@ class ConnectivityService {
     if (this.started || typeof window === 'undefined') return;
     this.started = true;
 
-    const scheduleCheck = (delayMs = 350) => {
+    const scheduleCheck = (delayMs = 350, force = false) => {
       if (this.debounceTimer) clearTimeout(this.debounceTimer);
       this.debounceTimer = setTimeout(() => {
+        if (!force && (isFirestoreServiceUnavailableBlocked() || Date.now() < this.nextAutomaticCheckAt)) {
+          return;
+        }
         void this.verifyConnectivity();
       }, delayMs);
     };
 
-    window.addEventListener('online', () => scheduleCheck(250));
-    window.addEventListener('offline', () => scheduleCheck(500));
+    window.addEventListener('online', () => {
+      // Allow re-checking when device regains connectivity after cooldown
+      scheduleCheck(250, !isFirestoreServiceUnavailableBlocked());
+    });
+    window.addEventListener('offline', () => scheduleCheck(500, true));
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
-        scheduleCheck(300);
+        scheduleCheck(300, false);
       }
     });
 
@@ -99,12 +112,12 @@ class ConnectivityService {
       conn.addEventListener('change', () => {
         this.snapshot.connectionType = this.readConnectionType();
         // Wait 800ms for Wi-Fi <-> Mobile Data handoff to stabilize before probing
-        scheduleCheck(800);
+        scheduleCheck(800, false);
       });
     }
 
     // Non-blocking startup verification
-    scheduleCheck(400);
+    scheduleCheck(400, false);
   }
 
   /**
@@ -127,8 +140,6 @@ class ConnectivityService {
       });
       return true;
     } catch {
-      // Fallback: if navigator.onLine is explicitly false, treat as offline;
-      // if fetch aborted due to strict CORS/proxy while browser reports online, verify via Firestore check next.
       return false;
     } finally {
       clearTimeout(timeoutId);
@@ -138,10 +149,10 @@ class ConnectivityService {
   /**
    * Runs a real two-step connectivity check:
    * 1. Internet reachability probe
-   * 2. Independent Firebase/Firestore reachability check
-   * Automatically flushes queued offline writes when both are reachable.
+   * 2. Independent Firebase/Firestore reachability check (circuit-breaker protected)
+   * Automatically flushes queued offline writes with exponential backoff when both are reachable.
    */
-  public async verifyConnectivity(): Promise<ConnectivitySnapshot> {
+  public async verifyConnectivity(options?: { force?: boolean }): Promise<ConnectivitySnapshot> {
     if (this.checkInFlight) return this.checkInFlight;
 
     this.checkInFlight = (async () => {
@@ -152,14 +163,18 @@ class ConnectivityService {
       };
       this.emit();
 
-      const httpReachable = await this.probeInternetReachability();
       const browserOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+      const httpReachable = browserOnline ? await this.probeInternetReachability() : false;
 
-      // Test Firestore independently so we never confuse a Firebase error with "No Internet"
-      const fbCheck = await testFirestoreConnection();
+      let fbCheck: { online: boolean; reason?: string; code?: string };
+      if (!httpReachable && !browserOnline) {
+        fbCheck = { online: false, code: 'device-offline', reason: 'Device is offline.' };
+      } else {
+        fbCheck = await testFirestoreConnection({ force: Boolean(options?.force) });
+      }
 
       // If either HTTP probe OR Firestore succeeded, internet is definitely working
-      const internetOnline = httpReachable || fbCheck.online || (browserOnline && httpReachable);
+      const internetOnline = httpReachable || fbCheck.online;
       const firebaseOnline = fbCheck.online;
 
       let mode: ConnectivityMode = 'online';
@@ -168,13 +183,18 @@ class ConnectivityService {
       if (!internetOnline) {
         mode = 'offline';
         lastReason = 'No active internet connection detected.';
+        this.nextAutomaticCheckAt = Date.now() + 15_000;
       } else if (!firebaseOnline) {
         mode = 'firebase_unavailable';
         lastReason = fbCheck.reason || 'Cloud service temporarily unreachable.';
+        const breaker = getFirestoreServiceAvailabilityState();
+        this.nextAutomaticCheckAt = Math.max(Date.now() + 30_000, breaker.blockedUntil);
+      } else {
+        this.nextAutomaticCheckAt = 0;
       }
 
       if (mode === 'online' && getPendingWriteQueueCount() > 0) {
-        await flushOfflineWriteQueue().catch(() => {});
+        await flushOfflineWriteQueue({ respectBackoff: true }).catch(() => {});
       }
 
       this.snapshot = {
@@ -198,3 +218,4 @@ class ConnectivityService {
 }
 
 export const connectivityService = new ConnectivityService();
+

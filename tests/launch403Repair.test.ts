@@ -112,8 +112,8 @@ async function runLaunch403RepairTests() {
     const wranglerCfg = JSON.parse(read('wrangler.jsonc'));
     assert.deepEqual(
       wranglerCfg.assets?.run_worker_first,
-      ['/api/*', '/assets/*'],
-      'wrangler.jsonc must route both /api/* and /assets/* through worker.ts before SPA fallback'
+      ['/api/*', '/assets/*', '/__/*'],
+      'wrangler.jsonc must route /api/*, /assets/*, and /__/* through worker.ts before SPA fallback'
     );
 
     const firebaseJson = JSON.parse(read('firebase.json'));
@@ -154,7 +154,8 @@ async function runLaunch403RepairTests() {
       seniorMode: false,
     })
   );
-  assert.ok(authHtml.includes('Sign In with Email'), 'App must allow launch & auth without requiring Google OAuth');
+  assert.ok(authHtml.includes('Sign In'), 'App must allow launch & auth via Sign In button');
+  assert.ok(authHtml.includes('Continue with Google'), 'App must render Continue with Google button');
 
   const navHtml = renderToStaticMarkup(
     React.createElement(AndroidBottomNav, {

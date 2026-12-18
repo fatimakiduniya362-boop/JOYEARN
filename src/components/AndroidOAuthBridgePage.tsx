@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { AlertCircle, ArrowLeft, CheckCircle2, RefreshCw } from 'lucide-react';
+import { AlertCircle, ArrowLeft, CheckCircle2 } from 'lucide-react';
 import {
   getRedirectResult,
   GoogleAuthProvider,
@@ -8,11 +8,14 @@ import {
 } from 'firebase/auth';
 import {
   auth,
+  ensurePersistenceConfigured,
   formatAuthErrorMessage,
   getShortAuthErrorRef,
 } from '../services/googleAuth';
 
 const androidOAuthProvider = new GoogleAuthProvider();
+androidOAuthProvider.addScope('email');
+androidOAuthProvider.addScope('profile');
 androidOAuthProvider.setCustomParameters({
   prompt: 'select_account',
 });
@@ -22,11 +25,20 @@ function buildJoyEarnAuthDeepLink(params: Record<string, string>): string {
   return `joyearn://auth#${hash}`;
 }
 
+function buildJoyEarnIntentFallbackUrl(params: Record<string, string>): string {
+  const hash = new URLSearchParams(params).toString();
+  const fallback = encodeURIComponent(
+    typeof window !== 'undefined' ? window.location.href : 'https://joyearn.fatimakiduniya362.workers.dev/?joyearn_oauth=android'
+  );
+  return `intent://auth#${hash}#Intent;scheme=joyearn;package=com.joyearn.rewards.learning;S.browser_fallback_url=${fallback};end`;
+}
+
 export const AndroidOAuthBridgePage: React.FC = () => {
   const [status, setStatus] = useState<'ready' | 'signing_in' | 'redirecting' | 'error'>('ready');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorRef, setErrorRef] = useState<string | null>(null);
   const [returnDeepLink, setReturnDeepLink] = useState<string | null>(null);
+  const [returnIntentLink, setReturnIntentLink] = useState<string | null>(null);
   const busyRef = useRef(false);
 
   const forwardCredentialToApp = (result: any) => {
@@ -45,15 +57,25 @@ export const AndroidOAuthBridgePage: React.FC = () => {
     if (accessToken) payload.accessToken = accessToken;
 
     const deepLink = buildJoyEarnAuthDeepLink(payload);
+    const intentLink = buildJoyEarnIntentFallbackUrl(payload);
     setReturnDeepLink(deepLink);
+    setReturnIntentLink(intentLink);
     setStatus('redirecting');
-    window.location.href = deepLink;
+
+    try {
+      window.location.href = deepLink;
+    } catch {
+      try {
+        window.location.href = intentLink;
+      } catch {}
+    }
   };
 
   useEffect(() => {
     let active = true;
     void (async () => {
       try {
+        await ensurePersistenceConfigured();
         const res = await getRedirectResult(auth);
         if (!active) return;
         if (res && res.user) {
@@ -82,6 +104,7 @@ export const AndroidOAuthBridgePage: React.FC = () => {
     setErrorRef(null);
 
     try {
+      await ensurePersistenceConfigured();
       const result = await signInWithPopup(auth, androidOAuthProvider);
       forwardCredentialToApp(result);
     } catch (err: any) {
@@ -91,6 +114,8 @@ export const AndroidOAuthBridgePage: React.FC = () => {
       if (
         code === 'auth/popup-blocked' ||
         code === 'auth/cancelled-popup-request' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/internal-error' ||
         lowerMsg.includes('popup-blocked') ||
         lowerMsg.includes('blocked')
       ) {
@@ -113,55 +138,97 @@ export const AndroidOAuthBridgePage: React.FC = () => {
     }
   };
 
+  const cancelReturnHref =
+    errorMsg && errorRef
+      ? buildJoyEarnAuthDeepLink({ error: errorMsg, errorCode: errorRef })
+      : buildJoyEarnAuthDeepLink({ cancelled: '1' });
+
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-rose-500 via-pink-600 to-amber-500 p-4">
-      <div className="w-full max-w-sm bg-white rounded-3xl p-6 shadow-2xl border-4 border-white/80 text-center space-y-5">
-        <div className="space-y-2">
-          <div className="mx-auto w-16 h-16 rounded-2xl bg-gradient-to-tr from-rose-500 to-pink-500 flex items-center justify-center text-3xl shadow-lg">
-            🌸
+    <div className="min-h-[100dvh] flex items-center justify-center bg-[#090812] text-white p-5 relative overflow-hidden">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 overflow-hidden"
+      >
+        <div className="animate-login-glow absolute -top-28 -left-24 h-80 w-80 rounded-full bg-[radial-gradient(circle,rgba(236,72,153,0.32)_0%,transparent_72%)] blur-2xl" />
+        <div className="animate-login-glow-reverse absolute -bottom-32 -right-24 h-96 w-96 rounded-full bg-[radial-gradient(circle,rgba(139,92,246,0.34)_0%,transparent_74%)] blur-2xl" />
+      </div>
+
+      <div className="relative z-10 w-full max-w-[390px] rounded-[28px] border border-white/12 bg-white/[0.04] backdrop-blur-xl px-6 py-8 shadow-[0_28px_80px_-16px_rgba(0,0,0,0.85)] text-center space-y-5">
+        <div className="space-y-3">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-[20px] bg-gradient-to-br from-pink-500 via-rose-500 to-purple-600 p-[1px] shadow-[0_12px_30px_-6px_rgba(236,72,153,0.5)]">
+            <div className="flex h-full w-full items-center justify-center rounded-[19px] bg-[#130f22]/90">
+              <svg className="h-8 w-8" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="joyearn-bridge-logo" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#F472B6" />
+                    <stop offset="52%" stopColor="#EC4899" />
+                    <stop offset="100%" stopColor="#A855F7" />
+                  </linearGradient>
+                </defs>
+                <path
+                  d="M24 6C26.2 13.6 31.4 18.8 39 21C31.4 23.2 26.2 28.4 24 36C21.8 28.4 16.6 23.2 9 21C16.6 18.8 21.8 13.6 24 6Z"
+                  fill="url(#joyearn-bridge-logo)"
+                />
+                <path
+                  d="M24 13.5C25.2 17.5 27.9 20.2 31.9 21.4C27.9 22.6 25.2 25.3 24 29.3C22.8 25.3 20.1 22.6 16.1 21.4C20.1 20.2 22.8 17.5 24 13.5Z"
+                  fill="#FFF7FB"
+                />
+              </svg>
+            </div>
           </div>
-          <h1 className="font-black text-xl text-slate-900">JoyEarn Google Sign-In</h1>
-          <p className="text-xs text-slate-500">
-            Securely verify your Google account and return directly to the JoyEarn app.
+          <h1 className="font-display text-2xl font-extrabold text-white tracking-tight">
+            JoyEarn Google Sign-In
+          </h1>
+          <p className="text-[13px] text-slate-300/85 leading-relaxed">
+            Verify your Google account and return directly to JoyEarn.
           </p>
         </div>
 
         {errorMsg && (
-          <div className="p-3 bg-red-50 border border-red-200 rounded-2xl text-left flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <p className="text-xs font-semibold text-red-700 leading-relaxed">{errorMsg}</p>
-              {errorRef && (
-                <p className="text-[10px] font-mono text-red-500">Ref: {errorRef}</p>
-              )}
-            </div>
+          <div
+            role="alert"
+            className="p-3.5 bg-rose-950/55 border border-rose-500/35 rounded-2xl text-left flex items-start gap-2.5"
+          >
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <p className="text-xs font-medium text-rose-100 leading-relaxed">{errorMsg}</p>
           </div>
         )}
 
         {status === 'redirecting' && returnDeepLink ? (
           <div className="space-y-3">
-            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center gap-2 text-left text-xs font-bold text-emerald-800">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>Google account verified! Returning to JoyEarn...</span>
+            <div className="p-3.5 bg-emerald-950/55 border border-emerald-500/35 rounded-2xl flex items-center gap-2.5 text-left text-xs font-semibold text-emerald-100">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>Google account verified. Tap below if JoyEarn does not reopen automatically.</span>
             </div>
             <a
               href={returnDeepLink}
-              className="w-full h-12 bg-gradient-to-r from-rose-500 to-pink-600 text-white font-extrabold rounded-2xl flex items-center justify-center text-sm shadow-md"
+              className="w-full h-[52px] bg-gradient-to-r from-pink-500 via-rose-500 to-purple-600 text-white font-semibold rounded-2xl flex items-center justify-center text-sm shadow-lg"
             >
               Return to JoyEarn App
             </a>
+            {returnIntentLink && (
+              <a
+                href={returnIntentLink}
+                className="w-full h-11 bg-white/10 hover:bg-white/15 text-slate-100 font-semibold rounded-xl flex items-center justify-center text-xs border border-white/10"
+              >
+                Open JoyEarn Directly
+              </a>
+            )}
           </div>
         ) : (
           <button
             type="button"
             onClick={handleStartGoogleAuth}
             disabled={status === 'signing_in'}
-            className="w-full h-13 px-4 bg-white hover:bg-slate-50 text-slate-800 font-bold rounded-2xl border-2 border-slate-200 shadow-md flex items-center justify-center gap-3 disabled:opacity-70"
+            className="w-full h-[54px] px-5 bg-white hover:bg-slate-100 text-slate-900 font-semibold rounded-2xl border border-white/80 shadow-lg flex items-center justify-center gap-3 cursor-pointer disabled:opacity-70"
           >
             {status === 'signing_in' ? (
               <>
-                <RefreshCw className="w-4 h-4 animate-spin text-rose-600" />
-                <span className="text-sm font-bold text-rose-600">Opening Google Sign-In...</span>
+                <span
+                  aria-hidden="true"
+                  className="h-4 w-4 rounded-full border-2 border-purple-600 border-t-transparent animate-spin shrink-0"
+                />
+                <span className="text-[15px] font-semibold text-slate-900">Continue with Google</span>
               </>
             ) : (
               <>
@@ -183,18 +250,18 @@ export const AndroidOAuthBridgePage: React.FC = () => {
                     d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
                   />
                 </svg>
-                <span className="text-sm font-extrabold text-slate-800">Continue with Google</span>
+                <span className="text-[15px] font-semibold text-slate-900">Continue with Google</span>
               </>
             )}
           </button>
         )}
 
         <a
-          href={buildJoyEarnAuthDeepLink({ cancelled: '1' })}
-          className="inline-flex items-center justify-center gap-1.5 text-xs font-bold text-slate-500 hover:text-slate-800"
+          href={cancelReturnHref}
+          className="inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-300 hover:text-white pt-1"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Cancel & Return to JoyEarn</span>
+          <span>{errorMsg ? 'Return to JoyEarn' : 'Cancel & Return to JoyEarn'}</span>
         </a>
       </div>
     </div>

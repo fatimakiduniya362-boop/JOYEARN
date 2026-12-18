@@ -4,9 +4,35 @@
 @theme {
   --color-slate-750: #283548;
   --color-slate-850: #172033;
+  --font-display: 'Outfit', 'Plus Jakarta Sans', system-ui, sans-serif;
+  --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
 }
 
 @layer utilities {
+  @keyframes login-glow-drift {
+    0%, 100% { transform: translate3d(0px, 0px, 0) scale(1); opacity: 0.72; }
+    50% { transform: translate3d(12px, -14px, 0) scale(1.06); opacity: 0.92; }
+  }
+
+  @keyframes login-glow-drift-reverse {
+    0%, 100% { transform: translate3d(0px, 0px, 0) scale(1); opacity: 0.65; }
+    50% { transform: translate3d(-14px, 12px, 0) scale(1.08); opacity: 0.88; }
+  }
+
+  .animate-login-glow {
+    animation: login-glow-drift 8s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .animate-login-glow-reverse {
+    animation: login-glow-drift-reverse 10s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  .font-display {
+    font-family: var(--font-display);
+  }
+
   @keyframes fadeIn {
     from { opacity: 0; transform: translateY(4px); }
     to { opacity: 1; transform: translateY(0); }

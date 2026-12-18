@@ -219,7 +219,7 @@ async function runRepairVerificationSuite() {
     const firstOpenSrc = fs.readFileSync(path.join(root, 'src/components/FirstOpenAuthScreen.tsx'), 'utf8');
     assert.equal(firstOpenSrc.includes('joy_${Date.now()}'), false, 'Fake joy_ UID generator must be removed');
     assert.ok(firstOpenSrc.includes('emailPasswordSignIn'), 'FirstOpenAuthScreen must use real Firebase email auth');
-    assert.ok(firstOpenSrc.includes('emailPasswordRegister'), 'FirstOpenAuthScreen must support real account creation');
+    assert.equal(firstOpenSrc.includes('Create Account'), false, 'FirstOpenAuthScreen must strictly stay a two-button login screen with no Create Account button');
 
     const authModalSrc = fs.readFileSync(path.join(root, 'src/components/GoogleAuthModal.tsx'), 'utf8');
     assert.ok(authModalSrc.includes('hasVerifiedFirebaseSession'), 'GoogleAuthModal must verify real Firebase session');

@@ -13,7 +13,13 @@ import {
   APP_VERSION_CODE,
   PLAY_STORE_UPDATE_URL,
 } from '../config/appVersion';
-import { getFirestoreDB } from './firestoreService';
+import {
+  getFirestoreDB,
+  isFirestoreServiceUnavailableBlocked,
+  isServiceLevelFirestoreUnavailable,
+  markFirestoreServiceUnavailable,
+  clearFirestoreServiceUnavailable,
+} from './firestoreService';
 import { safeLog } from '../utils/safeLogger';
 
 export type UpdatePriority = 'optional' | 'critical';
@@ -56,6 +62,8 @@ export interface AppUpdateEvaluation {
 const UPDATE_CACHE_KEY = 'joyearn_cached_app_update_config_v1';
 const DISMISSED_VERSION_KEY = 'joyearn_dismissed_update_version_v1';
 const UPDATE_CHANGE_EVENT = 'joyearn_app_update_changed';
+let updateCheckInFlight: Promise<AppUpdateEvaluation> | null = null;
+let lastUpdateCheckAt = 0;
 
 /**
  * Compares two semantic version strings (e.g. "1.2.1" vs "1.3.0").
@@ -323,10 +331,33 @@ export async function checkForAppUpdate(options?: {
   forceServer?: boolean;
 }): Promise<AppUpdateEvaluation> {
   const dismissed = getDismissedOptionalUpdateVersion();
-  const db = getFirestoreDB();
+  const buildFallback = () => {
+    const cached = getCachedAppUpdateConfig();
+    if (cached) {
+      return evaluateAppUpdate(cached, APP_VERSION, APP_VERSION_CODE, dismissed, 'cache');
+    }
+    return evaluateAppUpdate(null, APP_VERSION, APP_VERSION_CODE, dismissed, 'default');
+  };
 
+  if (
+    !options?.forceServer &&
+    (isFirestoreServiceUnavailableBlocked() || Date.now() - lastUpdateCheckAt < 60_000)
+  ) {
+    return buildFallback();
+  }
+
+  if (updateCheckInFlight) {
+    return updateCheckInFlight;
+  }
+
+  const db = getFirestoreDB();
   const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
-  if (db && isOnline) {
+  if (!db || !isOnline || (options?.forceServer && isFirestoreServiceUnavailableBlocked())) {
+    return buildFallback();
+  }
+
+  updateCheckInFlight = (async () => {
+    lastUpdateCheckAt = Date.now();
     try {
       const ref = doc(db, 'config', 'app_update');
       const snap = await Promise.race([
@@ -335,6 +366,7 @@ export async function checkForAppUpdate(options?: {
           setTimeout(() => reject(new Error('update_check_timeout')), 8000)
         ),
       ]);
+      clearFirestoreServiceUnavailable();
       if (snap.exists()) {
         const sanitized = sanitizeAppUpdateConfig(snap.data());
         if (sanitized) {
@@ -349,17 +381,19 @@ export async function checkForAppUpdate(options?: {
         }
       }
       return evaluateAppUpdate(null, APP_VERSION, APP_VERSION_CODE, dismissed, 'firestore');
-    } catch {
-      safeLog('Security', 'info', 'Remote app update check deferred; using cached/default version metadata');
+    } catch (err) {
+      if (isServiceLevelFirestoreUnavailable(err)) {
+        markFirestoreServiceUnavailable(err, 'checkForAppUpdate');
+      } else {
+        safeLog('Security', 'info', 'Remote app update check deferred; using cached/default version metadata');
+      }
+      return buildFallback();
     }
-  }
+  })().finally(() => {
+    updateCheckInFlight = null;
+  });
 
-  const cached = getCachedAppUpdateConfig();
-  if (cached) {
-    return evaluateAppUpdate(cached, APP_VERSION, APP_VERSION_CODE, dismissed, 'cache');
-  }
-
-  return evaluateAppUpdate(null, APP_VERSION, APP_VERSION_CODE, dismissed, 'default');
+  return updateCheckInFlight;
 }
 
 export async function saveAppUpdateConfig(

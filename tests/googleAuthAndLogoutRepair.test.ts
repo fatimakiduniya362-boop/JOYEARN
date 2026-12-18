@@ -75,6 +75,19 @@ async function runGoogleAuthAndLogoutRepairTests() {
       assert.equal(getShortAuthErrorRef({ code }), code.replace('auth/', ''));
     }
 
+    const emailDisabledMsg = formatAuthErrorMessage(
+      { code: 'auth/operation-not-allowed', message: 'Firebase: Error (auth/operation-not-allowed).' },
+      false,
+      'email'
+    );
+    assert.ok(emailDisabledMsg.includes('Email/password sign-in is not enabled'));
+    const googleDisabledMsg = formatAuthErrorMessage(
+      { code: 'auth/operation-not-allowed', message: 'Firebase: Error (auth/operation-not-allowed).' },
+      false,
+      'google'
+    );
+    assert.ok(googleDisabledMsg.includes('Google sign-in provider is not enabled'));
+
     assert.equal(hasNativeGoogleAuthBridge(), false);
     winObj.AndroidGoogleAuth = {
       isSupported: () => true,
@@ -149,15 +162,29 @@ async function runGoogleAuthAndLogoutRepairTests() {
 
   // 4. Android Manifest + WebView Custom Tabs bridge + Bridge UI component
   {
+    const authSrc2 = read('src/services/googleAuth.ts');
+    assert.ok(
+      authSrc2.includes('nativeCredentialExchangeInFlight'),
+      'googleAuth.ts must deduplicate concurrent native credential exchanges'
+    );
+
     const manifest = read('android-studio-project/app/src/main/AndroidManifest.xml');
     assert.ok(manifest.includes('android:launchMode="singleTask"'), 'MainActivity must use singleTask launchMode for OAuth deep-link return');
     assert.ok(manifest.includes('android:scheme="joyearn" android:host="auth"'), 'AndroidManifest must register joyearn://auth deep-link filter');
+    assert.ok(manifest.includes('android.support.customtabs.action.CustomTabsService'), 'AndroidManifest must declare Custom Tabs <queries> visibility for Android 11+');
 
     const webView = read('android-studio-project/app/src/main/java/com/joyearn/rewards/learning/JoyEarnWebViewActivity.java');
     assert.ok(webView.includes('STARTUP_WATCHDOG_TIMEOUT_MS = 15000L'), 'WebView startup watchdog must allow 15s before switching origin');
     assert.ok(webView.includes('addJavascriptInterface(new AndroidGoogleAuthBridge(), "AndroidGoogleAuth")'), 'WebView must expose AndroidGoogleAuth bridge');
     assert.ok(webView.includes('handleNativeGoogleAuthCallback(data)'), 'WebView must parse joyearn://auth fragment tokens');
     assert.ok(webView.includes('consumePendingAuthResult()'), 'AndroidGoogleAuth bridge must expose consumePendingAuthResult');
+    assert.ok(webView.includes('deliveringNativeGoogleAuth'), 'WebView must prevent duplicate concurrent native Google auth deliveries');
+
+    const workerSrc = read('worker.ts');
+    assert.ok(
+      workerSrc.includes("url.pathname.startsWith('/__/auth/')"),
+      'worker.ts must proxy Firebase /__/auth/* requests for Chrome Custom Tabs compatibility'
+    );
 
     const appSrc = read('src/App.tsx');
     assert.ok(appSrc.includes("get('joyearn_oauth') === 'android'"), 'App.tsx must route Android Chrome Custom Tab OAuth bridge URL');
@@ -168,6 +195,121 @@ async function runGoogleAuthAndLogoutRepairTests() {
     assert.ok(bridgeHtml.includes('Continue with Google'));
     assert.ok(bridgeHtml.includes('joyearn://auth#cancelled=1'));
     console.log('PASS: 4 Android Chrome Custom Tabs OAuth bridge & UI verified');
+  }
+
+  // 5. Strict Two-Button Premium Login Screen verification
+  {
+    const { FirstOpenAuthScreen } = await import('../src/components/FirstOpenAuthScreen.js');
+    const loginHtml = renderToStaticMarkup(
+      React.createElement(FirstOpenAuthScreen, {
+        onSuccessAuth: () => {},
+        seniorMode: false,
+      })
+    );
+
+    const buttonMatches = [...loginHtml.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)];
+    assert.equal(buttonMatches.length, 2, 'Initial login screen MUST render strictly two buttons');
+
+    const stripTags = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    assert.equal(stripTags(buttonMatches[0][1]), 'Sign In', 'Button 1 label must be exact Sign In');
+    assert.equal(
+      stripTags(buttonMatches[1][1]),
+      'Continue with Google',
+      'Button 2 label must be exact Continue with Google'
+    );
+
+    assert.equal(loginHtml.includes('<a '), false, 'Login screen must not include extra clickable links');
+    for (const forbidden of ['Sign Up', 'Register', 'Create Account', 'Forgot Password', 'Facebook', 'Guest']) {
+      assert.equal(loginHtml.includes(forbidden), false, `Login screen must not render "${forbidden}"`);
+    }
+
+    const authSrc3 = read('src/services/googleAuth.ts');
+    assert.ok(
+      authSrc3.includes('nativeAuthAttemptSeq'),
+      'googleAuth.ts must guard Chrome Custom Tabs resume timers against attempt-sequence races'
+    );
+    const appSrc2 = read('src/App.tsx');
+    assert.ok(
+      appSrc2.includes('isFirestoreServiceUnavailableBlocked()'),
+      'App.tsx must guard background startup Firestore calls when Firestore service is unavailable'
+    );
+
+    console.log('PASS: 5 Exact two-button login UI & race-free OAuth guards verified');
+  }
+
+  // 6. Account Linking security, unverified-email rejection & log redaction
+  {
+    const { GoogleAuthProvider } = await import('firebase/auth');
+    const {
+      capturePendingLinkCredential,
+      getPendingLinkEmail,
+      clearPendingLinkCredential,
+      resolvePendingCredentialLink,
+      recordAuthDiagnostic,
+    } = await import('../src/services/googleAuth.js');
+    const { crashlytics } = await import('../src/services/crashlytics.js');
+
+    const fakeGoogleCred = GoogleAuthProvider.credential('fake.id.token', 'fake_access_token');
+
+    // Never auto-merge unverified email accounts
+    const captured = capturePendingLinkCredential(
+      { code: 'auth/account-exists-with-different-credential', customData: { email: 'alice@example.com' } },
+      fakeGoogleCred
+    );
+    assert.deepEqual(captured, { email: 'alice@example.com' });
+    assert.equal(getPendingLinkEmail(), 'alice@example.com');
+    assert.equal(storage.getItem('pendingGoogleLink'), null, 'Pending credential must never be written to localStorage');
+
+    let linkedCalled = 0;
+    const unverifiedRes = await resolvePendingCredentialLink(
+      { uid: 'uid_alice_1', email: 'alice@example.com', emailVerified: false },
+      async () => {
+        linkedCalled += 1;
+      }
+    );
+    assert.equal(unverifiedRes, 'skipped_unverified', 'Unverified email account must NEVER be auto-merged');
+    assert.equal(linkedCalled, 0);
+
+    // Never merge mismatched email (even if displayName would match)
+    capturePendingLinkCredential(
+      { code: 'auth/account-exists-with-different-credential', customData: { email: 'alice@example.com' } },
+      fakeGoogleCred
+    );
+    const mismatchRes = await resolvePendingCredentialLink(
+      { uid: 'uid_bob_2', email: 'bob@example.com', emailVerified: true },
+      async () => {
+        linkedCalled += 1;
+      }
+    );
+    assert.equal(mismatchRes, 'skipped_mismatch', 'Different email must NEVER be auto-linked');
+    assert.equal(linkedCalled, 0);
+
+    // Verified matching email links strictly to existing UID
+    const linkedRes = await resolvePendingCredentialLink(
+      { uid: 'uid_alice_1', email: 'Alice@Example.com', emailVerified: true },
+      async (u: any) => {
+        assert.equal(u.uid, 'uid_alice_1');
+        linkedCalled += 1;
+      }
+    );
+    assert.equal(linkedRes, 'linked', 'Verified owner signing in with matching email must link on original UID');
+    assert.equal(linkedCalled, 1);
+    assert.equal(getPendingLinkEmail(), null, 'Pending link credential must clear after linking');
+
+    clearPendingLinkCredential();
+
+    // Crashlytics / auth diagnostic logs must redact Bearer tokens, API keys, and emails
+    recordAuthDiagnostic(
+      'audit_probe',
+      new Error('Bearer secret_tok_999 failed for alice@example.com with AIzaSyDummySecret123456789012345')
+    );
+    const savedLogs = storage.getItem('joyearn_crash_logs') || '';
+    assert.equal(savedLogs.includes('secret_tok_999'), false, 'Logs must redact Bearer tokens');
+    assert.equal(savedLogs.includes('alice@example.com'), false, 'Logs must redact email PII');
+    assert.equal(savedLogs.includes('AIzaSyDummySecret'), false, 'Logs must redact API keys');
+    crashlytics.clearCrashLogs();
+
+    console.log('PASS: 6 Account linking safety, unverified rejection & log redaction verified');
   }
 
   console.log('ALL GOOGLE AUTH & LOGOUT REPAIR TESTS PASSED!');

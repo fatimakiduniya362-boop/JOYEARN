@@ -13,9 +13,16 @@ export function useImmersiveMode() {
   // Ephemeral reveal state (Immersive Sticky behavior: shown temporarily on top swipe/tap)
   const [isTemporarilyRevealed, setIsTemporarilyRevealed] = useState(false);
 
-  // Request native fullscreen if supported
+  // Request native fullscreen only when permitted and backed by an active user gesture
   const requestNativeFullscreen = useCallback(() => {
     try {
+      if (typeof document === 'undefined' || !document.fullscreenEnabled) {
+        return;
+      }
+      const userActivation = (navigator as any)?.userActivation;
+      if (userActivation && !userActivation.isActive) {
+        return;
+      }
       const docEl = document.documentElement as any;
       if (docEl.requestFullscreen && !document.fullscreenElement) {
         docEl.requestFullscreen().catch(() => {});
@@ -62,40 +69,27 @@ export function useImmersiveMode() {
     }, 4500);
   };
 
-  // Re-apply immersive fullscreen when app resumes from background (visibilitychange & focus)
+  // Apply immersive fullscreen only upon explicit user interaction when not inside an iframe preview
   useEffect(() => {
     const isEmbeddedPreviewFrame =
       typeof window !== 'undefined' &&
       window.self !== window.top &&
       !(window as any).AndroidAdMob;
-    if (isEmbeddedPreviewFrame) {
+    if (isEmbeddedPreviewFrame || !isImmersive) {
       return;
     }
 
-    const handleVisibilityOrFocus = () => {
-      if (document.visibilityState === 'visible' && isImmersive) {
-        requestNativeFullscreen();
-      }
+    const onFirstTouch = () => {
+      requestNativeFullscreen();
+      window.removeEventListener('touchstart', onFirstTouch);
+      window.removeEventListener('click', onFirstTouch);
     };
-
-    window.addEventListener('focus', handleVisibilityOrFocus);
-    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
-
-    // Initial check
-    if (isImmersive) {
-      // Wait for first user interaction to trigger native fullscreen
-      const onFirstTouch = () => {
-        requestNativeFullscreen();
-        window.removeEventListener('touchstart', onFirstTouch);
-        window.removeEventListener('click', onFirstTouch);
-      };
-      window.addEventListener('touchstart', onFirstTouch, { once: true });
-      window.addEventListener('click', onFirstTouch, { once: true });
-    }
+    window.addEventListener('touchstart', onFirstTouch, { once: true });
+    window.addEventListener('click', onFirstTouch, { once: true });
 
     return () => {
-      window.removeEventListener('focus', handleVisibilityOrFocus);
-      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('touchstart', onFirstTouch);
+      window.removeEventListener('click', onFirstTouch);
     };
   }, [isImmersive, requestNativeFullscreen]);
 

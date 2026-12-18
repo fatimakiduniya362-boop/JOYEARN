@@ -14,9 +14,14 @@ import {
 import {
   getFirestoreDB,
   queueWriteLocally,
-  isQuotaOrResourceExhausted,
   notifyServerBusy,
   registerAtomicPointsTxHandler,
+  isServiceLevelFirestoreUnavailable,
+  isFirestoreServiceUnavailableBlocked,
+  markFirestoreServiceUnavailable,
+  clearFirestoreServiceUnavailable,
+  classifyFirestoreError,
+  FirestoreErrorClassification,
 } from './firestoreService';
 import {
   auth,
@@ -31,7 +36,7 @@ import {
   clampPointsPerDollar,
   getConfiguredPointsPerDollar,
 } from '../config/paymentConfig';
-import { safeLog } from '../utils/safeLogger';
+import { redactSensitiveText, safeLog } from '../utils/safeLogger';
 
 export const ELIGIBLE_ACTIVITY_REWARD_POINTS = ELIGIBLE_POINTS_PER_REWARDED_AD;
 
@@ -122,6 +127,9 @@ export interface AtomicTxResult {
   entry?: PointsLedgerEntry;
   conversion?: DollarConversionRecord;
   reason?: string;
+  errorClassification?: FirestoreErrorClassification;
+  errorCode?: string;
+  requiresReauth?: boolean;
 }
 
 export interface VerifiedBalanceLoadResult {
@@ -137,6 +145,8 @@ export interface VerifiedBalanceLoadResult {
   pointsResetMigrationId?: string;
   pointsResetAt?: string;
   errorReason?: string;
+  errorClassification?: FirestoreErrorClassification;
+  errorCode?: string;
 }
 
 export interface ReconciliationDecision {
@@ -151,6 +161,10 @@ export interface ReconciliationDecision {
 const VAULT_PREFIX = 'joyearn_points_vault_v2_';
 const BACKUP_PREFIX = 'joyearn_points_backup_v2_';
 const MAX_SINGLE_EARN = 2500;
+const inFlightAtomicTxMap = new Map<string, Promise<AtomicTxResult>>();
+const inFlightBalanceLoadMap = new Map<string, Promise<VerifiedBalanceLoadResult>>();
+const lastVerifiedBalanceLoadAtMap = new Map<string, number>();
+let lastPendingQueueWarnAt = 0;
 
 function isAuthenticatedUid(uid?: string): uid is string {
   return Boolean(uid && uid !== 'guest' && uid !== 'local' && uid !== 'device_user' && !uid.startsWith('joy_'));
@@ -580,6 +594,40 @@ export async function commitAtomicPointsTransaction(params: {
   streakDays?: number;
   isOfflineReplay?: boolean;
 }): Promise<AtomicTxResult> {
+  const cleanTxIdForKey = sanitizeTxId(params.txId || '');
+  const dedupeKey = `${params.uid || 'local'}::${cleanTxIdForKey}`;
+  const existingInFlight = cleanTxIdForKey ? inFlightAtomicTxMap.get(dedupeKey) : undefined;
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const runPromise = executeCommitAtomicPointsTransaction(params).finally(() => {
+    if (cleanTxIdForKey && inFlightAtomicTxMap.get(dedupeKey) === runPromise) {
+      inFlightAtomicTxMap.delete(dedupeKey);
+    }
+  });
+  if (cleanTxIdForKey) {
+    inFlightAtomicTxMap.set(dedupeKey, runPromise);
+  }
+  return runPromise;
+}
+
+async function executeCommitAtomicPointsTransaction(params: {
+  uid?: string;
+  txId: string;
+  pointsDelta: number;
+  reason: string;
+  activityRef: string;
+  category?: PointCategory;
+  sdkVerified?: boolean;
+  adStatus?: string;
+  adFormat?: 'rewarded' | 'rewarded_interstitial';
+  conversionThresholdOverride?: number;
+  email?: string | null;
+  displayName?: string | null;
+  streakDays?: number;
+  isOfflineReplay?: boolean;
+}): Promise<AtomicTxResult> {
   const {
     uid,
     pointsDelta,
@@ -697,7 +745,6 @@ export async function commitAtomicPointsTransaction(params: {
       ? cleanDelta
       : 0;
   const remainingPendingOthers = vault.pendingTxs.filter((t) => t.txId !== cleanTxId);
-  const remainingPendingDelta = remainingPendingOthers.reduce((sum, t) => sum + (t.points || 0), 0);
   const optimisticBalance =
     isOfflineReplay && alreadyInPendingLocal
       ? vault.points
@@ -789,15 +836,25 @@ export async function commitAtomicPointsTransaction(params: {
   }
 
   // Authenticated user with verified Firebase Auth session + token:
-  // Execute atomic Firestore transaction with one token-refresh retry if needed.
+  // Execute atomic Firestore transaction with one token-refresh retry if needed (never on service-level unavailable).
   const db = getFirestoreDB();
   let firestorePermissionDenied = false;
-  let firestoreFailureReason: string | undefined;
-  const sessionCheck = db
-    ? await verifyFirebaseSessionForUid(uid)
-    : ({ ok: false, reason: 'unauthenticated' } as const);
+  let firestoreServiceUnavailable = isFirestoreServiceUnavailableBlocked();
+  let errorClassification: FirestoreErrorClassification | undefined = firestoreServiceUnavailable
+    ? 'service_unavailable'
+    : undefined;
+  let errorCode: string | undefined = firestoreServiceUnavailable ? 'service-unavailable' : undefined;
+  let firestoreFailureReason: string | undefined = firestoreServiceUnavailable
+    ? 'Cloud reward verification is temporarily paused; holding reward safely in pending verification queue.'
+    : undefined;
+  const sessionCheck =
+    db && !firestoreServiceUnavailable
+      ? await verifyFirebaseSessionForUid(uid)
+      : firestoreServiceUnavailable
+        ? ({ ok: false, reason: 'offline' } as const)
+        : ({ ok: false, reason: 'unauthenticated' } as const);
 
-  if (db && sessionCheck.ok) {
+  if (db && !firestoreServiceUnavailable && sessionCheck.ok) {
     const executeLedgerTransaction = async () => {
       const userRef = doc(db, 'users', uid);
       const ledgerRef = doc(db, 'users', uid, 'reward_ledger', cleanTxId);
@@ -920,9 +977,9 @@ export async function commitAtomicPointsTransaction(params: {
         tx.set(ledgerRef, {
           txId: cleanTxId,
           uid,
-          points: walletDelta,
-          balanceAfter: nextServerBalance,
-          reason: reason.slice(0, 200),
+          points: Math.round(walletDelta),
+          balanceAfter: Math.round(nextServerBalance),
+          reason: (reason || 'Reward transaction').slice(0, 200),
           activityRef: activityRef.slice(0, 100),
           category,
           sdkVerified: Boolean(sdkVerified),
@@ -949,17 +1006,14 @@ export async function commitAtomicPointsTransaction(params: {
 
         const userPatch: Record<string, any> = {
           uid,
-          points: nextServerBalance,
-          totalEarned: nextServerTotal,
-          todayPoints: nextServerToday,
-          streakDays: nextServerStreak,
-          eligiblePoints: serverCatUpdate.eligiblePoints,
-          totalEligiblePointsEarned: serverCatUpdate.totalEligiblePointsEarned,
-          convertedDollarBalance: serverCatUpdate.convertedDollarBalance,
-          taskPoints: serverCatUpdate.taskPoints,
-          activityXp: serverCatUpdate.activityXp,
-          dailyRewardPoints: serverCatUpdate.dailyRewardPoints,
-          referralPoints: serverCatUpdate.referralPoints,
+          points: Math.round(nextServerBalance),
+          totalEarned: Math.round(nextServerTotal),
+          todayPoints: Math.round(nextServerToday),
+          streakDays: Math.round(nextServerStreak),
+          taskPoints: Math.round(serverCatUpdate.taskPoints),
+          activityXp: Math.round(serverCatUpdate.activityXp),
+          dailyRewardPoints: Math.round(serverCatUpdate.dailyRewardPoints),
+          referralPoints: Math.round(serverCatUpdate.referralPoints),
           lastActiveDate: todayKey,
           updatedAt: nowIso,
           serverUpdatedAt: serverTimestamp(),
@@ -967,6 +1021,9 @@ export async function commitAtomicPointsTransaction(params: {
         if (email) userPatch.email = email;
         if (displayName) userPatch.displayName = displayName;
         if (!userSnap.exists()) {
+          userPatch.eligiblePoints = 0;
+          userPatch.totalEligiblePointsEarned = 0;
+          userPatch.convertedDollarBalance = 0;
           userPatch.approvedBalanceUSD = 0;
           userPatch.role = 'member';
         }
@@ -989,7 +1046,11 @@ export async function commitAtomicPointsTransaction(params: {
       try {
         txOutcome = await executeLedgerTransaction();
       } catch (firstErr: any) {
-        if (isPermissionOrAuthError(firstErr) && auth.currentUser?.uid === uid) {
+        if (
+          !isServiceLevelFirestoreUnavailable(firstErr) &&
+          isPermissionOrAuthError(firstErr) &&
+          auth.currentUser?.uid === uid
+        ) {
           const refreshed = await getFreshFirebaseIdToken(true).catch(() => null);
           if (refreshed) {
             txOutcome = await executeLedgerTransaction();
@@ -1001,15 +1062,19 @@ export async function commitAtomicPointsTransaction(params: {
         }
       }
 
+      clearFirestoreServiceUnavailable();
+
       if (txOutcome.duplicate) {
         const verifiedBalance = Math.max(0, txOutcome.balance);
         const dupApprovedUsd = Math.max(vault.approvedBalanceUSD || 0, txOutcome.serverCat.convertedDollarBalance);
-        if (alreadyInPendingLocal) {
+        if (alreadyInPendingLocal || !alreadyInVerifiedLocal) {
           saveLocalPointsVault(uid, {
             ...vault,
             points: verifiedBalance,
+            todayPoints: Math.max(txOutcome.todayPoints, vault.todayPoints),
             totalEarned: Math.max(txOutcome.totalEarned, verifiedBalance),
             approvedBalanceUSD: dupApprovedUsd,
+            taskPoints: Math.max(vault.taskPoints || 0, txOutcome.serverCat.taskPoints),
             pendingTxs: remainingPendingOthers,
             verifiedTxs: [
               { ...localEntry, balanceAfter: txOutcome.balance, status: 'verified' as const },
@@ -1110,25 +1175,61 @@ export async function commitAtomicPointsTransaction(params: {
           reason: 'Insufficient verified balance.',
         };
       }
-      if (isQuotaOrResourceExhausted(err)) {
+      const cls = classifyFirestoreError(err);
+      errorClassification = cls;
+      const serviceErr = cls === 'service_unavailable';
+      if (serviceErr) {
+        firestoreServiceUnavailable = true;
+        markFirestoreServiceUnavailable(err, 'commitAtomicPointsTransaction');
+      } else if (cls === 'quota_exceeded') {
         notifyServerBusy();
       }
-      firestorePermissionDenied = isPermissionOrAuthError(err);
-      firestoreFailureReason = firestorePermissionDenied
-        ? 'Verification pending sign-in refresh.'
-        : 'Saved offline — pending verification once online.';
-      safeLog('Wallet', 'warn', 'Firestore transaction failed; holding reward in pending verification queue', {
-        category,
-        permissionDenied: firestorePermissionDenied,
-        code: err?.code || (err instanceof Error ? err.message.slice(0, 80) : 'unknown'),
-      });
+      firestorePermissionDenied = cls === 'permission_denied' || cls === 'unauthenticated';
+      errorCode = serviceErr
+        ? 'service-unavailable'
+        : firestorePermissionDenied
+          ? 'permission-denied'
+          : cls === 'quota_exceeded'
+            ? 'resource-exhausted'
+            : String(err?.code || 'unavailable');
+      firestoreFailureReason = serviceErr
+        ? 'Cloud reward verification is temporarily paused; holding reward safely in pending verification queue.'
+        : firestorePermissionDenied
+          ? 'Permission verification pending — reward held safely until account permissions are restored.'
+          : 'Saved offline — pending verification once online.';
+      const nowMs = Date.now();
+      if (nowMs - lastPendingQueueWarnAt >= 30_000) {
+        lastPendingQueueWarnAt = nowMs;
+        safeLog('Wallet', 'warn', 'Firestore transaction failed; holding reward in pending verification queue', {
+          category,
+          errorClassification: cls,
+          serviceUnavailable: serviceErr,
+          permissionDenied: firestorePermissionDenied,
+          code: errorCode,
+        });
+      }
     }
-  } else if (db && !sessionCheck.ok) {
+  } else if (db && !sessionCheck.ok && !firestoreServiceUnavailable) {
     firestorePermissionDenied = sessionCheck.reason === 'uid_mismatch' || sessionCheck.reason === 'token_unavailable';
+    errorClassification =
+      sessionCheck.reason === 'offline'
+        ? 'offline'
+        : firestorePermissionDenied
+          ? 'permission_denied'
+          : 'unauthenticated';
+    errorCode =
+      sessionCheck.reason === 'offline'
+        ? 'offline'
+        : firestorePermissionDenied
+          ? 'permission-denied'
+          : 'unauthenticated';
     firestoreFailureReason =
       sessionCheck.reason === 'offline'
         ? 'Offline — reward queued pending verification once online.'
         : 'Account verification pending — reward held in pending verification queue.';
+  } else if (!db && !firestoreServiceUnavailable) {
+    errorClassification = 'offline';
+    errorCode = 'unavailable';
   }
 
   // CRITICAL: Unconfirmed / failed-sync / permission-denied rewards MUST NEVER be added to
@@ -1158,6 +1259,9 @@ export async function commitAtomicPointsTransaction(params: {
       referralPoints: vault.referralPoints,
       entry: vault.pendingTxs.find((t) => t.txId === cleanTxId) || pendingEntry,
       reason: firestoreFailureReason,
+      errorClassification,
+      errorCode,
+      requiresReauth: firestorePermissionDenied,
     };
   }
 
@@ -1190,6 +1294,13 @@ export async function commitAtomicPointsTransaction(params: {
       requiresReauth: firestorePermissionDenied,
     },
     timestamp: Date.now(),
+    lastErrorCode: firestoreServiceUnavailable
+      ? 'service-unavailable'
+      : firestorePermissionDenied
+        ? 'permission-denied'
+        : errorCode,
+    requiresReauth: firestorePermissionDenied,
+    nextRetryAt: Date.now() + 15_000,
   });
 
   return {
@@ -1209,6 +1320,9 @@ export async function commitAtomicPointsTransaction(params: {
     referralPoints: vault.referralPoints,
     entry: pendingEntry,
     reason: firestoreFailureReason || 'Reward pending verification — not yet credited to spendable balance.',
+    errorClassification,
+    errorCode,
+    requiresReauth: firestorePermissionDenied,
   };
 }
 
@@ -1287,7 +1401,7 @@ export async function commitVerifiedRewardedAdPoint(params: {
     verifiedTxs: [auditEntry, ...vault.verifiedTxs.filter((t) => t.txId !== cleanTxId)].slice(0, 200),
   });
 
-  if (isAuthenticatedUid(params.uid)) {
+  if (isAuthenticatedUid(params.uid) && !isFirestoreServiceUnavailableBlocked()) {
     const adSession = await verifyFirebaseSessionForUid(params.uid);
     const db = adSession.ok ? getFirestoreDB() : null;
     if (db) {
@@ -1421,7 +1535,68 @@ export async function recordEligibleActivityPoint(params: {
  * - Keeps approvedBalanceUSD strictly separate from points.
  * - Automatically detects & safely reconciles verified ledger mismatches with audit logging.
  */
-export async function loadVerifiedUserBalance(uid: string): Promise<VerifiedBalanceLoadResult> {
+export async function loadVerifiedUserBalance(
+  uid: string,
+  options?: { forceRefresh?: boolean }
+): Promise<VerifiedBalanceLoadResult> {
+  const vault = readLocalPointsVault(uid);
+  const buildCachedResult = (
+    errorReason: string,
+    errorClassification?: FirestoreErrorClassification,
+    errorCode?: string
+  ): VerifiedBalanceLoadResult => ({
+    syncStatus: 'cached_unverified',
+    points: vault.points,
+    todayPoints: vault.todayPoints,
+    totalEarned: Math.max(vault.totalEarned, vault.points),
+    streakDays: vault.streakDays,
+    approvedBalanceUSD: vault.approvedBalanceUSD,
+    pendingSyncCount: vault.pendingTxs.length,
+    transactions: [...vault.pendingTxs, ...vault.verifiedTxs].slice(0, 150),
+    errorReason,
+    errorClassification,
+    errorCode,
+  });
+
+  if (isFirestoreServiceUnavailableBlocked()) {
+    return buildCachedResult(
+      'Cloud verification paused temporarily; showing last confirmed balance.',
+      'service_unavailable',
+      'service-unavailable'
+    );
+  }
+
+  const existingLoad = inFlightBalanceLoadMap.get(uid);
+  if (existingLoad) {
+    return existingLoad;
+  }
+
+  const lastLoadedAt = lastVerifiedBalanceLoadAtMap.get(uid) || 0;
+  if (!options?.forceRefresh && vault.lastVerifiedAt && Date.now() - lastLoadedAt < 10_000) {
+    return {
+      syncStatus: 'verified',
+      points: vault.points,
+      todayPoints: vault.todayPoints,
+      totalEarned: Math.max(vault.totalEarned, vault.points),
+      streakDays: vault.streakDays,
+      approvedBalanceUSD: vault.approvedBalanceUSD,
+      pendingSyncCount: vault.pendingTxs.length,
+      transactions: [...vault.pendingTxs, ...vault.verifiedTxs].slice(0, 150),
+      pointsResetMigrationId: vault.pointsResetMigrationId,
+      pointsResetAt: vault.pointsResetAt,
+    };
+  }
+
+  const loadPromise = executeLoadVerifiedUserBalance(uid).finally(() => {
+    if (inFlightBalanceLoadMap.get(uid) === loadPromise) {
+      inFlightBalanceLoadMap.delete(uid);
+    }
+  });
+  inFlightBalanceLoadMap.set(uid, loadPromise);
+  return loadPromise;
+}
+
+async function executeLoadVerifiedUserBalance(uid: string): Promise<VerifiedBalanceLoadResult> {
   const vault = readLocalPointsVault(uid);
   const todayKey = getLocalDateKey();
 
@@ -1473,7 +1648,11 @@ export async function loadVerifiedUserBalance(uid: string): Promise<VerifiedBala
     try {
       [userSnap, ledgerSnap] = await fetchUserAndLedger();
     } catch (firstReadErr: any) {
-      if (isPermissionOrAuthError(firstReadErr) && auth.currentUser?.uid === uid) {
+      if (
+        !isServiceLevelFirestoreUnavailable(firstReadErr) &&
+        isPermissionOrAuthError(firstReadErr) &&
+        auth.currentUser?.uid === uid
+      ) {
         const refreshed = await getFreshFirebaseIdToken(true).catch(() => null);
         if (refreshed) {
           [userSnap, ledgerSnap] = await fetchUserAndLedger();
@@ -1484,6 +1663,8 @@ export async function loadVerifiedUserBalance(uid: string): Promise<VerifiedBala
         throw firstReadErr;
       }
     }
+    clearFirestoreServiceUnavailable();
+    lastVerifiedBalanceLoadAtMap.set(uid, Date.now());
 
     const serverLedger: PointsLedgerEntry[] = ledgerSnap
       ? ledgerSnap.docs.map((d) => {
@@ -1507,6 +1688,10 @@ export async function loadVerifiedUserBalance(uid: string): Promise<VerifiedBala
       try {
         userSnap = await getDocFromServer(userRef);
       } catch (serverErr: any) {
+        const cls = classifyFirestoreError(serverErr);
+        if (cls === 'service_unavailable') {
+          markFirestoreServiceUnavailable(serverErr, 'loadVerifiedUserBalance');
+        }
         return {
           syncStatus: 'cached_unverified',
           points: vault.points,
@@ -1516,8 +1701,16 @@ export async function loadVerifiedUserBalance(uid: string): Promise<VerifiedBala
           approvedBalanceUSD: vault.approvedBalanceUSD,
           pendingSyncCount: vault.pendingTxs.length,
           transactions: [...vault.pendingTxs, ...vault.verifiedTxs].slice(0, 150),
-          errorReason:
-            serverErr?.message || 'Unable to verify cloud account right now; showing last confirmed balance.',
+          errorReason: redactSensitiveText(
+            serverErr?.message || 'Unable to verify cloud account right now; showing last confirmed balance.'
+          ),
+          errorClassification: cls,
+          errorCode:
+            cls === 'service_unavailable'
+              ? 'service-unavailable'
+              : cls === 'permission_denied' || cls === 'unauthenticated'
+                ? 'permission-denied'
+                : String(serverErr?.code || 'unavailable'),
         };
       }
     }
@@ -1628,6 +1821,18 @@ export async function loadVerifiedUserBalance(uid: string): Promise<VerifiedBala
       pointsResetAt: updatedVault.pointsResetAt,
     };
   } catch (err: any) {
+    const cls = classifyFirestoreError(err);
+    if (cls === 'service_unavailable') {
+      markFirestoreServiceUnavailable(err, 'loadVerifiedUserBalance');
+    } else if (cls === 'quota_exceeded') {
+      notifyServerBusy();
+    }
+    const errCode =
+      cls === 'service_unavailable'
+        ? 'service-unavailable'
+        : cls === 'permission_denied' || cls === 'unauthenticated'
+          ? 'permission-denied'
+          : String(err?.code || 'unavailable');
     // CRITICAL: Never return 0 on transient Firestore/network failure!
     return {
       syncStatus: 'cached_unverified',
@@ -1638,7 +1843,15 @@ export async function loadVerifiedUserBalance(uid: string): Promise<VerifiedBala
       approvedBalanceUSD: vault.approvedBalanceUSD,
       pendingSyncCount: vault.pendingTxs.length,
       transactions: [...vault.pendingTxs, ...vault.verifiedTxs].slice(0, 150),
-      errorReason: err?.message || 'Unable to verify balance right now; showing last verified balance.',
+      errorReason: redactSensitiveText(
+        cls === 'permission_denied' || cls === 'unauthenticated'
+          ? 'Account permissions could not be verified; showing last confirmed balance.'
+          : cls === 'service_unavailable'
+            ? 'Cloud reward service temporarily paused; showing last confirmed balance.'
+            : err?.message || 'Unable to verify balance right now; showing last verified balance.'
+      ),
+      errorClassification: cls,
+      errorCode: errCode,
     };
   }
 }
