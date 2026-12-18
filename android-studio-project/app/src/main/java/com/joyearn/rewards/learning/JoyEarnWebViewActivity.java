@@ -592,6 +592,10 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
             if (path != null && path.startsWith("/api/")) {
                 return APP_ORIGIN;
             }
+            String oauthFlag = data.getQueryParameter("joyearn_oauth");
+            if (oauthFlag != null && !oauthFlag.isEmpty()) {
+                return APP_ORIGIN;
+            }
             return data.toString();
         }
         return APP_ORIGIN;

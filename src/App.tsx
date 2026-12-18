@@ -712,6 +712,11 @@ export default function App() {
         authSettled = true;
         clearTimeout(startupGuardTimer);
         setAuthReady(true);
+        adMobManager.setActiveUserUid(user.uid);
+        setHasCompletedFirstOpen(true);
+        try {
+          localStorage.setItem('joyearn_has_completed_onboarding', 'true');
+        } catch {}
         handleUserChange({
           uid: user.uid,
           displayName: user.displayName,
@@ -719,6 +724,7 @@ export default function App() {
           photoURL: user.photoURL,
           confirmationEmailSent: localStorage.getItem(`joyearn_email_sent_${user.uid}`) === 'true',
         });
+        setActiveTab('home');
       }
     };
     window.addEventListener('joyearn_native_auth_completed', handleNativeAuthCompleted);
@@ -735,13 +741,15 @@ export default function App() {
             photoURL: res.user.photoURL,
             confirmationEmailSent: isEmailSent,
           };
-          currentUserRef.current = redirectedUser;
-          setCurrentUser(redirectedUser);
-          adMobManager.setActiveUserUid(res.user.uid);
-          if (res.user.displayName) {
-            setUserName(res.user.displayName.split(' ')[0]);
-          }
           authSettled = true;
+          clearTimeout(startupGuardTimer);
+          adMobManager.setActiveUserUid(res.user.uid);
+          setHasCompletedFirstOpen(true);
+          try {
+            localStorage.setItem('joyearn_has_completed_onboarding', 'true');
+          } catch {}
+          handleUserChange(redirectedUser);
+          setActiveTab('home');
           setAuthReady(true);
         }
       })
@@ -751,7 +759,7 @@ export default function App() {
       });
 
     const startupGuardTimer = setTimeout(() => {
-      if (!authSettled) {
+      if (!authSettled && !redirectResolvedUser) {
         const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
         const activeFirebaseUser = auth.currentUser;
         if (activeFirebaseUser && !currentUserRef.current) {
@@ -784,7 +792,8 @@ export default function App() {
             }
           }
         } else {
-          clearSessionKeepEmailHint();
+          // Do not wipe saved profile snapshots before onAuthStateChanged confirms signed-out state;
+          // slow mobile networks can finish persistence hydration shortly after 4.5s.
           currentUserRef.current = null;
           setCurrentUser(null);
           adMobManager.setActiveUserUid(null);
@@ -2527,9 +2536,13 @@ export default function App() {
       <FirstOpenAuthScreen
         onSuccessAuth={(user, bonus) => {
           void bonus;
+          adMobManager.setActiveUserUid(user.uid);
           handleUserChange(user);
+          setActiveTab('home');
           setHasCompletedFirstOpen(true);
-          localStorage.setItem('joyearn_has_completed_onboarding', 'true');
+          try {
+            localStorage.setItem('joyearn_has_completed_onboarding', 'true');
+          } catch {}
         }}
         seniorMode={effectiveUrdu}
       />

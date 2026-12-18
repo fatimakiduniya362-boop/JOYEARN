@@ -81,7 +81,7 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": "1872c500de691dce40960bb85481de07"
   }, {
     "url": "index.html",
-    "revision": "c23c7fe824e59538f51fd06a2f13719b"
+    "revision": "d3000e1f8e72b2f45ef428bafaf1ec22"
   }, {
     "url": "assets/vendor-ui-Bm3HdA3s.js",
     "revision": null
@@ -98,10 +98,10 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "assets/rolldown-runtime-Dwys_PaA.js",
     "revision": null
   }, {
-    "url": "assets/index-bFnZwoBo.js",
+    "url": "assets/index-Dje8-jUN.css",
     "revision": null
   }, {
-    "url": "assets/index-Dje8-jUN.css",
+    "url": "assets/index-CWeONOZX.js",
     "revision": null
   }, {
     "url": "assets/feature-studio-sLDiBK2r.js",

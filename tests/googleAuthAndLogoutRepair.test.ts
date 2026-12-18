@@ -179,6 +179,7 @@ async function runGoogleAuthAndLogoutRepairTests() {
     assert.ok(webView.includes('handleNativeGoogleAuthCallback(data)'), 'WebView must parse joyearn://auth fragment tokens');
     assert.ok(webView.includes('consumePendingAuthResult()'), 'AndroidGoogleAuth bridge must expose consumePendingAuthResult');
     assert.ok(webView.includes('deliveringNativeGoogleAuth'), 'WebView must prevent duplicate concurrent native Google auth deliveries');
+    assert.ok(webView.includes('data.getQueryParameter("joyearn_oauth")'), 'WebView must strip joyearn_oauth links so App Links never trap WebView on the bridge page');
 
     const workerSrc = read('worker.ts');
     assert.ok(
@@ -190,6 +191,8 @@ async function runGoogleAuthAndLogoutRepairTests() {
     assert.ok(appSrc.includes("get('joyearn_oauth') === 'android'"), 'App.tsx must route Android Chrome Custom Tab OAuth bridge URL');
     assert.ok(appSrc.includes('setupNativeGoogleAuthBridge()'), 'App.tsx must initialize native Google Auth bridge listener');
     assert.ok(appSrc.includes('clearSessionKeepEmailHint()'), 'App.tsx must preserve user email hint & per-UID balances on session expiry');
+    const homeRedirects = (appSrc.match(/setActiveTab\('home'\);/g) || []).length;
+    assert.ok(homeRedirects >= 3, 'App.tsx must route native auth, redirect auth, and login success directly to Home');
 
     const bridgeHtml = renderToStaticMarkup(React.createElement(AndroidOAuthBridgePage));
     assert.ok(bridgeHtml.includes('Continue with Google'));
