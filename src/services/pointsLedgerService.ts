@@ -21,6 +21,7 @@ import {
   markFirestoreServiceUnavailable,
   clearFirestoreServiceUnavailable,
   classifyFirestoreError,
+  buildSafeFirestoreDiagContext,
   FirestoreErrorClassification,
 } from './firestoreService';
 import {
@@ -1180,7 +1181,10 @@ async function executeCommitAtomicPointsTransaction(params: {
       const serviceErr = cls === 'service_unavailable';
       if (serviceErr) {
         firestoreServiceUnavailable = true;
-        markFirestoreServiceUnavailable(err, 'commitAtomicPointsTransaction');
+        markFirestoreServiceUnavailable(err, 'commitAtomicPointsTransaction', {
+          targetUid: uid,
+          path: `users/${uid}/reward_ledger/${cleanTxId}`,
+        });
       } else if (cls === 'quota_exceeded') {
         notifyServerBusy();
       }
@@ -1206,6 +1210,7 @@ async function executeCommitAtomicPointsTransaction(params: {
           serviceUnavailable: serviceErr,
           permissionDenied: firestorePermissionDenied,
           code: errorCode,
+          ...buildSafeFirestoreDiagContext(uid, `users/${uid}/reward_ledger/${cleanTxId}`),
         });
       }
     }
@@ -1227,6 +1232,19 @@ async function executeCommitAtomicPointsTransaction(params: {
       sessionCheck.reason === 'offline'
         ? 'Offline — reward queued pending verification once online.'
         : 'Account verification pending — reward held in pending verification queue.';
+    if (sessionCheck.reason !== 'offline') {
+      const nowMs = Date.now();
+      if (nowMs - lastPendingQueueWarnAt >= 30_000) {
+        lastPendingQueueWarnAt = nowMs;
+        safeLog('Wallet', 'warn', 'Skipped Firestore transaction because auth session check failed', {
+          category,
+          sessionReason: sessionCheck.reason,
+          errorClassification,
+          code: errorCode,
+          ...buildSafeFirestoreDiagContext(uid, `users/${uid}/reward_ledger/${cleanTxId}`),
+        });
+      }
+    }
   } else if (!db && !firestoreServiceUnavailable) {
     errorClassification = 'offline';
     errorCode = 'unavailable';
@@ -1602,6 +1620,16 @@ async function executeLoadVerifiedUserBalance(uid: string): Promise<VerifiedBala
 
   const sessionCheck = await verifyFirebaseSessionForUid(uid);
   if (!sessionCheck.ok) {
+    if (sessionCheck.reason !== 'offline') {
+      const nowMs = Date.now();
+      if (nowMs - lastPendingQueueWarnAt >= 30_000) {
+        lastPendingQueueWarnAt = nowMs;
+        safeLog('Firestore', 'warn', 'Skipped Firestore balance/ledger read due to auth session check', {
+          sessionReason: sessionCheck.reason,
+          ...buildSafeFirestoreDiagContext(uid, `users/${uid}`),
+        });
+      }
+    }
     return {
       syncStatus: 'cached_unverified',
       points: vault.points,
@@ -1689,9 +1717,23 @@ async function executeLoadVerifiedUserBalance(uid: string): Promise<VerifiedBala
         userSnap = await getDocFromServer(userRef);
       } catch (serverErr: any) {
         const cls = classifyFirestoreError(serverErr);
+        const errCode =
+          cls === 'service_unavailable'
+            ? 'service-unavailable'
+            : cls === 'permission_denied' || cls === 'unauthenticated'
+              ? 'permission-denied'
+              : String(serverErr?.code || 'unavailable');
         if (cls === 'service_unavailable') {
-          markFirestoreServiceUnavailable(serverErr, 'loadVerifiedUserBalance');
+          markFirestoreServiceUnavailable(serverErr, 'loadVerifiedUserBalance', {
+            targetUid: uid,
+            path: `users/${uid}`,
+          });
         }
+        safeLog('Firestore', 'warn', 'Server profile read failed during balance verification', {
+          errorClassification: cls,
+          code: errCode,
+          ...buildSafeFirestoreDiagContext(uid, `users/${uid}`),
+        });
         return {
           syncStatus: 'cached_unverified',
           points: vault.points,
@@ -1705,12 +1747,7 @@ async function executeLoadVerifiedUserBalance(uid: string): Promise<VerifiedBala
             serverErr?.message || 'Unable to verify cloud account right now; showing last confirmed balance.'
           ),
           errorClassification: cls,
-          errorCode:
-            cls === 'service_unavailable'
-              ? 'service-unavailable'
-              : cls === 'permission_denied' || cls === 'unauthenticated'
-                ? 'permission-denied'
-                : String(serverErr?.code || 'unavailable'),
+          errorCode: errCode,
         };
       }
     }
@@ -1822,17 +1859,29 @@ async function executeLoadVerifiedUserBalance(uid: string): Promise<VerifiedBala
     };
   } catch (err: any) {
     const cls = classifyFirestoreError(err);
-    if (cls === 'service_unavailable') {
-      markFirestoreServiceUnavailable(err, 'loadVerifiedUserBalance');
-    } else if (cls === 'quota_exceeded') {
-      notifyServerBusy();
-    }
     const errCode =
       cls === 'service_unavailable'
         ? 'service-unavailable'
         : cls === 'permission_denied' || cls === 'unauthenticated'
           ? 'permission-denied'
           : String(err?.code || 'unavailable');
+    if (cls === 'service_unavailable') {
+      markFirestoreServiceUnavailable(err, 'loadVerifiedUserBalance', {
+        targetUid: uid,
+        path: `users/${uid}`,
+      });
+    } else if (cls === 'quota_exceeded') {
+      notifyServerBusy();
+    }
+    const nowMs = Date.now();
+    if (nowMs - lastPendingQueueWarnAt >= 30_000) {
+      lastPendingQueueWarnAt = nowMs;
+      safeLog('Firestore', 'warn', 'Profile/reward ledger read failed; preserving last confirmed balance', {
+        errorClassification: cls,
+        code: errCode,
+        ...buildSafeFirestoreDiagContext(uid, `users/${uid}/reward_ledger`),
+      });
+    }
     // CRITICAL: Never return 0 on transient Firestore/network failure!
     return {
       syncStatus: 'cached_unverified',

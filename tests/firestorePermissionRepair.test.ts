@@ -48,6 +48,8 @@ import {
   isFirestoreServiceUnavailableBlocked,
   resetFirestoreCircuitBreakerForTests,
   handleFirestoreError,
+  formatSafeFirestoreDiagContext,
+  markFirestoreServiceUnavailable,
   OperationType,
   queueWriteLocally,
   flushOfflineWriteQueue,
@@ -290,6 +292,128 @@ async function runTests() {
     assert.ok(!thrownInfo.path.includes('PrivateUid88888'));
 
     console.log('✓ 5: Zero private user data (email, UID, displayName, bearer token) exposed in logs');
+  }
+
+  // 6. Safe Firestore diagnostic context (authState, uidMatch, projectId, databaseId, redacted path)
+  {
+    const matched = formatSafeFirestoreDiagContext({
+      currentAuthUid: 'ownerUidAlpha12345',
+      targetUid: 'ownerUidAlpha12345',
+      docPath: 'users/ownerUidAlpha12345/reward_ledger/ptx_ok_1',
+    });
+    assert.equal(matched.authState, 'authenticated');
+    assert.equal(matched.uidMatch, true);
+    assert.equal(matched.projectId, 'gen-lang-client-0919717194');
+    assert.equal(matched.databaseId, '(default)');
+    assert.equal(matched.path, 'users/[REDACTED_UID]/reward_ledger/ptx_ok_1');
+    assert.ok(!matched.path.includes('ownerUidAlpha12345'));
+
+    const mismatched = formatSafeFirestoreDiagContext({
+      currentAuthUid: 'attackerUid99999',
+      targetUid: 'victimUid11111',
+      docPath: 'users/victimUid11111/reward_ledger/ptx_blocked_1',
+    });
+    assert.equal(mismatched.authState, 'authenticated');
+    assert.equal(mismatched.uidMatch, false);
+    assert.ok(!mismatched.path.includes('victimUid11111'));
+    assert.ok(!mismatched.path.includes('attackerUid99999'));
+    assert.equal(mismatched.path, 'users/[REDACTED_UID]/reward_ledger/ptx_blocked_1');
+
+    const unauth = formatSafeFirestoreDiagContext({
+      currentAuthUid: null,
+      targetUid: 'short',
+      docPath: 'users/short',
+    });
+    assert.equal(unauth.authState, 'unauthenticated');
+    assert.equal(unauth.uidMatch, false);
+    assert.equal(unauth.path, 'users/[REDACTED_UID]');
+
+    const nonUser = formatSafeFirestoreDiagContext({
+      currentAuthUid: null,
+      docPath: 'test/connection',
+    });
+    assert.equal(nonUser.authState, 'unauthenticated');
+    assert.equal(nonUser.uidMatch, null);
+    assert.equal(nonUser.path, 'test/connection');
+
+    // safeLog preserves exact authState enum while redacting authToken/authorization/password/apiKey
+    const capturedWarn: Array<unknown[]> = [];
+    const origWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      capturedWarn.push(args);
+    };
+    try {
+      safeLog('Firestore', 'warn', 'Diag check', {
+        ...matched,
+        authToken: 'secret-token-value',
+        authorization: 'Bearer eyJhbGciOi',
+        password: 'my-password',
+        apiKey: 'AIzaSyFakeKeyValue123456789012345',
+      });
+    } finally {
+      console.warn = origWarn;
+    }
+    const warnMeta = capturedWarn[0]?.[2] as Record<string, unknown>;
+    assert.equal(warnMeta?.authState, 'authenticated');
+    assert.equal(warnMeta?.uidMatch, true);
+    assert.equal(warnMeta?.projectId, 'gen-lang-client-0919717194');
+    assert.equal(warnMeta?.databaseId, '(default)');
+    assert.equal(warnMeta?.path, 'users/[REDACTED_UID]/reward_ledger/ptx_ok_1');
+    assert.equal(warnMeta?.authToken, '[REDACTED]');
+    assert.equal(warnMeta?.authorization, '[REDACTED]');
+    assert.equal(warnMeta?.password, '[REDACTED]');
+    assert.equal(warnMeta?.apiKey, '[REDACTED]');
+
+    // handleFirestoreError emits safe diagnostic context fields
+    const capturedErr: Array<unknown[]> = [];
+    const origErr = console.error;
+    console.error = (...args: unknown[]) => {
+      capturedErr.push(args);
+    };
+    try {
+      handleFirestoreError(
+        Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' }),
+        OperationType.GET,
+        'users/TargetOwnerUid1234/reward_ledger/tx_diag_2'
+      );
+    } catch {
+      // expected throw
+    } finally {
+      console.error = origErr;
+    }
+    const errMeta = capturedErr[0]?.[2] as Record<string, unknown>;
+    assert.equal(errMeta?.authState, 'unauthenticated');
+    assert.equal(errMeta?.uidMatch, false);
+    assert.equal(errMeta?.projectId, 'gen-lang-client-0919717194');
+    assert.equal(errMeta?.databaseId, '(default)');
+    assert.equal(errMeta?.path, 'users/[REDACTED_UID]/reward_ledger/tx_diag_2');
+    assert.ok(!JSON.stringify(errMeta).includes('TargetOwnerUid1234'));
+
+    // markFirestoreServiceUnavailable emits safe diagnostic context fields
+    resetFirestoreCircuitBreakerForTests();
+    const cbLogs: Array<unknown[]> = [];
+    console.warn = (...args: unknown[]) => {
+      cbLogs.push(args);
+    };
+    try {
+      markFirestoreServiceUnavailable(
+        new Error('Permission denied on the service.'),
+        'loadVerifiedUserBalance',
+        { targetUid: 'OwnerProfileUid5678', path: 'users/OwnerProfileUid5678' }
+      );
+    } finally {
+      console.warn = origWarn;
+      resetFirestoreCircuitBreakerForTests();
+    }
+    const cbMeta = cbLogs[0]?.[2] as Record<string, unknown>;
+    assert.equal(cbMeta?.authState, 'unauthenticated');
+    assert.equal(cbMeta?.uidMatch, false);
+    assert.equal(cbMeta?.projectId, 'gen-lang-client-0919717194');
+    assert.equal(cbMeta?.databaseId, '(default)');
+    assert.equal(cbMeta?.path, 'users/[REDACTED_UID]');
+    assert.ok(!JSON.stringify(cbMeta).includes('OwnerProfileUid5678'));
+
+    console.log('✓ 6: Safe diagnostic logs emit authState, uidMatch, projectId, databaseId, and redacted path without leaking secrets/UIDs');
   }
 
   console.log('\nALL FIRESTORE PERMISSION REPAIR TESTS PASSED!');

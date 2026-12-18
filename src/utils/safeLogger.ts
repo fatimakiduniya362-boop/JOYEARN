@@ -29,10 +29,23 @@ export function redactSensitiveText(input: string): string {
     .slice(0, 400);
 }
 
+const SAFE_PROJECT_ID_REGEX = /^[a-z][a-z0-9-]{4,29}$/;
+
 export function sanitizeLogMeta(meta?: Record<string, unknown>): Record<string, unknown> | undefined {
   if (!meta || typeof meta !== 'object') return undefined;
   const clean: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(meta)) {
+    if (
+      key === 'authState' &&
+      (value === 'authenticated' || value === 'unauthenticated')
+    ) {
+      clean[key] = value;
+      continue;
+    }
+    if (key === 'projectId' && typeof value === 'string' && SAFE_PROJECT_ID_REGEX.test(value)) {
+      clean[key] = value;
+      continue;
+    }
     if (SENSITIVE_KEY_PATTERN.test(key)) {
       clean[key] = '[REDACTED]';
       continue;

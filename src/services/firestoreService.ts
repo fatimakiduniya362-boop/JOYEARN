@@ -65,13 +65,78 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export interface SafeFirestoreDiagContext {
+  authState: 'authenticated' | 'unauthenticated';
+  uidMatch: boolean | null;
+  projectId: string;
+  databaseId: string;
+  path: string;
+}
+
+function extractUserIdFromPath(docPath?: string | null): string | null {
+  if (!docPath) return null;
+  const match = /^\/?users\/([^/]+)/.exec(docPath);
+  return match ? match[1] : null;
+}
+
+function redactPathWithKnownUids(
+  docPath: string | null | undefined,
+  knownUids: Array<string | null | undefined>
+): string {
+  if (!docPath) return 'unknown';
+  let scrubbed = docPath;
+  for (const candidate of knownUids) {
+    if (candidate && candidate.length > 0) {
+      scrubbed = scrubbed.split(candidate).join('[REDACTED_UID]');
+    }
+  }
+  return redactSensitiveText(scrubbed);
+}
+
+export function formatSafeFirestoreDiagContext(input: {
+  currentAuthUid: string | null | undefined;
+  targetUid?: string | null;
+  docPath?: string | null;
+}): SafeFirestoreDiagContext {
+  const effectiveTargetUid = input.targetUid ?? extractUserIdFromPath(input.docPath);
+  const hasAuth = typeof input.currentAuthUid === 'string' && input.currentAuthUid.length > 0;
+  const hasTarget = typeof effectiveTargetUid === 'string' && effectiveTargetUid.length > 0;
+  const uidMatch: boolean | null = hasAuth
+    ? hasTarget
+      ? input.currentAuthUid === effectiveTargetUid
+      : null
+    : hasTarget
+      ? false
+      : null;
+
+  return {
+    authState: hasAuth ? 'authenticated' : 'unauthenticated',
+    uidMatch,
+    projectId: firebaseConfig.projectId,
+    databaseId: getConfiguredDatabaseId() || '(default)',
+    path: redactPathWithKnownUids(input.docPath, [effectiveTargetUid, input.currentAuthUid]),
+  };
+}
+
+export function buildSafeFirestoreDiagContext(
+  targetUid?: string | null,
+  docPath?: string | null
+): SafeFirestoreDiagContext {
+  return formatSafeFirestoreDiagContext({
+    currentAuthUid: auth.currentUser?.uid ?? null,
+    targetUid,
+    docPath,
+  });
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
   const errMsg = redactSensitiveText(error instanceof Error ? error.message : String(error));
-  const safePath = path ? redactSensitiveText(path) : null;
+  const diag = buildSafeFirestoreDiagContext(null, path);
+  const safePath = path ? diag.path : null;
   const currentUser = auth.currentUser;
   const info: FirestoreErrorInfo = {
     error: errMsg.slice(0, 260),
@@ -94,7 +159,7 @@ export function handleFirestoreError(
   };
   safeLog('Security', 'error', `Firestore ${operationType} failed on ${safePath || 'unknown'}`, {
     operationType,
-    path: safePath || 'unknown',
+    ...diag,
     error: info.error,
   });
   throw new Error(JSON.stringify(info));
@@ -230,7 +295,8 @@ export function isServiceLevelFirestoreUnavailable(err: any): boolean {
 
 export function markFirestoreServiceUnavailable(
   errOrReason?: unknown,
-  source: string = 'firestore'
+  source: string = 'firestore',
+  diagContext?: { targetUid?: string | null; path?: string | null }
 ): { blockedUntil: number; failureCount: number; reason: string } {
   firestoreServiceFailureCount = Math.min(10, firestoreServiceFailureCount + 1);
   const backoffMs = Math.min(
@@ -258,10 +324,10 @@ export function markFirestoreServiceUnavailable(
   const now = Date.now();
   if (now - firestoreServiceLastWarnedAt >= 60_000) {
     firestoreServiceLastWarnedAt = now;
+    const diag = buildSafeFirestoreDiagContext(diagContext?.targetUid, diagContext?.path);
     safeLog('Security', 'warn', 'Firestore service circuit breaker opened after cloud error', {
       source,
-      projectId: firebaseConfig.projectId,
-      databaseId: getConfiguredDatabaseId() || '(default)',
+      ...diag,
       failureCount: firestoreServiceFailureCount,
       retryInSec: Math.round(backoffMs * 0.001),
     });
@@ -491,7 +557,9 @@ export async function testFirestoreConnection(options?: { force?: boolean }): Pr
       const code = String(error?.code || '');
       const msg = error instanceof Error ? error.message : String(error);
       if (isServiceLevelFirestoreUnavailable(error)) {
-        const opened = markFirestoreServiceUnavailable(error, 'testFirestoreConnection');
+        const opened = markFirestoreServiceUnavailable(error, 'testFirestoreConnection', {
+          path: 'test/connection',
+        });
         return { online: false, code: code || 'service-unavailable', reason: opened.reason };
       }
       if (code === 'permission-denied') {
@@ -503,15 +571,15 @@ export async function testFirestoreConnection(options?: { force?: boolean }): Pr
         lastConnectionTestResult = { ...res, checkedAt: Date.now() };
         safeLog('Security', 'warn', 'Firestore server check denied by rules', {
           code: 'permission-denied',
-          projectId: firebaseConfig.projectId,
-          databaseId: getConfiguredDatabaseId() || '(default)',
+          ...buildSafeFirestoreDiagContext(null, 'test/connection'),
         });
         return res;
       }
       if (code === 'not-found') {
         const opened = markFirestoreServiceUnavailable(
           `Firestore database "${getConfiguredDatabaseId() || '(default)'}" was not found for project "${firebaseConfig.projectId}".`,
-          'testFirestoreConnection'
+          'testFirestoreConnection',
+          { path: 'test/connection' }
         );
         return { online: false, code: 'not-found', reason: opened.reason };
       }

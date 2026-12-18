@@ -1,6 +1,7 @@
 import { Component, ErrorInfo, ReactNode } from 'react';
 import { AlertTriangle, RefreshCw, Trash2 } from 'lucide-react';
 import { crashlytics } from '../services/crashlytics';
+import { safeLog } from '../utils/safeLogger';
 
 interface Props {
   children: ReactNode;
@@ -22,7 +23,9 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error('Uncaught error caught by ErrorBoundary:', error, errorInfo);
+    safeLog('Security', 'error', 'Uncaught error caught by ErrorBoundary', {
+      name: error?.name || 'Error',
+    });
     // Real-time Firebase Crashlytics logging
     crashlytics.recordError(error, {
       type: 'fatal',

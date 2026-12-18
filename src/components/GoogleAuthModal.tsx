@@ -24,6 +24,7 @@ import {
   sendPasswordReset,
 } from '../services/googleAuth';
 import { AppUser } from '../types';
+import { safeLog } from '../utils/safeLogger';
 
 interface GoogleAuthModalProps {
   currentUser: AppUser | null;
@@ -134,7 +135,9 @@ export const GoogleAuthModal: React.FC<GoogleAuthModalProps> = ({
         return;
       }
 
-      console.error(err);
+      safeLog('Auth', 'error', 'Google sign-in failed', {
+        code: getShortAuthErrorRef(err),
+      });
       setErrorMessage(formatAuthErrorMessage(err, seniorMode));
     } finally {
       authLockRef.current = false;

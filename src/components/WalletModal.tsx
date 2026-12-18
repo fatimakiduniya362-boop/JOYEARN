@@ -17,6 +17,7 @@ import { submitWithdrawalRequestToCloud, loadUserWithdrawals } from '../services
 import { ADMIN_EMAIL } from './AdminWithdrawalModal';
 import type { VerifiedRewardedAdCallbackPayload } from './AdMobRewardedModal';
 import { adMobManager } from '../services/adMobService';
+import { safeLog } from '../utils/safeLogger';
 
 import {
   POINTS_PER_DOLLAR,
@@ -226,7 +227,9 @@ export const WalletModal: React.FC<WalletModalProps> = ({
       await fetchHistory();
       setActiveTab('history');
     } catch (err: any) {
-      console.error('Withdrawal error:', err);
+      safeLog('Wallet', 'error', 'Withdrawal error', {
+        code: err?.code || 'unknown',
+      });
       setIsSubmittingWithdrawal(false);
       setValidationError(err?.message || 'Unable to process withdrawal right now. Please try again.');
       setShowConfirmModal(false);

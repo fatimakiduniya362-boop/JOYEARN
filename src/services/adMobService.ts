@@ -102,9 +102,21 @@ export const PRODUCTION_APP_ADS_URL = 'https://joyearn.fatimakiduniya362.workers
 export const PRODUCTION_ADMOB_SSV_CALLBACK_URL = 'https://joyearn.fatimakiduniya362.workers.dev/api/v1/admob/ssv';
 export const PRODUCTION_ADMOB_SSV_VERIFY_ENDPOINT = 'https://joyearn.fatimakiduniya362.workers.dev/api/v1/admob/ssv/verify';
 
+export function normalizeAdMobPublisherId(raw?: string | null): string {
+  const fallback = 'ca-pub-6394573678638730';
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return fallback;
+  const pubMatch = trimmed.match(/(?:ca-)?pub-\d{10,20}/i);
+  if (pubMatch) {
+    const token = pubMatch[0].toLowerCase();
+    return token.startsWith('ca-') ? token : `ca-${token}`;
+  }
+  return fallback;
+}
+
 export const ADMOB_CONFIG = {
   ADMOB_APP_ID: env.VITE_ADMOB_APP_ID || DEFAULT_IDS.ADMOB_APP_ID,
-  PUBLISHER_ID: env.VITE_ADMOB_PUBLISHER_ID || 'ca-pub-6394573678638730',
+  PUBLISHER_ID: normalizeAdMobPublisherId(env.VITE_ADMOB_PUBLISHER_ID),
   BANNER_HOME_UNIT_ID: env.VITE_ADMOB_BANNER_UNIT_ID || DEFAULT_IDS.BANNER_HOME_UNIT_ID,
   INTERSTITIAL_UNIT_ID: env.VITE_ADMOB_INTERSTITIAL_UNIT_ID || DEFAULT_IDS.INTERSTITIAL_UNIT_ID,
   REWARDED_UNIT_ID: env.VITE_ADMOB_REWARDED_UNIT_ID || DEFAULT_IDS.REWARDED_UNIT_ID,
