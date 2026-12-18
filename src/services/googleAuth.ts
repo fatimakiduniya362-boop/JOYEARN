@@ -23,6 +23,7 @@ import {
   User
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { safeLog } from '../utils/safeLogger';
 import { crashlytics } from './crashlytics';
 
 // Initialize Firebase App once
@@ -1193,7 +1194,8 @@ export const sendConfirmationEmail = async ({
   streakDays
 }: SendEmailParams): Promise<{ success: boolean; messageId?: string; error?: string }> => {
   try {
-    crashlytics.log(`Account confirmation statement generated for ${recipientEmail} (${recipientName}, ${points} pts, Day ${streakDays})`);
+    void recipientName;
+    crashlytics.log(`Account confirmation statement generated (${points} pts, Day ${streakDays})`);
     
     // Save confirmation timestamp in local storage
     try {
@@ -1204,7 +1206,9 @@ export const sendConfirmationEmail = async ({
     const confirmationId = `conf-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
     return { success: true, messageId: confirmationId };
   } catch (error: any) {
-    console.error('Failed to record confirmation statement:', error);
+    safeLog('Auth', 'error', 'Failed to record confirmation statement', {
+      code: error?.code || 'unknown',
+    });
     return { success: false, error: error.message || 'Unknown error occurred' };
   }
 };

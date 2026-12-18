@@ -31,6 +31,7 @@ import { TransactionRecord, AppUser, WithdrawalRequest } from '../types';
 import { soundService } from '../services/soundService';
 import { useHaptics } from '../hooks/useHaptics';
 import { submitWithdrawalRequestToCloud, loadUserWithdrawals } from '../services/firestoreService';
+import { safeLog } from '../utils/safeLogger';
 import {
   DAILY_MAX_POINTS,
   POINTS_PER_DOLLAR,
@@ -223,7 +224,9 @@ export const WalletPage: React.FC<WalletPageProps> = ({
       const list = await loadUserWithdrawals(currentUser?.uid || 'device_user', true);
       setUserWithdrawals(list);
     } catch (err) {
-      console.warn('Error loading user withdrawals:', err);
+      safeLog('Wallet', 'warn', 'Error loading user withdrawals', {
+        code: (err as any)?.code || 'unknown',
+      });
     } finally {
       setLoadingUserWithdrawals(false);
     }
@@ -612,7 +615,9 @@ export const WalletPage: React.FC<WalletPageProps> = ({
       setWithdrawalAmountUSD(Math.max(MIN_WITHDRAW_USD, Math.min(remainingApproved, MAX_WITHDRAW_USD_PER_REQUEST)));
 
     } catch (err: any) {
-      console.error('Withdrawal submission error:', err);
+      safeLog('Wallet', 'error', 'Withdrawal submission error', {
+        code: err?.code || 'unknown',
+      });
       setIsSubmitting(false);
       warning();
       setWithdrawalError(err?.message || 'Unable to submit withdrawal request right now. Please try again later.');

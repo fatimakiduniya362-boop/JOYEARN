@@ -245,6 +245,7 @@ export default function App() {
       const userEmail = localStorage.getItem('joyearn_user_email');
       const hasAdFreeLocal = localStorage.getItem('joyearn_ad_free_unlocked') === 'true';
       if (
+        currentUserRef.current &&
         sdk === 'native_bridge_ready' &&
         !hasAdFreeLocal &&
         !adMobManager.isOwnerAdExempt(userEmail) &&
@@ -630,7 +631,9 @@ export default function App() {
           soundService.playCoin();
         }
       } catch (err) {
-        console.warn('Referral sync warning:', err);
+        safeLog('Auth', 'warn', 'Referral sync warning', {
+          code: (err as any)?.code || 'unknown',
+        });
       }
     })();
     return () => {
@@ -2124,7 +2127,9 @@ export default function App() {
       }
       await deleteCurrentAuthUser();
     } catch (e) {
-      console.warn('Account deletion cleanup error:', e);
+      safeLog('Auth', 'warn', 'Account deletion cleanup warning', {
+        code: (e as any)?.code || 'unknown',
+      });
     }
     logout();
     if (typeof window !== 'undefined') {

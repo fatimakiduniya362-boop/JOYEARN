@@ -38,12 +38,53 @@ export class ErrorBoundary extends Component<Props, State> {
     window.location.reload();
   };
 
-  private handleResetCache = () => {
+  private handleResetCache = async () => {
     try {
-      localStorage.clear();
+      const preservedPrefixes = [
+        'joyearn_points',
+        'joyearn_pending_',
+        'joyearn_all_withdrawals',
+        'joyearn_withdrawals',
+        'joyearn_cloud_user_',
+        'joyearn_streak',
+        'joyearn_today_points',
+        'joyearn_last_points_date',
+        'joyearn_account_created_at',
+        'joyearn_app_user',
+        'joyearn_stable_device_uid',
+        'joyearn_user_email',
+        'joyearn_userName',
+        'joyearn_has_completed_onboarding',
+        'joyearn_email_sent_',
+        'joyearn_data_version',
+        'joyearn_game_tasks_',
+        'joyearn_ad_reward_',
+        'joyearn_ad_free_unlocked',
+        'joyearn_mandatory_tasks_',
+        'joyearn_daily_chest_',
+        'joyearn_lucky_wheel_',
+        'joyearn_auth_bonus_',
+      ];
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        const shouldPreserve = preservedPrefixes.some((prefix) => k.startsWith(prefix));
+        if (!shouldPreserve) {
+          keysToRemove.push(k);
+        }
+      }
+      for (const k of keysToRemove) {
+        localStorage.removeItem(k);
+      }
       sessionStorage.clear();
-      window.location.reload();
+      if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+        const cacheNames = await caches.keys();
+        await Promise.all(cacheNames.map((name) => caches.delete(name)));
+      }
     } catch {
+      // Fall through to safe reload even when storage APIs are restricted
+    } finally {
       window.location.reload();
     }
   };

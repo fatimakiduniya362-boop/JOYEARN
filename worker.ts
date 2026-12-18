@@ -285,18 +285,28 @@ export async function handleAdMobWorkerRequest(
       body: request.method !== 'GET' && request.method !== 'HEAD' ? request.body : undefined,
       redirect: 'manual',
     });
-    const upstreamRes = await fetch(upstreamReq);
-    const resHeaders = new Headers(upstreamRes.headers);
-    const loc = resHeaders.get('location');
-    if (loc && loc.startsWith(`${upstreamOrigin}/__/`)) {
-      resHeaders.set('location', `${url.origin}${loc.slice(upstreamOrigin.length)}`);
+    try {
+      const upstreamRes = await fetch(upstreamReq);
+      const resHeaders = new Headers(upstreamRes.headers);
+      const loc = resHeaders.get('location');
+      if (loc && loc.startsWith(`${upstreamOrigin}/__/`)) {
+        resHeaders.set('location', `${url.origin}${loc.slice(upstreamOrigin.length)}`);
+      }
+      resHeaders.set('Cache-Control', 'no-store');
+      return new Response(upstreamRes.body, {
+        status: upstreamRes.status,
+        statusText: upstreamRes.statusText,
+        headers: resHeaders,
+      });
+    } catch {
+      return new Response('Authentication proxy upstream temporarily unavailable.', {
+        status: 502,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
     }
-    resHeaders.set('Cache-Control', 'no-store');
-    return new Response(upstreamRes.body, {
-      status: upstreamRes.status,
-      statusText: upstreamRes.statusText,
-      headers: resHeaders,
-    });
   }
 
   if (
