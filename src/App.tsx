@@ -36,7 +36,6 @@ import { GoogleAuthModal } from './components/GoogleAuthModal';
 import { SettingsModal } from './components/SettingsModal';
 import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
 import { AppRateModal } from './components/AppRateModal';
-import { FirstOpenAuthScreen } from './components/FirstOpenAuthScreen';
 import { AndroidOAuthBridgePage } from './components/AndroidOAuthBridgePage';
 import { ConfettiEffect } from './components/ConfettiEffect';
 import { PersonalDashboardModal } from './components/PersonalDashboardModal';
@@ -453,8 +452,9 @@ export default function App() {
   const initialTodayStr = getLocalDateKey();
   const initialSnapshot = readSavedPointsSnapshot(initialUid, initialTodayStr);
 
-  // authReady stays false until Firebase onAuthStateChanged has fired for the first time
-  const [authReady, setAuthReady] = useState(false);
+  // Open directly to the original Home screen immediately without a blocking auth splash;
+  // existing Firebase sessions still hydrate transparently in the background.
+  const [authReady, setAuthReady] = useState(true);
   const [serverBusyNotice, setServerBusyNotice] = useState<string | null>(null);
 
   // Restore saved JoyPoints immediately on startup so points never reset on page refresh
@@ -2527,25 +2527,6 @@ export default function App() {
           <span className="text-xs font-semibold text-slate-200">Starting JoyEarn...</span>
         </div>
       </div>
-    );
-  }
-
-  // Show the Sign In screen ONLY when authReady is true and there is no user
-  if (authReady && !currentUser) {
-    return (
-      <FirstOpenAuthScreen
-        onSuccessAuth={(user, bonus) => {
-          void bonus;
-          adMobManager.setActiveUserUid(user.uid);
-          handleUserChange(user);
-          setActiveTab('home');
-          setHasCompletedFirstOpen(true);
-          try {
-            localStorage.setItem('joyearn_has_completed_onboarding', 'true');
-          } catch {}
-        }}
-        seniorMode={effectiveUrdu}
-      />
     );
   }
 
