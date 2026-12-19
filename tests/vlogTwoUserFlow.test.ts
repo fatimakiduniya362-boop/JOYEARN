@@ -380,7 +380,7 @@ async function runVlogTwoUserE2ESuite() {
       ['src/components/VlogsSection.tsx', ['getVlogComments', 'addVlogComment', 'updateVlogCommentPrivacy', 'creatorPhotoURL', 'Comments are private for this vlog.']],
       ['src/components/ReelsViewer.tsx', ['getVlogComments', 'addVlogComment', 'updateVlogCommentPrivacy', 'Comments are private for this vlog.']],
       ['src/components/VlogShortsModal.tsx', ['fetchApprovedVlogsPage', 'toggleVlogLike', 'getVlogComments', 'commentPrivacy', 'Comments are private for this vlog.']],
-      ['src/components/GalleryUploadModal.tsx', ['commentPrivacy', "visibility: 'public'"]],
+      ['src/components/GalleryUploadModal.tsx', ['commentPrivacy', "useState<'public' | 'private' | 'unlisted'>('public')", 'visibility,']],
       ['src/components/CameraStudioModal.tsx', ['commentPrivacy', 'Public Comments', 'Private (Only Me)']],
       ['src/App.tsx', ['handlePublishCameraVlog', 'creatorPhotoURL', 'commentPrivacy']],
     ];

@@ -41,14 +41,69 @@ export interface VerifiedCaller {
   name: string;
   photoURL: string;
   isAdmin: boolean;
+  isGuest?: boolean;
   authSource: 'firebase' | 'session';
 }
 
 const FIREBASE_PROJECT_ID = 'gen-lang-client-0919717194';
 const ADMIN_EMAIL = 'joyearnlearner@gmail.com';
 const MAX_VIDEO_UPLOAD_BYTES = 150 * 1024 * 1024; // 150 MB
+const MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_AUDIO_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
 const MAX_THUMB_UPLOAD_BYTES = 3 * 1024 * 1024; // 3 MB
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{3,80}$/;
+
+const ALLOWED_VIDEO_MIMES = new Map<string, string>([
+  ['video/mp4', 'mp4'],
+  ['video/webm', 'webm'],
+  ['video/quicktime', 'mov'],
+  ['video/mov', 'mov'],
+  ['video/3gpp', '3gp'],
+  ['video/3gpp2', '3gp'],
+]);
+
+const ALLOWED_IMAGE_MIMES = new Map<string, string>([
+  ['image/jpeg', 'jpg'],
+  ['image/jpg', 'jpg'],
+  ['image/png', 'png'],
+  ['image/webp', 'webp'],
+]);
+
+const ALLOWED_AUDIO_MIMES = new Map<string, string>([
+  ['audio/webm', 'webm'],
+  ['audio/mp4', 'm4a'],
+  ['audio/m4a', 'm4a'],
+  ['audio/x-m4a', 'm4a'],
+  ['audio/mpeg', 'mp3'],
+  ['audio/mp3', 'mp3'],
+  ['audio/ogg', 'ogg'],
+  ['audio/wav', 'wav'],
+  ['audio/x-wav', 'wav'],
+  ['audio/aac', 'aac'],
+]);
+
+function resolveAllowedUploadSpec(rawMime: string): { kind: 'video' | 'image' | 'audio'; ext: string; maxBytes: number; cleanMime: string } | null {
+  const cleanMime = String(rawMime || '').split(';')[0].trim().toLowerCase();
+  if (ALLOWED_VIDEO_MIMES.has(cleanMime)) {
+    return { kind: 'video', ext: ALLOWED_VIDEO_MIMES.get(cleanMime)!, maxBytes: MAX_VIDEO_UPLOAD_BYTES, cleanMime };
+  }
+  if (ALLOWED_IMAGE_MIMES.has(cleanMime)) {
+    return { kind: 'image', ext: ALLOWED_IMAGE_MIMES.get(cleanMime)!, maxBytes: MAX_IMAGE_UPLOAD_BYTES, cleanMime };
+  }
+  if (ALLOWED_AUDIO_MIMES.has(cleanMime)) {
+    return { kind: 'audio', ext: ALLOWED_AUDIO_MIMES.get(cleanMime)!, maxBytes: MAX_AUDIO_UPLOAD_BYTES, cleanMime };
+  }
+  return null;
+}
+
+function isSafeMediaUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1000) return false;
+  if (trimmed.startsWith('/api/v1/media/') || trimmed.startsWith('/api/v1/thumbs/')) return true;
+  if (/^https:\/\/[^\s]+$/i.test(trimmed)) return true;
+  return false;
+}
 const VALID_CATEGORIES = new Set([
   'cooking',
   'gardening',
@@ -137,15 +192,18 @@ export function issueVerifiedSessionToken(user: {
   emailVerified?: boolean;
   name?: string;
   photoURL?: string;
+  isGuest?: boolean;
 }): string {
+  const isGuest = Boolean(user.isGuest);
   const payload = {
     uid: user.uid,
-    email: user.email || null,
-    emailVerified: Boolean(user.emailVerified),
-    name: (user.name || 'JoyEarn Creator').slice(0, 80),
+    email: isGuest ? null : user.email || null,
+    emailVerified: isGuest ? false : Boolean(user.emailVerified),
+    isGuest,
+    name: (user.name || (isGuest ? 'Guest' : 'JoyEarn Creator')).slice(0, 80),
     photoURL: (user.photoURL || '').slice(0, 500),
     iat: Math.floor(Date.now() / 1000),
-    exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7, // 7 days
+    exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30, // 30 days for persistent guest/session continuity
   };
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto.createHmac('sha256', SESSION_SIGNING_SECRET).update(encoded).digest('base64url');
@@ -174,15 +232,17 @@ function verifySignedSessionToken(token: string): VerifiedCaller | null {
     if (!decoded?.uid || typeof decoded.uid !== 'string' || decoded.exp <= nowSec) {
       return null;
     }
-    const email = typeof decoded.email === 'string' ? decoded.email : null;
-    const emailVerified = Boolean(decoded.emailVerified);
+    const isGuest = Boolean(decoded.isGuest);
+    const email = isGuest ? null : typeof decoded.email === 'string' ? decoded.email : null;
+    const emailVerified = isGuest ? false : Boolean(decoded.emailVerified);
     return {
       uid: decoded.uid,
       email,
       emailVerified,
-      name: typeof decoded.name === 'string' ? decoded.name : 'JoyEarn Creator',
+      name: typeof decoded.name === 'string' ? decoded.name : isGuest ? 'Guest' : 'JoyEarn Creator',
       photoURL: typeof decoded.photoURL === 'string' ? decoded.photoURL : '',
-      isAdmin: Boolean(email && email.toLowerCase() === ADMIN_EMAIL && emailVerified),
+      isAdmin: !isGuest && Boolean(email && email.toLowerCase() === ADMIN_EMAIL && emailVerified),
+      isGuest,
       authSource: 'session',
     };
   } catch {
@@ -317,14 +377,21 @@ export interface ServerVlogRecord {
   entertainmentCategory?: string;
   hashtags: string[];
   captionsText?: string;
-  videoType: 'youtube' | 'upload' | 'recorded';
+  mediaKind?: 'video' | 'photo' | 'carousel' | 'audio';
+  videoType: 'youtube' | 'upload' | 'recorded' | 'photo' | 'carousel' | 'audio';
   videoId?: string;
   videoUrl?: string;
+  photoUrls?: string[];
+  audioUrl?: string;
+  audioDuration?: string;
+  videoVolume?: number;
+  voiceVolume?: number;
   mediaId?: string;
   thumbnail: string;
   duration?: string;
   isShort?: boolean;
   fileSizeMb?: number;
+  idempotencyKey?: string;
   status: 'approved' | 'pending' | 'rejected' | 'removed';
   visibility: 'public' | 'private' | 'unlisted';
   commentPrivacy: 'public' | 'private';
@@ -394,17 +461,190 @@ export interface ServerAnnouncementRecord {
   createdAt: string;
 }
 
+export type ServerNotificationType =
+  | 'new_post'
+  | 'new_video'
+  | 'new_photo'
+  | 'new_audio'
+  | 'like'
+  | 'comment'
+  | 'reply'
+  | 'mention'
+  | 'follow'
+  | 'announcement'
+  | 'platform_update'
+  | 'security'
+  | 'safety'
+  | 'appeal';
+
+export type ServerNotificationCategory =
+  | 'new_content'
+  | 'likes'
+  | 'comments'
+  | 'replies'
+  | 'announcements'
+  | 'account_notices'
+  | 'security';
+
 export interface ServerNotificationRecord {
   id: string;
   targetUid: string;
   actorUid: string;
   actorName: string;
-  type: 'comment' | 'reply' | 'mention' | 'follow' | 'like' | 'safety' | 'appeal';
+  type: ServerNotificationType;
+  category?: ServerNotificationCategory;
   title: string;
   message: string;
   vlogId?: string;
+  postId?: string;
+  commentId?: string;
+  targetType?: 'post' | 'comment' | 'announcement' | 'profile' | 'wallet' | 'settings';
+  targetId?: string;
+  idempotencyKey?: string;
+  deliveryStatus?: 'in_app_only' | 'fcm_sent' | 'queued_no_credentials' | 'suppressed_by_pref' | 'failed';
   read: boolean;
   createdAt: string;
+}
+
+export interface ServerPushTokenRecord {
+  uid: string;
+  token: string;
+  platform: 'android' | 'web';
+  deviceLabel?: string;
+  updatedAt: string;
+}
+
+export interface ServerPushPreferencesRecord {
+  newContent: boolean;
+  likes: boolean;
+  comments: boolean;
+  replies: boolean;
+  announcements: boolean;
+  accountNotices: boolean;
+  securityNotices: true; // Always enabled, non-disableable
+  updatedAt: string;
+}
+
+export interface ServerPushDeliveryLog {
+  id: string;
+  notificationId: string;
+  type: ServerNotificationType;
+  targetUid: string;
+  channel: string;
+  status: 'fcm_sent' | 'queued_no_credentials' | 'suppressed_by_pref' | 'no_tokens' | 'token_pruned' | 'failed';
+  detail?: string;
+  createdAt: string;
+}
+
+function getDefaultServerPushPreferences(): ServerPushPreferencesRecord {
+  return {
+    newContent: true,
+    likes: true,
+    comments: true,
+    replies: true,
+    announcements: true,
+    accountNotices: true,
+    securityNotices: true,
+    updatedAt: new Date(0).toISOString(),
+  };
+}
+
+function mapNotifTypeToCategory(type: ServerNotificationType): ServerNotificationCategory {
+  switch (type) {
+    case 'new_post':
+    case 'new_video':
+    case 'new_photo':
+    case 'new_audio':
+      return 'new_content';
+    case 'like':
+      return 'likes';
+    case 'comment':
+    case 'mention':
+    case 'follow':
+      return 'comments';
+    case 'reply':
+      return 'replies';
+    case 'announcement':
+    case 'platform_update':
+      return 'announcements';
+    case 'security':
+      return 'security';
+    case 'safety':
+    case 'appeal':
+    default:
+      return 'account_notices';
+  }
+}
+
+interface FcmServiceAccount {
+  client_email: string;
+  private_key: string;
+  project_id?: string;
+}
+
+let cachedFcmAccessToken: { token: string; expiresAt: number } | null = null;
+
+function readFcmServiceAccount(): FcmServiceAccount | null {
+  const raw = process.env.FCM_SERVICE_ACCOUNT_JSON || process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '';
+  if (!raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<FcmServiceAccount>;
+    if (
+      typeof parsed.client_email === 'string' &&
+      parsed.client_email.includes('@') &&
+      typeof parsed.private_key === 'string' &&
+      parsed.private_key.includes('BEGIN')
+    ) {
+      return {
+        client_email: parsed.client_email,
+        private_key: parsed.private_key.replace(/\\n/g, '\n'),
+        project_id: parsed.project_id || FIREBASE_PROJECT_ID,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function getFcmOAuthAccessToken(sa: FcmServiceAccount): Promise<string> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (cachedFcmAccessToken && Date.now() < cachedFcmAccessToken.expiresAt - 60_000) {
+    return cachedFcmAccessToken.token;
+  }
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  const claim = Buffer.from(
+    JSON.stringify({
+      iss: sa.client_email,
+      scope: 'https://www.googleapis.com/auth/firebase.messaging',
+      aud: 'https://oauth2.googleapis.com/token',
+      exp: nowSec + 3600,
+      iat: nowSec,
+    })
+  ).toString('base64url');
+  const unsigned = `${header}.${claim}`;
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(unsigned);
+  const signature = signer.sign(sa.private_key, 'base64url');
+  const jwt = `${unsigned}.${signature}`;
+
+  const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion: jwt,
+    }),
+  });
+  if (!tokenResp.ok) {
+    throw new Error(`FCM OAuth token exchange failed (${tokenResp.status})`);
+  }
+  const tokenJson = (await tokenResp.json()) as { access_token: string; expires_in?: number };
+  cachedFcmAccessToken = {
+    token: tokenJson.access_token,
+    expiresAt: Date.now() + (Number(tokenJson.expires_in) || 3600) * 1000,
+  };
+  return tokenJson.access_token;
 }
 
 export interface ServerAnalyticsRecord {
@@ -500,7 +740,8 @@ export async function createJoyEarnServer(options?: {
       if (process.env.NODE_ENV === 'test' || process.env.VITEST) {
         return next();
       }
-      const key = `${req.ip || 'local'}:${req.method === 'GET' ? 'r' : 'w'}`;
+      const routeKey = req.route?.path ? String(req.route.path) : req.path;
+      const key = `${req.ip || 'local'}:${req.method}:${routeKey}`;
       const now = Date.now();
       const bucket = rateBuckets.get(key);
       if (!bucket || now > bucket.resetAt) {
@@ -551,18 +792,299 @@ export async function createJoyEarnServer(options?: {
     return channels[uid];
   };
 
-  const pushNotification = (notif: Omit<ServerNotificationRecord, 'id' | 'read' | 'createdAt'>) => {
-    if (!notif.targetUid || notif.targetUid === notif.actorUid || notif.targetUid === 'system_curated') {
-      return;
+  const getUserPushPrefs = (uid: string): ServerPushPreferencesRecord => {
+    const allPrefs = store.readCollection<Record<string, ServerPushPreferencesRecord>>('push_preferences', {});
+    const stored = allPrefs[uid];
+    if (!stored) return getDefaultServerPushPreferences();
+    return {
+      newContent: typeof stored.newContent === 'boolean' ? stored.newContent : true,
+      likes: typeof stored.likes === 'boolean' ? stored.likes : true,
+      comments: typeof stored.comments === 'boolean' ? stored.comments : true,
+      replies: typeof stored.replies === 'boolean' ? stored.replies : true,
+      announcements: typeof stored.announcements === 'boolean' ? stored.announcements : true,
+      accountNotices: typeof stored.accountNotices === 'boolean' ? stored.accountNotices : true,
+      securityNotices: true, // Cannot be disabled
+      updatedAt: stored.updatedAt || new Date(0).toISOString(),
+    };
+  };
+
+  const isCategoryAllowedForUser = (uid: string, category: ServerNotificationCategory): boolean => {
+    if (category === 'security') return true;
+    const prefs = getUserPushPrefs(uid);
+    switch (category) {
+      case 'new_content':
+        return prefs.newContent;
+      case 'likes':
+        return prefs.likes;
+      case 'comments':
+        return prefs.comments;
+      case 'replies':
+        return prefs.replies;
+      case 'announcements':
+        return prefs.announcements;
+      case 'account_notices':
+      default:
+        return prefs.accountNotices;
     }
+  };
+
+  const logPushDelivery = (entry: Omit<ServerPushDeliveryLog, 'id' | 'createdAt'>) => {
+    const logs = store.readCollection<ServerPushDeliveryLog[]>('push_delivery_logs', []);
+    logs.unshift({
+      ...entry,
+      id: `plog_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      createdAt: new Date().toISOString(),
+    });
+    store.writeCollection('push_delivery_logs', logs.slice(0, 200));
+  };
+
+  const sendFcmToUserDevices = async (
+    targetUid: string,
+    notif: ServerNotificationRecord
+  ): Promise<'fcm_sent' | 'queued_no_credentials' | 'no_tokens' | 'failed'> => {
+    const tokensMap = store.readCollection<Record<string, ServerPushTokenRecord[]>>('push_tokens', {});
+    const userTokens = tokensMap[targetUid] || [];
+    const sa = readFcmServiceAccount();
+    const channelId =
+      notif.category === 'security'
+        ? 'joyearn_security'
+        : notif.category === 'announcements'
+          ? 'joyearn_announcements'
+          : 'joyearn_social';
+
+    if (!sa) {
+      logPushDelivery({
+        notificationId: notif.id,
+        type: notif.type,
+        targetUid,
+        channel: channelId,
+        status: 'queued_no_credentials',
+        detail: 'FCM_SERVICE_ACCOUNT_JSON is not configured on server; in-app notification persisted.',
+      });
+      return 'queued_no_credentials';
+    }
+
+    if (userTokens.length === 0) {
+      logPushDelivery({
+        notificationId: notif.id,
+        type: notif.type,
+        targetUid,
+        channel: channelId,
+        status: 'no_tokens',
+      });
+      return 'no_tokens';
+    }
+
+    let accessToken = '';
+    try {
+      accessToken = await getFcmOAuthAccessToken(sa);
+    } catch (err: any) {
+      logPushDelivery({
+        notificationId: notif.id,
+        type: notif.type,
+        targetUid,
+        channel: channelId,
+        status: 'failed',
+        detail: err?.message || 'Unable to obtain FCM OAuth token',
+      });
+      return 'failed';
+    }
+
+    const projectId = sa.project_id || FIREBASE_PROJECT_ID;
+    let sentAny = false;
+    const deadTokens = new Set<string>();
+
+    for (const entry of userTokens) {
+      const payload = {
+        message: {
+          token: entry.token,
+          notification: {
+            title: notif.title,
+            body: notif.message,
+          },
+          android: {
+            priority: notif.category === 'security' ? 'HIGH' : 'NORMAL',
+            notification: {
+              channel_id: channelId,
+              click_action: 'OPEN_JOYEARN_DEEP_LINK',
+            },
+          },
+          data: {
+            notificationId: notif.id,
+            type: notif.type,
+            category: notif.category || 'new_content',
+            targetType: notif.targetType || 'post',
+            targetId: notif.targetId || notif.postId || notif.vlogId || '',
+            postId: notif.postId || notif.vlogId || '',
+            commentId: notif.commentId || '',
+          },
+        },
+      };
+
+      try {
+        const resp = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(payload),
+        });
+        if (resp.ok) {
+          sentAny = true;
+        } else {
+          const errText = await resp.text().catch(() => '');
+          if (
+            resp.status === 404 ||
+            errText.includes('UNREGISTERED') ||
+            errText.includes('NOT_FOUND') ||
+            errText.includes('registration-token-not-registered')
+          ) {
+            deadTokens.add(entry.token);
+            logPushDelivery({
+              notificationId: notif.id,
+              type: notif.type,
+              targetUid,
+              channel: channelId,
+              status: 'token_pruned',
+              detail: 'Removed expired or unregistered FCM device token.',
+            });
+          } else {
+            logPushDelivery({
+              notificationId: notif.id,
+              type: notif.type,
+              targetUid,
+              channel: channelId,
+              status: 'failed',
+              detail: `FCM HTTP ${resp.status}`,
+            });
+          }
+        }
+      } catch {
+        logPushDelivery({
+          notificationId: notif.id,
+          type: notif.type,
+          targetUid,
+          channel: channelId,
+          status: 'failed',
+          detail: 'Network error calling FCM HTTP v1 API',
+        });
+      }
+    }
+
+    if (deadTokens.size > 0) {
+      const latestMap = store.readCollection<Record<string, ServerPushTokenRecord[]>>('push_tokens', {});
+      latestMap[targetUid] = (latestMap[targetUid] || []).filter((t) => !deadTokens.has(t.token));
+      store.writeCollection('push_tokens', latestMap);
+    }
+
+    if (sentAny) {
+      logPushDelivery({
+        notificationId: notif.id,
+        type: notif.type,
+        targetUid,
+        channel: channelId,
+        status: 'fcm_sent',
+      });
+      return 'fcm_sent';
+    }
+    return 'failed';
+  };
+
+  const pushNotification = (notif: Omit<ServerNotificationRecord, 'id' | 'read' | 'createdAt'>): ServerNotificationRecord | null => {
+    if (!notif.targetUid || notif.targetUid === notif.actorUid || notif.targetUid === 'system_curated') {
+      return null;
+    }
+    const category = notif.category || mapNotifTypeToCategory(notif.type);
+    if (!isCategoryAllowedForUser(notif.targetUid, category)) {
+      logPushDelivery({
+        notificationId: notif.idempotencyKey || 'suppressed',
+        type: notif.type,
+        targetUid: notif.targetUid,
+        channel: 'preference_gate',
+        status: 'suppressed_by_pref',
+      });
+      return null;
+    }
+
     const list = store.readCollection<ServerNotificationRecord[]>('notifications', []);
-    list.unshift({
+    if (notif.idempotencyKey) {
+      const exists = list.find(
+        (n) => n.targetUid === notif.targetUid && n.idempotencyKey === notif.idempotencyKey
+      );
+      if (exists) return exists;
+    }
+
+    const hasFcmCreds = Boolean(readFcmServiceAccount());
+    const record: ServerNotificationRecord = {
       ...notif,
+      category,
+      postId: notif.postId || notif.vlogId,
+      targetType: notif.targetType || (notif.vlogId || notif.postId ? 'post' : notif.type === 'announcement' ? 'announcement' : 'profile'),
+      targetId: notif.targetId || notif.postId || notif.vlogId,
+      deliveryStatus: hasFcmCreds ? 'in_app_only' : 'queued_no_credentials',
       id: `notif_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       read: false,
       createdAt: new Date().toISOString(),
-    });
-    store.writeCollection('notifications', list.slice(0, 1000));
+    };
+    list.unshift(record);
+    store.writeCollection('notifications', list.slice(0, 1500));
+
+    // Fire-and-forget real FCM dispatch (updates deliveryStatus asynchronously when sent)
+    void sendFcmToUserDevices(record.targetUid, record).then((status) => {
+      if (status === 'fcm_sent' || status === 'failed') {
+        const current = store.readCollection<ServerNotificationRecord[]>('notifications', []);
+        const idx = current.findIndex((n) => n.id === record.id);
+        if (idx >= 0) {
+          current[idx].deliveryStatus = status;
+          store.writeCollection('notifications', current);
+        }
+      }
+    }).catch(() => {});
+
+    return record;
+  };
+
+  // Smart batched broadcast throttling: avoid spamming all users if a creator posts rapidly
+  const broadcastNewPostWindow = new Map<string, number>();
+  const dispatchNewContentBroadcast = (vlog: ServerVlogRecord) => {
+    if (vlog.visibility !== 'public' || vlog.status !== 'approved') return;
+    const now = Date.now();
+    const lastBroadcastAt = broadcastNewPostWindow.get(vlog.uid) || 0;
+    const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+    if (!isTestEnv && now - lastBroadcastAt < 5 * 60 * 1000) {
+      return; // Batch/throttle repeated public post push alerts from same creator within 5 min
+    }
+    broadcastNewPostWindow.set(vlog.uid, now);
+
+    const channels = store.readCollection<Record<string, ServerChannelRecord>>('channels', {});
+    const tokensMap = store.readCollection<Record<string, ServerPushTokenRecord[]>>('push_tokens', {});
+    const recipients = Array.from(new Set([...Object.keys(channels), ...Object.keys(tokensMap)]))
+      .filter((uid) => uid && uid !== vlog.uid && uid !== 'system_curated')
+      .slice(0, 100);
+
+    const kind = vlog.mediaKind || (vlog.videoType === 'audio' ? 'audio' : vlog.videoType === 'photo' || vlog.videoType === 'carousel' ? 'photo' : 'video');
+    const type: ServerNotificationType =
+      kind === 'audio' ? 'new_audio' : kind === 'photo' || kind === 'carousel' ? 'new_photo' : 'new_video';
+    const label =
+      kind === 'audio' ? 'a voice post' : kind === 'carousel' ? 'a photo carousel' : kind === 'photo' ? 'a new photo' : 'a new video';
+
+    for (const targetUid of recipients) {
+      pushNotification({
+        targetUid,
+        actorUid: vlog.uid,
+        actorName: vlog.creatorName,
+        type,
+        category: 'new_content',
+        title: `New ${kind === 'audio' ? 'Voice Post' : kind === 'photo' || kind === 'carousel' ? 'Photo Post' : 'Video'} on JoyEarn`,
+        message: `${vlog.creatorName} shared ${label}: "${vlog.title}"`,
+        vlogId: vlog.id,
+        postId: vlog.id,
+        targetType: 'post',
+        targetId: vlog.id,
+        idempotencyKey: `new_post:${vlog.id}:${targetUid}`,
+      });
+    }
   };
 
   // Serve dynamic app-ads.txt matching Vite dev middleware parity
@@ -605,6 +1127,73 @@ export async function createJoyEarnServer(options?: {
     ensureChannel(caller.uid, caller.name, caller.photoURL);
     const sessionToken = issueVerifiedSessionToken(caller);
     res.json({ token: sessionToken, uid: caller.uid, isAdmin: caller.isAdmin });
+  });
+
+  // Issue or restore a server-verified persistent guest session (no login/email/password required).
+  // Identity is bound to a server-signed HMAC token persisted via HttpOnly; Secure; SameSite=None; Partitioned cookie
+  // so clients cannot forge or spoof another user's UID.
+  app.post('/api/v1/auth/guest', apiRateLimiter(60, 60_000), (req, res) => {
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    const forwardedHost =
+      (typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : req.headers.host || '')
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+    const hasCustomHeader = String(req.headers['x-requested-with'] || '').toLowerCase() === 'joyearn';
+    if (originHeader && forwardedHost && !hasCustomHeader) {
+      try {
+        const parsedOriginHost = new URL(originHeader).host.toLowerCase();
+        if (parsedOriginHost !== forwardedHost) {
+          return res.status(403).json({ error: 'Cross-origin guest session request rejected.' });
+        }
+      } catch {
+        return res.status(403).json({ error: 'Invalid origin header.' });
+      }
+    }
+
+    // Parse existing signed guest cookie if present
+    let existingCaller: VerifiedCaller | null = null;
+    const rawCookie = typeof req.headers.cookie === 'string' ? req.headers.cookie : '';
+    const cookieMatch = rawCookie.match(/(?:^|;\s*)joyearn_guest_sid=([^;]+)/);
+    if (cookieMatch && cookieMatch[1]) {
+      const candidate = decodeURIComponent(cookieMatch[1]);
+      const verified = verifySignedSessionToken(candidate);
+      if (verified && verified.isGuest && /^guest_[a-zA-Z0-9_-]{8,64}$/.test(verified.uid)) {
+        existingCaller = verified;
+      }
+    }
+
+    const guestUid = existingCaller?.uid || `guest_${crypto.randomUUID().replace(/-/g, '')}`;
+    const guestName = existingCaller?.name || 'Guest';
+    const guestPhoto = existingCaller?.photoURL || '';
+    const guestToken = issueVerifiedSessionToken({
+      uid: guestUid,
+      name: guestName,
+      photoURL: guestPhoto,
+      isGuest: true,
+    });
+
+    ensureChannel(guestUid, guestName, guestPhoto);
+
+    const isSecureReq =
+      req.secure ||
+      String(req.headers['x-forwarded-proto'] || '').toLowerCase().includes('https');
+    const cookieParts = [
+      `joyearn_guest_sid=${encodeURIComponent(guestToken)}`,
+      'Path=/',
+      'HttpOnly',
+      `Max-Age=${60 * 60 * 24 * 30}`,
+      ...(isSecureReq ? ['Secure', 'SameSite=None', 'Partitioned'] : ['SameSite=Lax']),
+    ];
+    res.setHeader('Set-Cookie', cookieParts.join('; '));
+    res.json({
+      token: guestToken,
+      uid: guestUid,
+      isGuest: true,
+      isAdmin: false,
+      displayName: guestName,
+      photoURL: guestPhoto,
+    });
   });
 
   // ============================================================================
@@ -769,21 +1358,21 @@ export async function createJoyEarnServer(options?: {
   // MEDIA UPLOAD (RESUMABLE CHUNKED) & HTTP RANGE STREAMING
   // ============================================================================
 
-  app.post('/api/v1/uploads/init', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+  app.post('/api/v1/uploads/init', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
     const caller = getCaller(req)!;
     const { fileName, mimeType, totalBytes } = req.body || {};
     const size = Number(totalBytes || 0);
-    if (!Number.isFinite(size) || size <= 0 || size > MAX_VIDEO_UPLOAD_BYTES) {
-      return res.status(400).json({ error: 'File size must be between 1 byte and 150 MB.' });
+    const rawMime = typeof mimeType === 'string' && mimeType.trim() ? mimeType : 'video/mp4';
+    const spec = resolveAllowedUploadSpec(rawMime);
+    if (!spec) {
+      return res.status(400).json({
+        error: 'Unsupported media type. Allowed: MP4/MOV/WebM/3GP video, JPG/PNG/WebP image, MP3/M4A/WAV/OGG/AAC/WebM audio.',
+      });
     }
-    const cleanMime = typeof mimeType === 'string' ? mimeType.toLowerCase() : 'video/mp4';
-    const ext = cleanMime.includes('webm')
-      ? 'webm'
-      : cleanMime.includes('quicktime') || cleanMime.includes('mov')
-      ? 'mov'
-      : cleanMime.includes('3gpp')
-      ? '3gp'
-      : 'mp4';
+    if (!Number.isFinite(size) || size <= 0 || size > spec.maxBytes) {
+      const limitMb = Math.round(spec.maxBytes / (1024 * 1024));
+      return res.status(400).json({ error: `File size must be between 1 byte and ${limitMb} MB for ${spec.kind} uploads.` });
+    }
 
     const uploadId = `upl_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
     const partPath = store.resolveConfined(store.uploadsDir, `${uploadId}.part`);
@@ -793,16 +1382,16 @@ export async function createJoyEarnServer(options?: {
     sessions[uploadId] = {
       uploadId,
       uid: caller.uid,
-      fileName: String(fileName || `${uploadId}.${ext}`).slice(0, 120),
-      mimeType: cleanMime,
+      fileName: String(fileName || `${uploadId}.${spec.ext}`).slice(0, 120),
+      mimeType: spec.cleanMime,
       totalBytes: size,
       receivedBytes: 0,
       status: 'uploading',
-      ext,
+      ext: spec.ext,
       createdAt: new Date().toISOString(),
     };
     store.writeCollection('uploads', sessions);
-    res.status(201).json({ uploadId, chunkSize: 1024 * 1024, status: 'uploading' });
+    res.status(201).json({ uploadId, chunkSize: 1024 * 1024, kind: spec.kind, status: 'uploading' });
   });
 
   app.put('/api/v1/uploads/:uploadId/chunk', apiRateLimiter(120, 60_000), requireAuth, (req, res) => {
@@ -833,9 +1422,12 @@ export async function createJoyEarnServer(options?: {
 
     const offsetHeader = Number(req.headers['x-upload-offset'] ?? req.query.offset ?? session.receivedBytes);
     const partPath = store.resolveConfined(store.uploadsDir, `${uploadId}.part`);
+    const spec = resolveAllowedUploadSpec(session.mimeType);
+    const maxBytes = spec ? spec.maxBytes : MAX_VIDEO_UPLOAD_BYTES;
 
-    if (session.receivedBytes + chunkBuf.length > MAX_VIDEO_UPLOAD_BYTES) {
-      return res.status(413).json({ error: 'Upload exceeds 150 MB limit.' });
+    if (session.receivedBytes + chunkBuf.length > maxBytes) {
+      const limitMb = Math.round(maxBytes / (1024 * 1024));
+      return res.status(413).json({ error: `Upload exceeds ${limitMb} MB limit.` });
     }
 
     const fd = fs.openSync(partPath, 'a+');
@@ -1165,7 +1757,20 @@ export async function createJoyEarnServer(options?: {
     const body = req.body || {};
     const title = String(body.title || '').trim().slice(0, 120);
     const description = String(body.description || '').trim().slice(0, 400);
-    if (!title) return res.status(400).json({ error: 'Video title is required.' });
+    if (!title) return res.status(400).json({ error: 'Post title or caption is required.' });
+
+    const idempotencyKey =
+      typeof body.idempotencyKey === 'string' && /^[a-zA-Z0-9_:-]{6,120}$/.test(body.idempotencyKey.trim())
+        ? body.idempotencyKey.trim()
+        : undefined;
+
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    if (idempotencyKey) {
+      const existingByKey = allVlogs.find((v) => v.uid === caller.uid && v.idempotencyKey === idempotencyKey);
+      if (existingByKey) {
+        return res.status(200).json({ vlog: existingByKey, duplicate: true });
+      }
+    }
 
     const rawTags = Array.isArray(body.hashtags) ? body.hashtags.map((x: unknown) => String(x || '')) : [];
     const safety = isContentSafe([
@@ -1181,11 +1786,64 @@ export async function createJoyEarnServer(options?: {
     const visibility =
       body.visibility === 'private' || body.visibility === 'unlisted' ? body.visibility : 'public';
     const commentPrivacy = body.commentPrivacy === 'private' ? 'private' : 'public';
-    const videoUrl = typeof body.videoUrl === 'string' ? body.videoUrl.trim().slice(0, 1000) : '';
+
+    const rawMediaKind = String(body.mediaKind || body.videoType || 'video').toLowerCase();
+    const mediaKind: 'video' | 'photo' | 'carousel' | 'audio' =
+      rawMediaKind === 'carousel'
+        ? 'carousel'
+        : rawMediaKind === 'photo'
+          ? 'photo'
+          : rawMediaKind === 'audio'
+            ? 'audio'
+            : 'video';
+
+    const videoUrl = isSafeMediaUrl(body.videoUrl) ? body.videoUrl.trim() : '';
     const videoId = typeof body.videoId === 'string' ? body.videoId.trim().slice(0, 20) : undefined;
-    if (!videoUrl && (!videoId || videoId.length !== 11)) {
+    const audioUrl = isSafeMediaUrl(body.audioUrl) ? body.audioUrl.trim() : undefined;
+    const photoUrls = Array.isArray(body.photoUrls)
+      ? body.photoUrls.filter(isSafeMediaUrl).map((u: string) => u.trim()).slice(0, 10)
+      : undefined;
+
+    if (mediaKind === 'carousel' && (!photoUrls || photoUrls.length < 1)) {
+      return res.status(400).json({ error: 'At least one valid photo URL is required for a carousel post.' });
+    }
+    if (mediaKind === 'audio' && !audioUrl && !videoUrl) {
+      return res.status(400).json({ error: 'A valid audio source URL is required for a voice/audio post.' });
+    }
+    if (mediaKind === 'photo' && !videoUrl && (!photoUrls || photoUrls.length === 0)) {
+      return res.status(400).json({ error: 'A valid photo source URL is required.' });
+    }
+    if (mediaKind === 'video' && !videoUrl && (!videoId || videoId.length !== 11)) {
       return res.status(400).json({ error: 'A valid video source is required.' });
     }
+
+    const effectiveVideoType: ServerVlogRecord['videoType'] =
+      mediaKind === 'carousel'
+        ? 'carousel'
+        : mediaKind === 'photo'
+          ? 'photo'
+          : mediaKind === 'audio'
+            ? 'audio'
+            : body.videoType === 'youtube'
+              ? 'youtube'
+              : body.videoType === 'recorded'
+                ? 'recorded'
+                : 'upload';
+
+    const primaryUrl =
+      mediaKind === 'audio'
+        ? audioUrl || videoUrl || undefined
+        : mediaKind === 'carousel'
+          ? photoUrls?.[0] || videoUrl || undefined
+          : videoUrl || photoUrls?.[0] || undefined;
+
+    const rawThumb = typeof body.thumbnail === 'string' ? body.thumbnail.trim().slice(0, 2000) : '';
+    const safeThumb =
+      rawThumb && (isSafeMediaUrl(rawThumb) || /^data:image\/(png|jpeg|jpg|webp|svg\+xml)/i.test(rawThumb))
+        ? rawThumb
+        : mediaKind === 'photo' || mediaKind === 'carousel'
+          ? primaryUrl || ''
+          : '';
 
     ensureChannel(caller.uid, body.creatorName || caller.name, body.creatorPhotoURL || caller.photoURL);
     const now = new Date().toISOString();
@@ -1205,14 +1863,21 @@ export async function createJoyEarnServer(options?: {
           : undefined,
       hashtags: sanitizeHashtags(body.hashtags),
       captionsText: typeof body.captionsText === 'string' ? body.captionsText.slice(0, 2000) : undefined,
-      videoType: body.videoType === 'youtube' ? 'youtube' : body.videoType === 'recorded' ? 'recorded' : 'upload',
+      mediaKind,
+      videoType: effectiveVideoType,
       videoId,
-      videoUrl: videoUrl || undefined,
+      videoUrl: primaryUrl,
+      photoUrls: photoUrls && photoUrls.length > 0 ? photoUrls : undefined,
+      audioUrl: audioUrl || (mediaKind === 'audio' ? primaryUrl : undefined),
+      audioDuration: typeof body.audioDuration === 'string' ? body.audioDuration.slice(0, 16) : undefined,
+      videoVolume: typeof body.videoVolume === 'number' ? Math.max(0, Math.min(100, Math.round(body.videoVolume))) : undefined,
+      voiceVolume: typeof body.voiceVolume === 'number' ? Math.max(0, Math.min(100, Math.round(body.voiceVolume))) : undefined,
       mediaId: typeof body.mediaId === 'string' ? body.mediaId : undefined,
-      thumbnail: typeof body.thumbnail === 'string' ? body.thumbnail.slice(0, 2000) : '',
+      thumbnail: safeThumb,
       duration: typeof body.duration === 'string' ? body.duration.slice(0, 16) : undefined,
-      isShort: Boolean(body.isShort ?? true),
+      isShort: Boolean(body.isShort ?? (mediaKind === 'video')),
       fileSizeMb: typeof body.fileSizeMb === 'number' ? body.fileSizeMb : undefined,
+      idempotencyKey,
       status: 'approved',
       visibility,
       commentPrivacy,
@@ -1229,8 +1894,8 @@ export async function createJoyEarnServer(options?: {
       updatedAt: now,
     };
 
-    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
     const existingIdx = allVlogs.findIndex((v) => v.id === record.id);
+    const isBrandNew = existingIdx < 0;
     if (existingIdx >= 0) {
       if (allVlogs[existingIdx].uid !== caller.uid && !caller.isAdmin) {
         return res.status(403).json({ error: 'Cannot overwrite another creator’s vlog.' });
@@ -1240,6 +1905,11 @@ export async function createJoyEarnServer(options?: {
       allVlogs.unshift(record);
     }
     store.writeCollection('vlogs', allVlogs);
+
+    if (isBrandNew && record.visibility === 'public' && record.status === 'approved') {
+      dispatchNewContentBroadcast(record);
+    }
+
     res.status(201).json({ vlog: record });
   });
 
@@ -1524,9 +2194,14 @@ export async function createJoyEarnServer(options?: {
         actorUid: caller.uid,
         actorName: caller.name,
         type: 'like',
-        title: 'Video Liked',
+        category: 'likes',
+        title: 'New Like',
         message: `${caller.name} liked "${allVlogs[idx].title}"`,
         vlogId,
+        postId: vlogId,
+        targetType: 'post',
+        targetId: vlogId,
+        idempotencyKey: `like:${vlogId}:${caller.uid}:${allVlogs[idx].likeCount}`,
       });
     }
 
@@ -1616,9 +2291,15 @@ export async function createJoyEarnServer(options?: {
           actorUid: caller.uid,
           actorName: caller.name,
           type: 'reply',
+          category: 'replies',
           title: 'New Reply',
           message: `${caller.name} replied to your comment on "${vlog.title}"`,
           vlogId,
+          postId: vlogId,
+          commentId: newComment.id,
+          targetType: 'comment',
+          targetId: newComment.id,
+          idempotencyKey: `reply:${newComment.id}:${parentComment.uid}`,
         });
       }
     } else {
@@ -1627,9 +2308,15 @@ export async function createJoyEarnServer(options?: {
         actorUid: caller.uid,
         actorName: caller.name,
         type: 'comment',
+        category: 'comments',
         title: 'New Comment',
         message: `${caller.name} commented: "${text.slice(0, 80)}"`,
         vlogId,
+        postId: vlogId,
+        commentId: newComment.id,
+        targetType: 'comment',
+        targetId: newComment.id,
+        idempotencyKey: `comment:${newComment.id}:${vlog.uid}`,
       });
     }
 
@@ -1648,9 +2335,15 @@ export async function createJoyEarnServer(options?: {
             actorUid: caller.uid,
             actorName: caller.name,
             type: 'mention',
+            category: 'comments',
             title: 'You were mentioned',
             message: `${caller.name} mentioned @${handle} on "${vlog.title}"`,
             vlogId,
+            postId: vlogId,
+            commentId: newComment.id,
+            targetType: 'comment',
+            targetId: newComment.id,
+            idempotencyKey: `mention:${newComment.id}:${matched.uid}`,
           });
         }
       }
@@ -1826,7 +2519,33 @@ export async function createJoyEarnServer(options?: {
     };
     list.unshift(item);
     store.writeCollection('announcements', list.slice(0, 30));
-    res.status(201).json({ announcement: item });
+
+    // Broadcast owner announcement to active users (respecting preferences & non-self)
+    const channels = store.readCollection<Record<string, ServerChannelRecord>>('channels', {});
+    const tokensMap = store.readCollection<Record<string, ServerPushTokenRecord[]>>('push_tokens', {});
+    const recipients = Array.from(new Set([...Object.keys(channels), ...Object.keys(tokensMap)]))
+      .filter((uid) => uid && uid !== 'system_curated')
+      .slice(0, 500);
+    const notifType: ServerNotificationType =
+      req.body?.type === 'platform_update' ? 'platform_update' : req.body?.type === 'security' ? 'security' : 'announcement';
+    const notifCat: ServerNotificationCategory =
+      notifType === 'security' ? 'security' : 'announcements';
+    for (const targetUid of recipients) {
+      pushNotification({
+        targetUid,
+        actorUid: caller.uid,
+        actorName: 'JoyEarn Official',
+        type: notifType,
+        category: notifCat,
+        title,
+        message,
+        targetType: 'announcement',
+        targetId: item.id,
+        idempotencyKey: `ann:${item.id}:${targetUid}`,
+      });
+    }
+
+    res.status(201).json({ announcement: item, notifiedCount: recipients.length });
   });
 
   app.delete('/api/v1/admin/announcements/:id', apiRateLimiter(30, 60_000), requireAuth, (req, res) => {
@@ -1902,9 +2621,26 @@ export async function createJoyEarnServer(options?: {
 
   app.get('/api/v1/notifications', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
     const caller = getCaller(req)!;
+    const categoryFilter = String(req.query.category || 'all').toLowerCase();
     const list = store.readCollection<ServerNotificationRecord[]>('notifications', []);
-    const mine = list.filter((n) => n.targetUid === caller.uid).slice(0, 60);
-    res.json({ notifications: mine, unreadCount: mine.filter((n) => !n.read).length });
+    const allMine = list.filter((n) => n.targetUid === caller.uid);
+    const filtered =
+      categoryFilter === 'social'
+        ? allMine.filter((n) =>
+            ['new_content', 'likes', 'comments', 'replies'].includes(n.category || mapNotifTypeToCategory(n.type))
+          )
+        : categoryFilter === 'official'
+          ? allMine.filter((n) =>
+              ['announcements', 'account_notices', 'security'].includes(n.category || mapNotifTypeToCategory(n.type))
+            )
+          : allMine;
+    const page = filtered.slice(0, 80);
+    res.json({
+      notifications: page,
+      unreadCount: allMine.filter((n) => !n.read).length,
+      totalCount: allMine.length,
+      fcmConfigured: Boolean(readFcmServiceAccount()),
+    });
   });
 
   app.post('/api/v1/notifications/read', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
@@ -1912,7 +2648,110 @@ export async function createJoyEarnServer(options?: {
     const list = store.readCollection<ServerNotificationRecord[]>('notifications', []);
     const updated = list.map((n) => (n.targetUid === caller.uid ? { ...n, read: true } : n));
     store.writeCollection('notifications', updated);
-    res.json({ ok: true });
+    res.json({ ok: true, unreadCount: 0 });
+  });
+
+  app.post('/api/v1/notifications/:notifId/read', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { notifId } = req.params;
+    const list = store.readCollection<ServerNotificationRecord[]>('notifications', []);
+    const idx = list.findIndex((n) => n.id === notifId && n.targetUid === caller.uid);
+    if (idx < 0) {
+      return res.status(404).json({ error: 'Notification not found.' });
+    }
+    list[idx] = { ...list[idx], read: true };
+    store.writeCollection('notifications', list);
+    const unreadCount = list.filter((n) => n.targetUid === caller.uid && !n.read).length;
+    res.json({ ok: true, notifId, unreadCount });
+  });
+
+  // ============================================================================
+  // PUSH NOTIFICATIONS (FCM TOKEN REGISTRY & USER PREFERENCES)
+  // ============================================================================
+
+  app.get('/api/v1/push/status', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const tokensMap = store.readCollection<Record<string, ServerPushTokenRecord[]>>('push_tokens', {});
+    const mine = tokensMap[caller.uid] || [];
+    res.json({
+      fcmConfigured: Boolean(readFcmServiceAccount()),
+      registeredTokensCount: mine.length,
+      platforms: Array.from(new Set(mine.map((t) => t.platform))),
+    });
+  });
+
+  app.post('/api/v1/push/register', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const platform = req.body?.platform === 'android' ? 'android' : 'web';
+    const deviceLabel = typeof req.body?.deviceLabel === 'string' ? req.body.deviceLabel.slice(0, 60) : undefined;
+
+    if (token.length < 16 || token.length > 512 || /\s/.test(token)) {
+      return res.status(400).json({ error: 'Valid push registration token is required.' });
+    }
+
+    const tokensMap = store.readCollection<Record<string, ServerPushTokenRecord[]>>('push_tokens', {});
+    // Detach token from any previous UID if user switched accounts on same device
+    for (const [uidKey, entries] of Object.entries(tokensMap)) {
+      if (uidKey !== caller.uid && entries.some((e) => e.token === token)) {
+        tokensMap[uidKey] = entries.filter((e) => e.token !== token);
+      }
+    }
+    const mine = (tokensMap[caller.uid] || []).filter((e) => e.token !== token);
+    mine.unshift({
+      uid: caller.uid,
+      token,
+      platform,
+      deviceLabel,
+      updatedAt: new Date().toISOString(),
+    });
+    tokensMap[caller.uid] = mine.slice(0, 10);
+    store.writeCollection('push_tokens', tokensMap);
+
+    res.status(201).json({
+      registered: true,
+      platform,
+      registeredTokensCount: tokensMap[caller.uid].length,
+      fcmConfigured: Boolean(readFcmServiceAccount()),
+    });
+  });
+
+  app.delete('/api/v1/push/unregister', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const tokensMap = store.readCollection<Record<string, ServerPushTokenRecord[]>>('push_tokens', {});
+    if (token) {
+      tokensMap[caller.uid] = (tokensMap[caller.uid] || []).filter((e) => e.token !== token);
+    } else {
+      delete tokensMap[caller.uid];
+    }
+    store.writeCollection('push_tokens', tokensMap);
+    res.json({ unregistered: true });
+  });
+
+  app.get('/api/v1/push/preferences', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    res.json({ preferences: getUserPushPrefs(caller.uid) });
+  });
+
+  app.put('/api/v1/push/preferences', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const body = req.body || {};
+    const current = getUserPushPrefs(caller.uid);
+    const updated: ServerPushPreferencesRecord = {
+      newContent: typeof body.newContent === 'boolean' ? body.newContent : current.newContent,
+      likes: typeof body.likes === 'boolean' ? body.likes : current.likes,
+      comments: typeof body.comments === 'boolean' ? body.comments : current.comments,
+      replies: typeof body.replies === 'boolean' ? body.replies : current.replies,
+      announcements: typeof body.announcements === 'boolean' ? body.announcements : current.announcements,
+      accountNotices: typeof body.accountNotices === 'boolean' ? body.accountNotices : current.accountNotices,
+      securityNotices: true, // Always enforced ON server-side
+      updatedAt: new Date().toISOString(),
+    };
+    const allPrefs = store.readCollection<Record<string, ServerPushPreferencesRecord>>('push_preferences', {});
+    allPrefs[caller.uid] = updated;
+    store.writeCollection('push_preferences', allPrefs);
+    res.json({ preferences: updated });
   });
 
   // ============================================================================

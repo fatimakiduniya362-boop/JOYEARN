@@ -46,6 +46,8 @@ import {
 import { AnimatedNumber } from './AnimatedNumber';
 import { AppUser } from '../types';
 import type { NotificationItem } from './NotificationManager';
+import { MediaPostCarousel } from './MediaPostCarousel';
+import { VoicePostPlayer } from './VoicePostPlayer';
 import { ensureAuthenticatedFirebaseUser } from '../services/googleAuth';
 import {
   VlogItem,
@@ -85,7 +87,6 @@ import {
   UserSocialSettings,
 } from '../services/userSocialSettingsService';
 import {
-  CURATED_FUNNY_CLIPS,
   FunnyEntertainmentCategory,
   inferEntertainmentCategory,
 } from '../data/entertainmentCategories';
@@ -169,7 +170,6 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
   onOpenWallet,
   onOpenProfile,
   onOpenNotifications,
-  onOpenAuth,
   onOpenCameraStudio,
   onOpenGalleryUpload,
   onOpenLiveRooms,
@@ -195,9 +195,7 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
   const [topTab, setTopTab] = useState<EntertainmentTopTab>('for_you');
   const [selectedFunnyCategory, setSelectedFunnyCategory] = useState<FunnyEntertainmentCategory | 'All'>('All');
   const [customFeedOverride, setCustomFeedOverride] = useState<VlogItem[] | null>(null);
-  const [feedVideos, setFeedVideos] = useState<VlogItem[]>(() =>
-    filterValidFeedVideos(CURATED_FUNNY_CLIPS, { requireDirectStream: true })
-  );
+  const [feedVideos, setFeedVideos] = useState<VlogItem[]>([]);
   const [loadingFeed, setLoadingFeed] = useState(false);
   const [directCampaigns, setDirectCampaigns] = useState<DirectAdCampaign[]>([]);
   const [hiddenAdIds, setHiddenAdIds] = useState<string[]>([]);
@@ -344,7 +342,7 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
         loadActiveDirectCampaigns().catch(() => [] as DirectAdCampaign[]),
         syncFrequencyConfigFromServer().catch(() => null),
       ]);
-      const merged = filterValidFeedVideos([...approved, ...CURATED_FUNNY_CLIPS], {
+      const merged = filterValidFeedVideos(approved, {
         requireDirectStream: true,
       });
       setFeedVideos(merged);
@@ -723,8 +721,9 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
   const handleToggleLike = async (vid: VlogItem) => {
     const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'like videos');
     if (!authCheck.ok || !authCheck.user) {
-      showToast(authCheck.error || 'Please sign in to your JoyEarn account to like videos.');
-      onOpenAuth();
+      showToast(
+        authCheck.error || 'Unable to save like right now. Please check your connection and try again.'
+      );
       return;
     }
     const activeUid = authCheck.user.uid;
@@ -794,8 +793,9 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
   const handleFollow = async (vid: VlogItem) => {
     const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'follow creators');
     if (!authCheck.ok || !authCheck.user) {
-      showToast(authCheck.error || 'Please sign in to your JoyEarn account to follow creators.');
-      onOpenAuth();
+      showToast(
+        authCheck.error || 'Unable to update follow status right now. Please check your connection and try again.'
+      );
       return;
     }
     soundService.playSuccess();
@@ -854,8 +854,9 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
     if (!commentVlog) return;
     const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'comment');
     if (!authCheck.ok || !authCheck.user) {
-      setCommentError(authCheck.error || 'Please sign in to your JoyEarn account to comment.');
-      onOpenAuth();
+      setCommentError(
+        authCheck.error || 'Unable to post comment right now. Please check your connection and try again.'
+      );
       return;
     }
     const activeUid = authCheck.user.uid;
@@ -1103,7 +1104,7 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
                 if (onOpenProfile) {
                   onOpenProfile();
                 } else {
-                  onOpenAuth();
+                  setIsHubDrawerOpen(true);
                 }
               }}
               aria-label="Profile and Settings"
@@ -1462,17 +1463,17 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
               {topTab === 'following'
                 ? 'No Creators Followed Yet'
                 : loadingFeed
-                ? 'Loading Videos...'
+                ? 'Loading Reels...'
                 : Object.keys(errorVideoIds).length > 0
                 ? 'Unavailable Videos Filtered Out'
-                : 'No Playable Videos Available'}
+                : 'No Community Reels Yet'}
             </h3>
             <p className="text-xs text-slate-400 max-w-xs">
               {topTab === 'following'
-                ? 'Follow your favorite funny creators in For You to build your personal feed.'
+                ? 'Follow creators in For You to build your personal feed.'
                 : loadingFeed
-                ? 'Fetching fresh viral and comedy videos for you.'
-                : 'Blank or unreachable streams were automatically hidden so your Reels stay smooth.'}
+                ? 'Checking for genuine community uploads.'
+                : 'Be the first to share a real video or Reel with JoyEarn!'}
             </p>
           </div>
           {topTab === 'following' ? (
@@ -1487,7 +1488,23 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
             </motion.button>
           ) : (
             !loadingFeed && (
-              <div className="flex flex-wrap items-center justify-center gap-2">
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <motion.button
+                  type="button"
+                  whileTap={reducedMotion ? undefined : { scale: 0.94 }}
+                  onClick={() => setIsCreateSheetOpen(true)}
+                  className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-[#ec0078] to-purple-600 text-xs font-black text-white inline-flex items-center gap-1.5 shadow-lg shadow-pink-600/30"
+                >
+                  <Plus className="w-4 h-4" /> Upload Video
+                </motion.button>
+                <motion.button
+                  type="button"
+                  whileTap={reducedMotion ? undefined : { scale: 0.94 }}
+                  onClick={() => onOpenCameraStudio()}
+                  className="px-4 py-2.5 rounded-2xl bg-white/10 hover:bg-white/15 border border-pink-500/40 text-xs font-black text-white inline-flex items-center gap-1.5"
+                >
+                  <Camera className="w-3.5 h-3.5 text-pink-400" /> Record Reel
+                </motion.button>
                 <motion.button
                   type="button"
                   whileTap={reducedMotion ? undefined : { scale: 0.94 }}
@@ -1497,17 +1514,9 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
                     setActiveSlideIndex(0);
                     void loadEntertainmentData();
                   }}
-                  className="px-4 py-2.5 rounded-2xl bg-gradient-to-r from-pink-600 to-purple-600 text-xs font-black text-white inline-flex items-center gap-1.5 shadow-lg shadow-pink-600/25"
+                  className="px-3.5 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-bold text-slate-200 inline-flex items-center gap-1.5"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" /> Reload Feed
-                </motion.button>
-                <motion.button
-                  type="button"
-                  whileTap={reducedMotion ? undefined : { scale: 0.94 }}
-                  onClick={() => setIsCreateSheetOpen(true)}
-                  className="px-4 py-2.5 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-black text-white inline-flex items-center gap-1.5"
-                >
-                  <Plus className="w-3.5 h-3.5" /> Upload Video
+                  <RefreshCw className="w-3.5 h-3.5" /> Refresh
                 </motion.button>
               </div>
             )
@@ -1619,61 +1628,121 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
                     onClick={(e) => handleTapStage(e, vid)}
                     className="relative w-full h-full flex items-center justify-center cursor-pointer"
                   >
-                    {mediaSrc && isNearSlide ? (
-                      <video
-                        ref={(el) => {
-                          videoElementsRef.current[vid.id] = el;
-                        }}
-                        src={mediaSrc}
-                        poster={vid.thumbnail}
-                        playsInline
-                        loop
-                        muted={
-                          !socialSettings.startWithSound ||
-                          (autoplayFallbackMuted && !userGestureUnlockedRef.current)
-                        }
-                        preload={Math.abs(idx - activeSlideIndex) <= 1 ? 'metadata' : 'none'}
-                        onLoadStart={() =>
-                          setBufferingIds((prev) => ({ ...prev, [vid.id]: true }))
-                        }
-                        onLoadedMetadata={(e) => {
-                          const vEl = e.currentTarget;
-                          if (vEl.videoWidth > 0 && vEl.videoHeight > 0) {
-                            const orientation: 'landscape' | 'portrait' =
-                              vEl.videoWidth > vEl.videoHeight * 1.08 ? 'landscape' : 'portrait';
-                            setVideoAspectMap((prev) =>
-                              prev[vid.id] === orientation ? prev : { ...prev, [vid.id]: orientation }
-                            );
-                          }
-                        }}
-                        onLoadedData={(e) => {
-                          setBufferingIds((prev) => ({ ...prev, [vid.id]: false }));
-                          inspectAudioTrack(vid.id, e.currentTarget);
-                        }}
-                        onCanPlay={() =>
-                          setBufferingIds((prev) => ({ ...prev, [vid.id]: false }))
-                        }
-                        onPlaying={(e) => {
-                          setBufferingIds((prev) => ({ ...prev, [vid.id]: false }));
-                          inspectAudioTrack(vid.id, e.currentTarget);
-                        }}
-                        onWaiting={() =>
-                          setBufferingIds((prev) => ({ ...prev, [vid.id]: true }))
-                        }
-                        onError={() => {
-                          setBufferingIds((prev) => ({ ...prev, [vid.id]: false }));
-                          setErrorVideoIds((prev) => ({ ...prev, [vid.id]: true }));
-                        }}
-                        onTimeUpdate={(e) => handleTimeUpdate(vid, e.currentTarget)}
-                        className={`w-full h-full ${objectFitClass} transition-all`}
-                      />
-                    ) : (
-                      <img
-                        src={vid.thumbnail}
-                        alt={vid.title}
-                        className={`w-full h-full ${objectFitClass} opacity-85`}
-                      />
-                    )}
+                    {(() => {
+                      const postKind =
+                        vid.mediaKind ||
+                        (vid.videoType === 'carousel'
+                          ? 'carousel'
+                          : vid.videoType === 'photo'
+                            ? 'photo'
+                            : vid.videoType === 'audio'
+                              ? 'audio'
+                              : 'video');
+                      const photoList =
+                        Array.isArray(vid.photoUrls) && vid.photoUrls.length > 0
+                          ? vid.photoUrls
+                          : mediaSrc
+                            ? [mediaSrc]
+                            : vid.thumbnail
+                              ? [vid.thumbnail]
+                              : [];
+                      const isMuted =
+                        !socialSettings.startWithSound ||
+                        (autoplayFallbackMuted && !userGestureUnlockedRef.current);
+
+                      if (postKind === 'carousel' || postKind === 'photo') {
+                        return <MediaPostCarousel photoUrls={photoList} alt={vid.title} />;
+                      }
+
+                      if (postKind === 'audio') {
+                        return (
+                          <VoicePostPlayer
+                            audioUrl={vid.audioUrl || mediaSrc}
+                            title={vid.title}
+                            creatorName={vid.creatorName}
+                            durationLabel={vid.audioDuration || vid.duration}
+                            isActive={isActive}
+                            isMuted={isMuted}
+                          />
+                        );
+                      }
+
+                      if (mediaSrc && isNearSlide) {
+                        return (
+                          <>
+                            <video
+                              ref={(el) => {
+                                videoElementsRef.current[vid.id] = el;
+                              }}
+                              src={mediaSrc}
+                              poster={vid.thumbnail}
+                              playsInline
+                              loop
+                              muted={isMuted}
+                              preload={Math.abs(idx - activeSlideIndex) <= 1 ? 'metadata' : 'none'}
+                              onLoadStart={() =>
+                                setBufferingIds((prev) => ({ ...prev, [vid.id]: true }))
+                              }
+                              onLoadedMetadata={(e) => {
+                                const vEl = e.currentTarget;
+                                if (typeof vid.videoVolume === 'number') {
+                                  vEl.volume = Math.max(0, Math.min(1, vid.videoVolume / 100));
+                                }
+                                if (vEl.videoWidth > 0 && vEl.videoHeight > 0) {
+                                  const orientation: 'landscape' | 'portrait' =
+                                    vEl.videoWidth > vEl.videoHeight * 1.08 ? 'landscape' : 'portrait';
+                                  setVideoAspectMap((prev) =>
+                                    prev[vid.id] === orientation ? prev : { ...prev, [vid.id]: orientation }
+                                  );
+                                }
+                              }}
+                              onLoadedData={(e) => {
+                                setBufferingIds((prev) => ({ ...prev, [vid.id]: false }));
+                                inspectAudioTrack(vid.id, e.currentTarget);
+                              }}
+                              onCanPlay={() =>
+                                setBufferingIds((prev) => ({ ...prev, [vid.id]: false }))
+                              }
+                              onPlaying={(e) => {
+                                setBufferingIds((prev) => ({ ...prev, [vid.id]: false }));
+                                inspectAudioTrack(vid.id, e.currentTarget);
+                              }}
+                              onWaiting={() =>
+                                setBufferingIds((prev) => ({ ...prev, [vid.id]: true }))
+                              }
+                              onError={() => {
+                                setBufferingIds((prev) => ({ ...prev, [vid.id]: false }));
+                                setErrorVideoIds((prev) => ({ ...prev, [vid.id]: true }));
+                              }}
+                              onTimeUpdate={(e) => handleTimeUpdate(vid, e.currentTarget)}
+                              className={`w-full h-full ${objectFitClass} transition-all`}
+                            />
+                            {vid.audioUrl && isActive && !pausedByUser && (
+                              <audio
+                                src={vid.audioUrl}
+                                autoPlay
+                                loop
+                                muted={isMuted}
+                                ref={(el) => {
+                                  if (el && typeof vid.voiceVolume === 'number') {
+                                    el.volume = Math.max(0, Math.min(1, vid.voiceVolume / 100));
+                                  }
+                                }}
+                                className="hidden"
+                              />
+                            )}
+                          </>
+                        );
+                      }
+
+                      return (
+                        <img
+                          src={vid.thumbnail}
+                          alt={vid.title}
+                          className={`w-full h-full ${objectFitClass} opacity-85`}
+                        />
+                      );
+                    })()}
 
                     {/* Clean Edge Scrims for Legibility */}
                     <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/35" />
@@ -2204,7 +2273,7 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
       <input
         ref={reelsGalleryInputRef}
         type="file"
-        accept="video/mp4,video/quicktime,video/webm,video/3gpp,video/x-matroska,video/*"
+        accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm,video/3gpp,video/x-matroska,image/*,video/*"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -2392,7 +2461,7 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
         onToggleFollow={(targetUid) => {
           void ensureAuthenticatedFirebaseUser(currentUser?.uid, 'follow creators').then((authCheck) => {
             if (!authCheck.ok || !authCheck.user) {
-              onOpenAuth();
+              showToast(authCheck.error || 'Unable to update follow status right now.');
               return;
             }
             const res = toggleFollowCreator(targetUid, authCheck.user.uid);

@@ -59,9 +59,15 @@ import {
 import {
   auth,
   ensureAuthenticatedFirebaseUser,
+  ensureGuestOrAuthenticatedSession,
   getFreshFirebaseIdToken,
   isLegacyLocalProfileUid,
 } from './googleAuth';
+import {
+  decorateStorageError,
+  diagnoseFirebaseStorageFailure,
+  resolveSafeImageMime,
+} from './storageDiagnostics';
 import { saveVideoBlob, getVideoBlobUrl, generateVideoThumbnail } from './videoStorageService';
 
 function withVlogFirestoreTimeout<T>(promise: Promise<T>, label: string, ms = 2500): Promise<T> {
@@ -94,11 +100,18 @@ export interface VlogItem {
   createdAt: string;
   updatedAt?: string;
   rejectionReason?: string;
-  // Native video extensions
-  videoType?: 'youtube' | 'upload' | 'recorded';
+  // Native video, photo, multi-photo carousel, or voice/audio extensions
+  mediaKind?: 'video' | 'photo' | 'carousel' | 'audio';
+  videoType?: 'youtube' | 'upload' | 'recorded' | 'photo' | 'carousel' | 'audio';
   nativeMediaId?: string;
   mediaId?: string;
   videoUrl?: string;
+  photoUrls?: string[];
+  audioUrl?: string;
+  audioDuration?: string;
+  videoVolume?: number;
+  voiceVolume?: number;
+  idempotencyKey?: string;
   duration?: string;
   isShort?: boolean;
   fileSizeMb?: number;
@@ -182,373 +195,17 @@ const DEFAULT_CATEGORY_THUMBNAILS: Record<VlogCategory, string> = {
   other: createCategoryPosterSvg('#1e293b', '#334155', 'Community Vlog'),
 };
 
-// Fallback curated seed vlogs (Family-friendly verified videos & reels)
-export const SEED_APPROVED_VLOGS: VlogItem[] = [
-  {
-    id: 'vlog_seed_1',
-    uid: 'system_curated',
-    creatorName: 'Amina Family Kitchen',
-    title: 'Easy 10-Minute Healthy Vegetable Stir Fry for Family',
-    description: 'Quick, wholesome, colorful dinner recipe packed with farm-fresh nutrients and mild spices.',
-    category: 'cooking',
-    videoId: '4aZy3u0aTVE',
-    thumbnail: 'https://i.ytimg.com/vi/4aZy3u0aTVE/hqdefault.jpg',
-    status: 'approved',
-    reportCount: 0,
-    likeCount: 0,
-    commentCount: 0,
-    createdAt: '2026-11-01T10:00:00.000Z',
-  },
-  {
-    id: 'vlog_seed_2',
-    uid: 'system_curated',
-    creatorName: 'Green Thumb Tariq',
-    title: 'Growing Fresh Mint and Coriander in Small Balcony Pots',
-    description: 'Simple steps to start your own indoor kitchen herb garden without any expensive fertilizer.',
-    category: 'gardening',
-    videoId: '0m3hHZZ76F0',
-    thumbnail: 'https://i.ytimg.com/vi/0m3hHZZ76F0/hqdefault.jpg',
-    status: 'approved',
-    reportCount: 0,
-    likeCount: 0,
-    commentCount: 0,
-    createdAt: '2026-11-02T11:30:00.000Z',
-  },
-  {
-    id: 'vlog_seed_3',
-    uid: 'system_curated',
-    creatorName: 'Farhan Learning Hub',
-    title: 'Mind-Bending Science: How Water Clouds Form in the Sky',
-    description: 'A fascinating, kid-friendly look at the water cycle, condensation, and rain formation.',
-    category: 'learning',
-    videoId: 's0bS-SBAgJI',
-    thumbnail: 'https://i.ytimg.com/vi/s0bS-SBAgJI/hqdefault.jpg',
-    status: 'approved',
-    reportCount: 0,
-    likeCount: 0,
-    commentCount: 0,
-    createdAt: '2026-11-03T14:15:00.000Z',
-  },
-  {
-    id: 'vlog_seed_4',
-    uid: 'system_curated',
-    creatorName: 'Nature Walk Pakistan',
-    title: 'Peaceful Morning Bird Watching in Margalla Hills',
-    description: 'Relaxing sounds of nature, native songbirds, and fresh pine forest breeze at sunrise.',
-    category: 'nature',
-    videoId: '2b9txcAt4e0',
-    thumbnail: 'https://i.ytimg.com/vi/2b9txcAt4e0/hqdefault.jpg',
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-04T09:00:00.000Z',
-    duration: '3:15',
-    likeCount: 0,
-    commentCount: 0,
-  },
-  {
-    id: 'reel_seed_1',
-    uid: 'system_curated',
-    creatorName: 'Amina Family Kitchen',
-    title: '60-Second Mango Mint Cooler Recipe for Hot Days',
-    description: 'Blend fresh ripe mango, garden mint leaves, lemon squeeze, and chilled water in under a minute!',
-    category: 'cooking',
-    videoId: '4aZy3u0aTVE',
-    thumbnail: 'https://i.ytimg.com/vi/4aZy3u0aTVE/hqdefault.jpg',
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-12T10:00:00.000Z',
-    duration: '0:48',
-    isShort: true,
-    likeCount: 0,
-    commentCount: 0,
-    audioTrack: 'Fresh Kitchen Breeze · Original',
-  },
-  {
-    id: 'reel_seed_2',
-    uid: 'system_curated',
-    creatorName: 'Green Thumb Tariq',
-    title: 'Propagate Mint Stems in Water in Just 30 Seconds',
-    description: 'Snip a healthy stem below a leaf node and place it in a sunny windowsill jar.',
-    category: 'gardening',
-    videoId: '0m3hHZZ76F0',
-    thumbnail: 'https://i.ytimg.com/vi/0m3hHZZ76F0/hqdefault.jpg',
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-13T09:30:00.000Z',
-    duration: '0:36',
-    isShort: true,
-    likeCount: 0,
-    commentCount: 0,
-    audioTrack: 'Morning Terrace Birds · Original',
-  },
-  {
-    id: 'reel_seed_3',
-    uid: 'system_curated',
-    creatorName: 'Farhan Learning Hub',
-    title: 'Quick Origami Paper Butterfly Fold for Kids',
-    description: 'Easy step-by-step colorful origami fold to boost focus and hand-eye coordination.',
-    category: 'learning',
-    videoId: 's0bS-SBAgJI',
-    thumbnail: 'https://i.ytimg.com/vi/s0bS-SBAgJI/hqdefault.jpg',
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-14T15:20:00.000Z',
-    duration: '0:52',
-    isShort: true,
-    likeCount: 0,
-    commentCount: 0,
-    audioTrack: 'Acoustic Study Chimes · Original',
-  },
-  {
-    id: 'reel_seed_4',
-    uid: 'system_curated',
-    creatorName: 'Ayesha Wellness Corner',
-    title: '2-Minute Seated Neck & Shoulder Stretch Break',
-    description: 'Gentle posture reset you can do between reading or homework sessions.',
-    category: 'health',
-    videoId: '2b9txcAt4e0',
-    thumbnail: 'https://i.ytimg.com/vi/2b9txcAt4e0/hqdefault.jpg',
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-15T08:10:00.000Z',
-    duration: '0:44',
-    isShort: true,
-    likeCount: 0,
-    commentCount: 0,
-    audioTrack: 'Calm Breath Rhythm · Original',
-  },
-  {
-    id: 'vlog_seed_5',
-    uid: 'system_curated',
-    creatorName: 'Green Thumb Tariq',
-    title: 'Morning Garden Honeybees & Blooming Sunflowers',
-    description: 'Observe how friendly honeybees gather pollen across sunlit garden blossoms and keep backyard herbs thriving.',
-    category: 'gardening',
-    videoType: 'upload',
-    videoUrl: 'https://upload.wikimedia.org/wikipedia/commons/2/26/Bees_on_flowers.webm',
-    thumbnail: DEFAULT_CATEGORY_THUMBNAILS.gardening,
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-15T10:00:00.000Z',
-    duration: '1:45',
-    likeCount: 0,
-    commentCount: 0,
-  },
-  {
-    id: 'vlog_seed_6',
-    uid: 'system_curated',
-    creatorName: 'Farhan Learning Hub',
-    title: 'Winter Crystal Science: Watch Soap Bubbles Freeze',
-    description: 'Real-time close-up of delicate ice crystals forming delicate feather patterns across a frozen soap film.',
-    category: 'learning',
-    videoType: 'upload',
-    videoUrl: 'https://upload.wikimedia.org/wikipedia/commons/8/88/A_freezing_soap_bubble_in_McGregor%2C_Minnesota.webm',
-    thumbnail: DEFAULT_CATEGORY_THUMBNAILS.learning,
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-15T11:30:00.000Z',
-    duration: '2:18',
-    likeCount: 0,
-    commentCount: 0,
-  },
-  {
-    id: 'vlog_seed_7',
-    uid: 'system_curated',
-    creatorName: 'Safa Travel Diaries',
-    title: 'Historic Village Square & Water Fountain Walk',
-    description: 'A calm sightseeing stroll past timeless stone bridges, canal pathways, and traditional village fountains.',
-    category: 'travel',
-    videoType: 'upload',
-    videoUrl: 'https://upload.wikimedia.org/wikipedia/commons/8/83/11Fountains_-_Sloten.webm',
-    thumbnail: DEFAULT_CATEGORY_THUMBNAILS.travel,
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-15T12:15:00.000Z',
-    duration: '2:50',
-    likeCount: 0,
-    commentCount: 0,
-  },
-  {
-    id: 'vlog_seed_8',
-    uid: 'system_curated',
-    creatorName: 'Nature Walk Pakistan',
-    title: 'Graceful Black Swans Gliding Across Calm Waters',
-    description: 'Peaceful wetland wildlife study observing black swans swimming and foraging naturally at dusk.',
-    category: 'nature',
-    videoType: 'upload',
-    videoUrl: 'https://upload.wikimedia.org/wikipedia/commons/c/c9/Black_swan_%28Cygnus_atratus%29.webm',
-    thumbnail: DEFAULT_CATEGORY_THUMBNAILS.nature,
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-15T13:40:00.000Z',
-    duration: '2:05',
-    likeCount: 0,
-    commentCount: 0,
-  },
-  {
-    id: 'vlog_seed_9',
-    uid: 'system_curated',
-    creatorName: 'Zainab Home & Family',
-    title: 'Family Documentary Hour: Savannah Lions & Cubs',
-    description: 'Wholesome family wildlife viewing showing peaceful pride bonds and social resting behavior in nature.',
-    category: 'home and family',
-    videoType: 'upload',
-    videoUrl: 'https://upload.wikimedia.org/wikipedia/commons/d/d5/Affectionate_lions.webm',
-    thumbnail: DEFAULT_CATEGORY_THUMBNAILS['home and family'],
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-15T15:00:00.000Z',
-    duration: '2:40',
-    likeCount: 0,
-    commentCount: 0,
-  },
-  {
-    id: 'vlog_seed_10',
-    uid: 'system_curated',
-    creatorName: 'Kids Story Corner',
-    title: 'Big Buck Bunny: Forest Friends Animated Adventure',
-    description: 'A cheerful open-source family animation celebrating kindness, courage, and woodland teamwork.',
-    category: 'funny and wholesome',
-    videoType: 'upload',
-    videoUrl: 'https://upload.wikimedia.org/wikipedia/commons/transcoded/c/c0/Big_Buck_Bunny_4K.webm/Big_Buck_Bunny_4K.webm.480p.vp9.webm',
-    thumbnail: DEFAULT_CATEGORY_THUMBNAILS['funny and wholesome'],
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-15T16:20:00.000Z',
-    duration: '4:30',
-    likeCount: 0,
-    commentCount: 0,
-  },
-  {
-    id: 'vlog_seed_11',
-    uid: 'system_curated',
-    creatorName: 'Ayesha Wellness Corner',
-    title: 'Mindful Breathing & Scenic Mountain Stream Break',
-    description: 'Take three calm minutes outdoors watching clear flowing mountain streams and evergreen scenery.',
-    category: 'health',
-    videoType: 'upload',
-    videoUrl: 'https://upload.wikimedia.org/wikipedia/commons/4/46/4K_Nature_Cinematography_recorded_with_Nikon_D5300.webm',
-    thumbnail: DEFAULT_CATEGORY_THUMBNAILS.health,
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-15T17:10:00.000Z',
-    duration: '3:12',
-    likeCount: 0,
-    commentCount: 0,
-  },
-  {
-    id: 'vlog_seed_12',
-    uid: 'system_curated',
-    creatorName: 'Amina Family Kitchen',
-    title: 'Weekend Countryside Market & Meadow Farm Tour',
-    description: 'Exploring fresh pasture herbs and visiting friendly farm alpacas before preparing dinner.',
-    category: 'cooking',
-    videoType: 'upload',
-    videoUrl: 'https://upload.wikimedia.org/wikipedia/commons/6/66/Alpaca_%28Vicugna_pacos%29.webm',
-    thumbnail: DEFAULT_CATEGORY_THUMBNAILS.cooking,
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-15T18:30:00.000Z',
-    duration: '1:55',
-    likeCount: 0,
-    commentCount: 0,
-  },
-  {
-    id: 'reel_seed_5',
-    uid: 'system_curated',
-    creatorName: 'Eco Wonders Studio',
-    title: 'Macro Close-Up: Blue-Tailed Damselfly by the Reed',
-    description: 'Watch how emerald wetlands shelter iridescent damselflies on sunny afternoons.',
-    category: 'nature',
-    videoType: 'upload',
-    videoUrl: 'https://upload.wikimedia.org/wikipedia/commons/2/28/Blue-tailed_Damselfly_%28Ischnura_elegans%29.webm',
-    thumbnail: DEFAULT_CATEGORY_THUMBNAILS.nature,
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-16T06:45:00.000Z',
-    duration: '0:28',
-    isShort: true,
-    likeCount: 0,
-    commentCount: 0,
-    audioTrack: 'Wetland Breeze · Original',
-  },
-  {
-    id: 'reel_seed_6',
-    uid: 'system_curated',
-    creatorName: 'Science Sparks',
-    title: '25-Second Frost Crystal Pattern Magic',
-    description: 'Watch freezing temperatures crystallize a single soap bubble before your eyes!',
-    category: 'learning',
-    videoType: 'upload',
-    videoUrl: 'https://upload.wikimedia.org/wikipedia/commons/8/88/A_freezing_soap_bubble_in_McGregor%2C_Minnesota.webm',
-    thumbnail: DEFAULT_CATEGORY_THUMBNAILS.learning,
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-16T07:15:00.000Z',
-    duration: '0:24',
-    isShort: true,
-    likeCount: 0,
-    commentCount: 0,
-    audioTrack: 'Winter Chime · Original',
-  },
-  {
-    id: 'reel_seed_7',
-    uid: 'system_curated',
-    creatorName: 'Safa Travel Diaries',
-    title: 'Peaceful Canal Reflections & Moorhen Sighting',
-    description: 'Quick 30-second walk beside quiet waterways and gentle waterbirds.',
-    category: 'travel',
-    videoType: 'upload',
-    videoUrl: 'https://upload.wikimedia.org/wikipedia/commons/7/70/Common_Moorhen_%28Gallinula_chloropus%29_by_a_canal.webm',
-    thumbnail: DEFAULT_CATEGORY_THUMBNAILS.travel,
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-16T08:00:00.000Z',
-    duration: '0:32',
-    isShort: true,
-    likeCount: 0,
-    commentCount: 0,
-    audioTrack: 'Canal Morning · Original',
-  },
-  {
-    id: 'reel_seed_8',
-    uid: 'system_curated',
-    creatorName: 'Sunny Meadow Friends',
-    title: 'Friendly Meadow Alpaca Saying Hello!',
-    description: 'Instant smile break with fluffy pasture alpacas enjoying green grass.',
-    category: 'funny and wholesome',
-    videoType: 'upload',
-    videoUrl: 'https://upload.wikimedia.org/wikipedia/commons/6/66/Alpaca_%28Vicugna_pacos%29.webm',
-    thumbnail: DEFAULT_CATEGORY_THUMBNAILS['funny and wholesome'],
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-16T08:40:00.000Z',
-    duration: '0:26',
-    isShort: true,
-    likeCount: 0,
-    commentCount: 0,
-    audioTrack: 'Happy Farm Banjo · Original',
-  },
-  {
-    id: 'reel_seed_9',
-    uid: 'system_curated',
-    creatorName: 'Green Thumb Tariq',
-    title: 'Busy Pollinators Helping Garden Herbs Thrive',
-    description: 'Why planting marigolds and mint side by side attracts helpful garden bees.',
-    category: 'gardening',
-    videoType: 'upload',
-    videoUrl: 'https://upload.wikimedia.org/wikipedia/commons/2/26/Bees_on_flowers.webm',
-    thumbnail: DEFAULT_CATEGORY_THUMBNAILS.gardening,
-    status: 'approved',
-    reportCount: 0,
-    createdAt: '2026-11-16T09:10:00.000Z',
-    duration: '0:30',
-    isShort: true,
-    likeCount: 0,
-    commentCount: 0,
-    audioTrack: 'Garden Sunbeam · Original',
-  },
-];
+// Demo/seed vlogs removed. Only genuine user-created content should appear.
+export const SEED_APPROVED_VLOGS: VlogItem[] = [];
+
+export function isConfirmedDemoVlog(vlog?: Partial<VlogItem> | null): boolean {
+  if (!vlog) return false;
+  const id = String(vlog.id || "");
+  const uid = String(vlog.uid || "");
+  if (uid === "system_curated") return true;
+  if (id.startsWith("vlog_seed_") || id.startsWith("reel_seed_") || id.startsWith("ent_")) return true;
+  return false;
+}
 
 /**
  * Extracts YouTube 11-char ID from any link format:
@@ -632,19 +289,17 @@ export function incrementSubmissionsCountToday(uid?: string | null): void {
 const LOCAL_MIRROR_VLOGS_KEY = 'joyearn_local_mirror_vlogs';
 
 function getLocalMirrorVlogs(): VlogItem[] {
-  if (typeof window === 'undefined') return SEED_APPROVED_VLOGS;
+  if (typeof window === 'undefined') return [];
   try {
     const raw = localStorage.getItem(LOCAL_MIRROR_VLOGS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        const existingIds = new Set(parsed.map((item: VlogItem) => item.id));
-        const missingSeeds = SEED_APPROVED_VLOGS.filter((s) => !existingIds.has(s.id));
-        return missingSeeds.length > 0 ? [...parsed, ...missingSeeds] : parsed;
+      if (Array.isArray(parsed)) {
+        return parsed.filter((item: VlogItem) => !isConfirmedDemoVlog(item));
       }
     }
   } catch {}
-  return SEED_APPROVED_VLOGS;
+  return [];
 }
 
 function saveLocalMirrorVlogs(vlogs: VlogItem[]): void {
@@ -681,9 +336,13 @@ function buildVlogStoragePath(uid: string, vlogId: string, mimeType?: string): s
 
 export function formatUploadFailureMessage(err: any): string {
   const code = String(err?.code || '').toLowerCase();
+  const diagnosis = String(err?.diagnosis || '').toLowerCase();
   const raw = String(err?.message || '');
   const lower = raw.toLowerCase();
 
+  if (diagnosis === 'bucket_not_found' || code === 'storage/bucket-not-found') {
+    return raw || 'Firebase Storage bucket does not exist yet. Open Firebase Console → Storage and click "Get started" to create it.';
+  }
   if (code === 'storage/canceled' || lower.includes('cancelled') || lower.includes('canceled')) {
     return 'Upload cancelled.';
   }
@@ -692,7 +351,9 @@ export function formatUploadFailureMessage(err: any): string {
     code === 'storage/unauthenticated' ||
     code === 'unauthenticated'
   ) {
-    return 'Session authentication expired or missing. Please sign in again and tap Retry Upload.';
+    return raw && diagnosis === 'storage_unauthorized'
+      ? raw
+      : 'Session authentication expired or missing. Please sign in again and tap Retry Upload.';
   }
   if (code === 'permission-denied') {
     return 'Cloud save permission check failed. Please verify your signed-in account and tap Retry Upload.';
@@ -762,6 +423,252 @@ export async function uploadThumbnailToCloudStorage(
   });
 }
 
+/**
+ * Uploads a user profile photo directly to Firebase Cloud Storage at
+ * `profile_photos/{uid}/avatar_{ts}.{ext}` (matches storage.rules <= 5 MB image/*).
+ */
+export async function uploadProfilePhotoToCloudStorage(
+  fileOrBlob: Blob,
+  uid: string,
+  onProgress?: (percent: number) => void
+): Promise<string> {
+  if (!uid || isLegacyLocalProfileUid(uid)) {
+    throw new Error('Verified guest or account session is required to upload a profile photo.');
+  }
+  const mime = resolveSafeImageMime(fileOrBlob);
+  if (!mime.startsWith('image/')) {
+    throw new Error('Please choose a valid image file (JPG, PNG, or WebP).');
+  }
+  if (fileOrBlob.size <= 0 || fileOrBlob.size > 5 * 1024 * 1024) {
+    throw new Error('Profile photo must be smaller than 5 MB.');
+  }
+  const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+  const normalizedBlob = fileOrBlob.type === mime ? fileOrBlob : new Blob([fileOrBlob], { type: mime });
+  const storage = getFirebaseStorage();
+  if (storage && auth?.currentUser) {
+    const storagePath = `profile_photos/${uid}/avatar_${Date.now()}.${ext}`;
+    const fileRef = storageRef(storage, storagePath);
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        const task = uploadBytesResumable(fileRef, normalizedBlob, {
+          contentType: mime,
+          cacheControl: 'public, max-age=3600',
+        });
+        task.on(
+          'state_changed',
+          (snap) => {
+            if (onProgress && snap.totalBytes > 0) {
+              onProgress(Math.min(99, Math.round((snap.bytesTransferred / snap.totalBytes) * 100)));
+            }
+          },
+          (err) => reject(err),
+          async () => {
+            try {
+              const url = await getDownloadURL(task.snapshot.ref);
+              onProgress?.(100);
+              resolve(url);
+            } catch (err) {
+              reject(err);
+            }
+          }
+        );
+      });
+    } catch (storageErr) {
+      const diag = await diagnoseFirebaseStorageFailure({
+        err: storageErr,
+        stage: 'profile_photo_upload',
+        uploadPath: storagePath,
+        mimeType: mime,
+        fileSize: normalizedBlob.size,
+      });
+      if (isStaticOrWorkerOrigin()) {
+        throw decorateStorageError(storageErr, diag);
+      }
+    }
+  } else if (isStaticOrWorkerOrigin()) {
+    throw new Error('Cloud Storage is not initialized or Firebase session is missing.');
+  }
+
+  // Express-backed origin fallback (authenticated with HMAC server guest or Firebase ID token)
+  const controller = new ChunkedUploadController();
+  const uploaded = await controller.uploadBlob(
+    normalizedBlob,
+    `avatar_${Date.now()}.${ext}`,
+    { onProgress }
+  );
+  return uploaded.videoUrl;
+}
+
+/**
+ * Uploads a photo post directly to Firebase Cloud Storage under
+ * `photo_posts/{uid}/{postId}_{index}.{ext}` (matches storage.rules <= 10 MB image/*).
+ */
+export async function uploadPostPhotoToCloudStorage(
+  fileOrBlob: Blob,
+  uid: string,
+  postId: string,
+  onProgress?: (percent: number) => void,
+  uploadController?: ChunkedUploadController
+): Promise<{ url: string; storagePath: string }> {
+  return uploadCarouselPhotoToCloudStorage(fileOrBlob, uid, postId, 0, onProgress, uploadController);
+}
+
+export async function uploadCarouselPhotoToCloudStorage(
+  fileOrBlob: Blob,
+  uid: string,
+  postId: string,
+  index: number,
+  onProgress?: (percent: number) => void,
+  uploadController?: ChunkedUploadController
+): Promise<{ url: string; storagePath: string }> {
+  const mime = resolveSafeImageMime(fileOrBlob);
+  if (!mime.startsWith('image/')) {
+    throw new Error('Please choose a valid photo (JPG, PNG, or WebP).');
+  }
+  if (fileOrBlob.size <= 0 || fileOrBlob.size > 10 * 1024 * 1024) {
+    throw new Error('Each photo must be smaller than 10 MB.');
+  }
+  const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+  const normalizedBlob = fileOrBlob.type === mime ? fileOrBlob : new Blob([fileOrBlob], { type: mime });
+  const storage = getFirebaseStorage();
+  if (storage && (auth?.currentUser || isStaticOrWorkerOrigin())) {
+    const storagePath = `photo_posts/${uid}/${postId}_${index}.${ext}`;
+    const fileRef = storageRef(storage, storagePath);
+    try {
+      return await new Promise<{ url: string; storagePath: string }>((resolve, reject) => {
+        const task = uploadBytesResumable(fileRef, normalizedBlob, {
+          contentType: mime,
+          cacheControl: 'public, max-age=31536000',
+        });
+        uploadController?.attachFirebaseTask?.(task);
+        task.on(
+          'state_changed',
+          (snap) => {
+            if (onProgress && snap.totalBytes > 0) {
+              onProgress(Math.min(99, Math.round((snap.bytesTransferred / snap.totalBytes) * 100)));
+            }
+          },
+          (err) => reject(err),
+          async () => {
+            try {
+              const url = await getDownloadURL(task.snapshot.ref);
+              onProgress?.(100);
+              resolve({ url, storagePath });
+            } catch (err) {
+              reject(err);
+            }
+          }
+        );
+      });
+    } catch (storageErr) {
+      uploadController?.detachFirebaseTask?.();
+      const diag = await diagnoseFirebaseStorageFailure({
+        err: storageErr,
+        stage: 'photo_post_upload',
+        uploadPath: storagePath,
+        mimeType: mime,
+        fileSize: normalizedBlob.size,
+      });
+      if (isStaticOrWorkerOrigin()) {
+        throw decorateStorageError(storageErr, diag);
+      }
+    }
+  }
+  if (!isStaticOrWorkerOrigin()) {
+    const controller = uploadController || new ChunkedUploadController();
+    const uploaded = await controller.uploadBlob(
+      normalizedBlob,
+      `${postId}_${index}.${ext}`,
+      { onProgress }
+    );
+    return { url: uploaded.videoUrl, storagePath: '' };
+  }
+  throw new Error('Cloud Storage is not initialized.');
+}
+
+export async function uploadAudioPostToCloudStorage(
+  audioBlob: Blob,
+  uid: string,
+  postId: string,
+  onProgress?: (percent: number) => void,
+  uploadController?: ChunkedUploadController
+): Promise<{ url: string; storagePath: string }> {
+  const cleanMime = (audioBlob.type || 'audio/webm').split(';')[0].trim().toLowerCase();
+  if (!cleanMime.startsWith('audio/') && cleanMime !== 'video/webm') {
+    throw new Error('Please record or upload a valid audio file (MP3, M4A, WAV, OGG, AAC, or WebM).');
+  }
+  if (audioBlob.size <= 0 || audioBlob.size > 25 * 1024 * 1024) {
+    throw new Error('Audio file must be smaller than 25 MB.');
+  }
+  const ext = cleanMime.includes('mpeg') || cleanMime.includes('mp3')
+    ? 'mp3'
+    : cleanMime.includes('mp4') || cleanMime.includes('m4a')
+      ? 'm4a'
+      : cleanMime.includes('wav')
+        ? 'wav'
+        : cleanMime.includes('ogg')
+          ? 'ogg'
+          : cleanMime.includes('aac')
+            ? 'aac'
+            : 'webm';
+  const uploadMime = cleanMime === 'video/webm' ? 'audio/webm' : cleanMime;
+  const normalizedBlob = audioBlob.type === uploadMime ? audioBlob : new Blob([audioBlob], { type: uploadMime });
+  const storage = getFirebaseStorage();
+  if (storage && (auth?.currentUser || isStaticOrWorkerOrigin())) {
+    const storagePath = `audio_posts/${uid}/${postId}.${ext}`;
+    const fileRef = storageRef(storage, storagePath);
+    try {
+      return await new Promise<{ url: string; storagePath: string }>((resolve, reject) => {
+        const task = uploadBytesResumable(fileRef, normalizedBlob, {
+          contentType: uploadMime,
+          cacheControl: 'public, max-age=31536000',
+        });
+        uploadController?.attachFirebaseTask?.(task);
+        task.on(
+          'state_changed',
+          (snap) => {
+            if (onProgress && snap.totalBytes > 0) {
+              onProgress(Math.min(99, Math.round((snap.bytesTransferred / snap.totalBytes) * 100)));
+            }
+          },
+          (err) => reject(err),
+          async () => {
+            try {
+              const url = await getDownloadURL(task.snapshot.ref);
+              onProgress?.(100);
+              resolve({ url, storagePath });
+            } catch (err) {
+              reject(err);
+            }
+          }
+        );
+      });
+    } catch (storageErr) {
+      uploadController?.detachFirebaseTask?.();
+      const diag = await diagnoseFirebaseStorageFailure({
+        err: storageErr,
+        stage: 'audio_post_upload',
+        uploadPath: storagePath,
+        mimeType: uploadMime,
+        fileSize: normalizedBlob.size,
+      });
+      if (isStaticOrWorkerOrigin()) {
+        throw decorateStorageError(storageErr, diag);
+      }
+    }
+  }
+  if (!isStaticOrWorkerOrigin()) {
+    const controller = uploadController || new ChunkedUploadController();
+    const uploaded = await controller.uploadBlob(
+      normalizedBlob,
+      `${postId}.${ext}`,
+      { onProgress }
+    );
+    return { url: uploaded.videoUrl, storagePath: '' };
+  }
+  throw new Error('Cloud Storage is not initialized.');
+}
+
 export async function uploadVideoToCloudStorage(
   videoBlob: Blob,
   uid: string,
@@ -800,13 +707,21 @@ export async function uploadVideoToCloudStorage(
           onProgress(pct);
         }
       },
-      (error) => {
+      async (error) => {
         if (String(error?.code || '').includes('canceled') || uploadController?.isCancelled()) {
           onStatusChange?.('cancelled');
-        } else {
-          onStatusChange?.('error');
+          reject(error);
+          return;
         }
-        reject(error);
+        onStatusChange?.('error');
+        const diag = await diagnoseFirebaseStorageFailure({
+          err: error,
+          stage: 'video_upload',
+          uploadPath: storagePath,
+          mimeType: videoBlob.type || 'video/mp4',
+          fileSize: videoBlob.size,
+        });
+        reject(decorateStorageError(error, diag));
       },
       async () => {
         try {
@@ -846,9 +761,17 @@ export async function submitVlog(data: {
   existingUploadedVideoUrl?: string;
   existingStoragePath?: string;
   videoId?: string;
-  videoType?: 'youtube' | 'upload' | 'recorded';
+  mediaKind?: 'video' | 'photo' | 'carousel' | 'audio';
+  videoType?: 'youtube' | 'upload' | 'recorded' | 'photo' | 'carousel' | 'audio';
   nativeMediaId?: string;
   videoBlob?: Blob;
+  photoBlob?: Blob;
+  photoBlobs?: Blob[];
+  audioBlob?: Blob;
+  audioDuration?: string;
+  videoVolume?: number;
+  voiceVolume?: number;
+  idempotencyKey?: string;
   videoUrl?: string;
   thumbnailUrl?: string;
   duration?: string;
@@ -872,7 +795,7 @@ export async function submitVlog(data: {
     return {
       success: false,
       authRequired: true,
-      error: 'Please sign in to your JoyEarn account before publishing a video.',
+      error: 'Cloud sync requires an active verified guest or account session.',
     };
   }
 
@@ -884,15 +807,27 @@ export async function submitVlog(data: {
     window.location.origin !== 'null';
 
   if (isRealBrowserOrigin) {
-    const authCheck = await ensureAuthenticatedFirebaseUser(data.uid);
-    if (!authCheck.ok || !authCheck.user) {
+    const authCheck = await ensureAuthenticatedFirebaseUser(data.uid, 'publish posts');
+    if (authCheck.ok && authCheck.user) {
+      effectiveUid = authCheck.user.uid;
+    } else if (!isStaticOrWorkerOrigin()) {
+      const serverGuest = await ensureGuestOrAuthenticatedSession();
+      if (serverGuest.ok && serverGuest.uid) {
+        effectiveUid = serverGuest.uid;
+      } else {
+        return {
+          success: false,
+          authRequired: true,
+          error: authCheck.error || serverGuest.error || 'Unable to establish a verified guest session for uploading right now.',
+        };
+      }
+    } else {
       return {
         success: false,
         authRequired: true,
-        error: authCheck.error || 'Please sign in to perform this action.',
+        error: authCheck.error || 'Unable to establish a verified guest session for uploading right now.',
       };
     }
-    effectiveUid = authCheck.user.uid;
   }
 
   if (getSubmissionsCountToday(effectiveUid) >= 5) {
@@ -916,6 +851,11 @@ export async function submitVlog(data: {
 
   const cleanVideoId = data.videoId ? data.videoId.trim() : '';
   const hasYouTube = cleanVideoId.length === 11;
+  const hasCarousel = Boolean(data.photoBlobs && data.photoBlobs.length > 0);
+  const hasAudioPost = Boolean(
+    data.mediaKind === 'audio' || data.videoType === 'audio' || (!data.videoBlob && !hasCarousel && !data.photoBlob && data.audioBlob)
+  );
+  const hasNativePhoto = Boolean(data.photoBlob || hasCarousel || data.mediaKind === 'photo' || data.mediaKind === 'carousel' || data.videoType === 'photo' || data.videoType === 'carousel');
   const hasNativeVideo = Boolean(
     data.videoBlob ||
       data.existingUploadedVideoUrl ||
@@ -923,29 +863,159 @@ export async function submitVlog(data: {
       (data.videoUrl && (data.videoUrl.startsWith('https://') || data.videoUrl.startsWith('/api/v1/media/')))
   );
 
-  if (!hasYouTube && !hasNativeVideo) {
+  if (!hasYouTube && !hasNativeVideo && !hasNativePhoto && !hasAudioPost) {
     return {
       success: false,
-      error: 'Please record a video with JoyEarn Camera, select a video file, or enter a valid YouTube link.',
+      error: 'Please record a video or voice note, select photo(s)/video from your gallery, or enter a valid YouTube link.',
     };
   }
 
-  const cleanTitle = data.title.trim().slice(0, 120) || 'Community Vlog';
+  const effectiveMediaKind: 'video' | 'photo' | 'carousel' | 'audio' =
+    hasCarousel && (data.photoBlobs?.length || 0) > 1
+      ? 'carousel'
+      : hasAudioPost
+        ? 'audio'
+        : hasNativePhoto
+          ? 'photo'
+          : 'video';
+
+  const cleanTitle =
+    data.title.trim().slice(0, 120) ||
+    (effectiveMediaKind === 'carousel'
+      ? 'Photo Carousel'
+      : effectiveMediaKind === 'photo'
+        ? 'Community Photo'
+        : effectiveMediaKind === 'audio'
+          ? 'Voice Post'
+          : 'Community Vlog');
   const cleanDesc = (data.description || '').trim().slice(0, 400);
-  const cleanCreator = data.creatorName.trim().slice(0, 80) || 'JoyEarn Creator';
+  const cleanCreator = data.creatorName.trim().slice(0, 80) || 'Guest';
   const vlogId = data.vlogId || `vlog_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const idempotencyKey = data.idempotencyKey || `pub_${effectiveUid}_${vlogId}`;
   const mediaId = data.nativeMediaId || (data.videoBlob ? `native_${vlogId}` : undefined);
 
   let cloudVideoUrl: string | undefined =
-    data.existingUploadedVideoUrl && data.existingUploadedVideoUrl.startsWith('https://')
+    data.existingUploadedVideoUrl && (data.existingUploadedVideoUrl.startsWith('https://') || data.existingUploadedVideoUrl.startsWith('/api/v1/media/'))
       ? data.existingUploadedVideoUrl
       : data.videoUrl && (data.videoUrl.startsWith('https://') || data.videoUrl.startsWith('/api/v1/media/'))
       ? data.videoUrl
       : undefined;
+  let uploadedPhotoUrls: string[] | undefined;
+  let uploadedAudioUrl: string | undefined;
   let uploadedStoragePath: string | null = data.existingStoragePath || null;
   let serverMediaId: string | undefined;
 
-  if (data.videoBlob && !cloudVideoUrl) {
+  if (data.photoBlobs && data.photoBlobs.length > 0 && !cloudVideoUrl) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        success: false,
+        vlogId,
+        error: 'You are currently offline. Please connect to the internet and tap Retry Upload.',
+      };
+    }
+    data.onUploadStatusChange?.('uploading');
+    const urls: string[] = [];
+    const total = Math.min(10, data.photoBlobs.length);
+    try {
+      for (let i = 0; i < total; i += 1) {
+        const blob = data.photoBlobs[i];
+        const uploaded = await uploadCarouselPhotoToCloudStorage(
+          blob,
+          effectiveUid,
+          vlogId,
+          i,
+          (pct) => {
+            const overall = Math.round(((i * 100 + pct) / total));
+            data.onUploadProgress?.(Math.min(98, overall));
+          },
+          data.uploadController
+        );
+        urls.push(uploaded.url);
+        if (i === 0 && uploaded.storagePath) uploadedStoragePath = uploaded.storagePath;
+      }
+      uploadedPhotoUrls = urls;
+      cloudVideoUrl = urls[0];
+      data.onUploadStatusChange?.('processing');
+    } catch (carouselErr: any) {
+      return {
+        success: false,
+        vlogId,
+        error: formatUploadFailureMessage(carouselErr),
+      };
+    }
+  } else if (data.photoBlob && !cloudVideoUrl) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        success: false,
+        vlogId,
+        error: 'You are currently offline. Please connect to the internet and tap Retry Upload.',
+      };
+    }
+    const photoFile =
+      data.photoBlob instanceof File
+        ? data.photoBlob
+        : new File([data.photoBlob], `${vlogId}.jpg`, { type: data.photoBlob.type || 'image/jpeg' });
+    const photoCheck = validateSelectedMediaFile(photoFile, 'photo', 10);
+    if (!photoCheck.valid) {
+      return {
+        success: false,
+        vlogId,
+        error: photoCheck.error || 'Please choose a valid photo (JPG, PNG, or WebP).',
+      };
+    }
+    data.onUploadStatusChange?.('uploading');
+    try {
+      const uploadedPhoto = await uploadCarouselPhotoToCloudStorage(
+        photoFile,
+        effectiveUid,
+        vlogId,
+        0,
+        data.onUploadProgress,
+        data.uploadController
+      );
+      cloudVideoUrl = uploadedPhoto.url;
+      uploadedPhotoUrls = [uploadedPhoto.url];
+      uploadedStoragePath = uploadedPhoto.storagePath;
+      data.onUploadStatusChange?.('processing');
+    } catch (photoErr: any) {
+      return {
+        success: false,
+        vlogId,
+        authRequired:
+          String(photoErr?.code || '') === 'storage/unauthorized' ||
+          String(photoErr?.code || '') === 'storage/unauthenticated',
+        error: formatUploadFailureMessage(photoErr),
+      };
+    }
+  } else if (effectiveMediaKind === 'audio' && data.audioBlob && !cloudVideoUrl) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        success: false,
+        vlogId,
+        error: 'You are currently offline. Please connect to the internet and tap Retry Upload.',
+      };
+    }
+    data.onUploadStatusChange?.('uploading');
+    try {
+      const uploadedAudio = await uploadAudioPostToCloudStorage(
+        data.audioBlob,
+        effectiveUid,
+        vlogId,
+        data.onUploadProgress,
+        data.uploadController
+      );
+      uploadedAudioUrl = uploadedAudio.url;
+      cloudVideoUrl = uploadedAudio.url;
+      uploadedStoragePath = uploadedAudio.storagePath;
+      data.onUploadStatusChange?.('processing');
+    } catch (audioErr: any) {
+      return {
+        success: false,
+        vlogId,
+        error: formatUploadFailureMessage(audioErr),
+      };
+    }
+  } else if (data.videoBlob && !cloudVideoUrl) {
     const fileForValidation =
       data.videoBlob instanceof File
         ? data.videoBlob
@@ -1108,8 +1178,36 @@ export async function submitVlog(data: {
     }
   }
 
-  const videoType = data.videoType || (hasYouTube ? 'youtube' : 'upload');
-  const initialStatus: 'approved' | 'pending' = cloudVideoUrl ? 'approved' : 'pending';
+  // Optional attached voiceover audio upload for video posts
+  if (effectiveMediaKind === 'video' && data.audioBlob && !uploadedAudioUrl) {
+    try {
+      const uploadedVoice = await uploadAudioPostToCloudStorage(
+        data.audioBlob,
+        effectiveUid,
+        `${vlogId}_voice`,
+        undefined,
+        data.uploadController
+      );
+      uploadedAudioUrl = uploadedVoice.url;
+    } catch (voiceErr: any) {
+      return {
+        success: false,
+        vlogId,
+        error: `Voiceover upload failed: ${formatUploadFailureMessage(voiceErr)}`,
+      };
+    }
+  }
+
+  const isPhotoOrCarousel = effectiveMediaKind === 'photo' || effectiveMediaKind === 'carousel';
+  const videoType: VlogItem['videoType'] =
+    effectiveMediaKind === 'carousel'
+      ? 'carousel'
+      : effectiveMediaKind === 'photo'
+        ? 'photo'
+        : effectiveMediaKind === 'audio'
+          ? 'audio'
+          : data.videoType || (hasYouTube ? 'youtube' : 'upload');
+  const initialStatus: 'approved' | 'pending' = cloudVideoUrl || uploadedAudioUrl ? 'approved' : 'pending';
   const visibility: 'public' | 'private' | 'unlisted' =
     data.visibility === 'private' ? 'private' : data.visibility === 'unlisted' ? 'unlisted' : 'public';
   const commentPrivacy: 'public' | 'private' =
@@ -1134,13 +1232,27 @@ export async function submitVlog(data: {
     hashtags: cleanHashtags,
     captionsText: data.captionsText?.trim().slice(0, 2000),
     videoId: hasYouTube ? cleanVideoId : undefined,
+    mediaKind: effectiveMediaKind,
     videoType,
     nativeMediaId: mediaId,
     mediaId: serverMediaId,
     videoUrl: cloudVideoUrl,
-    thumbnail,
-    duration: data.duration,
-    isShort: data.isShort ?? true,
+    photoUrls: uploadedPhotoUrls,
+    audioUrl: uploadedAudioUrl,
+    audioDuration: data.audioDuration,
+    videoVolume: typeof data.videoVolume === 'number' ? data.videoVolume : undefined,
+    voiceVolume: typeof data.voiceVolume === 'number' ? data.voiceVolume : undefined,
+    idempotencyKey,
+    thumbnail: isPhotoOrCarousel && cloudVideoUrl ? cloudVideoUrl : thumbnail,
+    duration:
+      effectiveMediaKind === 'carousel'
+        ? `${uploadedPhotoUrls?.length || 1} Photos`
+        : effectiveMediaKind === 'photo'
+          ? 'Photo'
+          : effectiveMediaKind === 'audio'
+            ? data.audioDuration || 'Audio'
+            : data.duration,
+    isShort: effectiveMediaKind === 'video' ? data.isShort ?? true : false,
     fileSizeMb: data.fileSizeMb,
     status: initialStatus,
     visibility,
@@ -1196,6 +1308,24 @@ export async function submitVlog(data: {
     if (cloudVideoUrl && cloudVideoUrl.startsWith('https://')) {
       firestorePayload.videoUrl = cloudVideoUrl;
     }
+    if (newVlog.mediaKind) {
+      firestorePayload.mediaKind = newVlog.mediaKind;
+    }
+    if (uploadedPhotoUrls && uploadedPhotoUrls.length > 0 && uploadedPhotoUrls.every((u) => u.startsWith('https://'))) {
+      firestorePayload.photoUrls = uploadedPhotoUrls;
+    }
+    if (uploadedAudioUrl && uploadedAudioUrl.startsWith('https://')) {
+      firestorePayload.audioUrl = uploadedAudioUrl;
+    }
+    if (newVlog.audioDuration) {
+      firestorePayload.audioDuration = newVlog.audioDuration;
+    }
+    if (typeof newVlog.videoVolume === 'number') {
+      firestorePayload.videoVolume = newVlog.videoVolume;
+    }
+    if (typeof newVlog.voiceVolume === 'number') {
+      firestorePayload.voiceVolume = newVlog.voiceVolume;
+    }
     if (uploadedStoragePath) {
       firestorePayload.storagePath = uploadedStoragePath;
     }
@@ -1207,7 +1337,12 @@ export async function submitVlog(data: {
     if (typeof newVlog.fileSizeMb === 'number') firestorePayload.fileSizeMb = newVlog.fileSizeMb;
     if (newVlog.captionsText) firestorePayload.captionsText = newVlog.captionsText;
 
-    if (firestorePayload.videoUrl || firestorePayload.videoId) {
+    if (
+      firestorePayload.videoUrl ||
+      firestorePayload.videoId ||
+      firestorePayload.audioUrl ||
+      (Array.isArray(firestorePayload.photoUrls) && firestorePayload.photoUrls.length > 0)
+    ) {
       let lastFsErr: any = null;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
@@ -1307,7 +1442,7 @@ export async function toggleVlogLike(
   options?: { allowCatalogFallback?: boolean; baseCount?: number }
 ): Promise<{ liked: boolean; likeCount: number; error?: string }> {
   if (!uid || uid === 'guest') {
-    return { liked: false, likeCount: 0, error: 'Please sign in to like videos.' };
+    return { liked: false, likeCount: 0, error: 'Unable to verify guest session to save like right now.' };
   }
 
   const db = getFirestoreDB();
@@ -1513,6 +1648,7 @@ export async function getUserLikedVlogIds(uid: string, vlogIds: string[]): Promi
 
 function isPublicFeedEligible(item: VlogItem | null | undefined, blocked: string[]): item is VlogItem {
   if (!item) return false;
+  if (isConfirmedDemoVlog(item)) return false;
   if (item.status !== 'approved') return false;
   if (item.visibility === 'private' || item.visibility === 'unlisted') return false;
   if ((item.reportCount || 0) >= 3) return false;
@@ -1976,6 +2112,80 @@ export async function rejectVlog(vlogId: string, reason: string): Promise<boolea
   return true;
 }
 
+export async function updateUserVlog(params: {
+  vlogId: string;
+  uid: string;
+  title?: string;
+  description?: string;
+  visibility?: 'public' | 'private' | 'unlisted';
+  commentPrivacy?: 'public' | 'private';
+}): Promise<{ success: boolean; error?: string }> {
+  const { vlogId, uid, title, description, visibility, commentPrivacy } = params;
+  if (!vlogId || !uid || isLegacyLocalProfileUid(uid)) {
+    return { success: false, error: 'Verified owner session required to edit this post.' };
+  }
+
+  const nextTitle = typeof title === 'string' ? title.trim().slice(0, 120) : undefined;
+  const nextDesc = typeof description === 'string' ? description.trim().slice(0, 400) : undefined;
+  if (nextTitle !== undefined || nextDesc !== undefined) {
+    const safety = checkVlogContentSafety(nextTitle || '', nextDesc || '');
+    if (!safety.isSafe) {
+      return { success: false, error: safety.flaggedReason || 'Content violates Family Safety Guidelines.' };
+    }
+  }
+
+  const payload: Record<string, any> = { updatedAt: new Date().toISOString() };
+  if (nextTitle !== undefined) payload.title = nextTitle;
+  if (nextDesc !== undefined) payload.description = nextDesc;
+  if (visibility) payload.visibility = visibility;
+  if (commentPrivacy) payload.commentPrivacy = commentPrivacy;
+
+  let cloudUpdated = false;
+  let cloudError: string | undefined;
+
+  const db = getFirestoreDB();
+  if (db) {
+    try {
+      const ref = doc(db, 'vlogs', vlogId);
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        if (snap.data()?.uid !== uid) {
+          return { success: false, error: 'You can only edit your own posts.' };
+        }
+        await updateDoc(ref, payload);
+        cloudUpdated = true;
+      }
+    } catch (err: any) {
+      cloudError = err?.message || 'Unable to update post in cloud.';
+    }
+  }
+
+  const mirror = getLocalMirrorVlogs();
+  const idx = mirror.findIndex((v) => v.id === vlogId);
+  if (idx >= 0) {
+    if (mirror[idx].uid !== uid) {
+      return { success: false, error: 'You can only edit your own posts.' };
+    }
+    mirror[idx] = { ...mirror[idx], ...payload };
+    saveLocalMirrorVlogs(mirror);
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem(FEED_CACHE_KEY);
+      localStorage.removeItem(FEED_CACHE_TIME_KEY);
+    }
+    return { success: true };
+  }
+
+  if (cloudUpdated) {
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem(FEED_CACHE_KEY);
+      localStorage.removeItem(FEED_CACHE_TIME_KEY);
+    }
+    return { success: true };
+  }
+
+  return { success: false, error: cloudError || 'Post not found.' };
+}
+
 export async function deleteVlog(vlogId: string): Promise<boolean> {
   const db = getFirestoreDB();
   if (db) {
@@ -2282,7 +2492,7 @@ export async function addVlogComment(params: {
 }): Promise<{ success: boolean; comment?: ReelComment; commentCount?: number; error?: string }> {
   const { vlogId, uid, authorName, authorPhotoURL, text, parentId, vlogHint } = params;
   if (!uid || uid === 'guest') {
-    return { success: false, error: 'Please sign in with Google to comment.' };
+    return { success: false, error: 'Unable to verify guest session to post comment right now.' };
   }
 
   const cleanText = (text || '').trim().slice(0, 400);
@@ -3437,10 +3647,12 @@ export function hasRenderableVideoSource(
   if (vlog.processingStatus === 'failed' || vlog.processingStatus === 'uploading') return false;
 
   const hasDirectUrl = isValidPlayableMediaUrl(vlog.videoUrl);
+  const hasPhotoUrls = Array.isArray(vlog.photoUrls) && vlog.photoUrls.some((u) => isValidPlayableMediaUrl(u));
+  const hasAudioUrl = isValidPlayableMediaUrl(vlog.audioUrl);
   const hasNativeMedia =
     (typeof vlog.nativeMediaId === 'string' && vlog.nativeMediaId.trim().length > 0) ||
     (typeof vlog.mediaId === 'string' && vlog.mediaId.trim().length > 0);
-  const hasDirectStream = hasDirectUrl || hasNativeMedia;
+  const hasDirectStream = hasDirectUrl || hasPhotoUrls || hasAudioUrl || hasNativeMedia;
 
   if (options.requireDirectStream) {
     return hasDirectStream;

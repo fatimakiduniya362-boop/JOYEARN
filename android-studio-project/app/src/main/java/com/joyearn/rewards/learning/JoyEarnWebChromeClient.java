@@ -24,6 +24,13 @@ public class JoyEarnWebChromeClient extends WebChromeClient {
     public interface FileChooserHost {
         void launchCameraCapture(@NonNull ValueCallback<Uri[]> callback, boolean isVideo);
         void launchGalleryPicker(@NonNull ValueCallback<Uri[]> callback, @NonNull String[] acceptTypes);
+        default void launchGalleryPicker(
+            @NonNull ValueCallback<Uri[]> callback,
+            @NonNull String[] acceptTypes,
+            boolean allowMultiple
+        ) {
+            launchGalleryPicker(callback, acceptTypes);
+        }
         void requestCameraAudioPermissions(@NonNull PermissionRequest request);
     }
 
@@ -86,7 +93,9 @@ public class JoyEarnWebChromeClient extends WebChromeClient {
         String[] acceptTypes = (fileChooserParams != null && fileChooserParams.getAcceptTypes() != null)
             ? fileChooserParams.getAcceptTypes()
             : new String[]{"video/*"};
-        host.launchGalleryPicker(filePathCallback, acceptTypes);
+        boolean allowMultiple = fileChooserParams != null
+            && fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+        host.launchGalleryPicker(filePathCallback, acceptTypes, allowMultiple);
         return true;
     }
 
@@ -114,12 +123,98 @@ public class JoyEarnWebChromeClient extends WebChromeClient {
 
     @NonNull
     public static Intent buildSystemGalleryVideoPickerIntent() {
+        return buildSystemGalleryPickerIntent(new String[]{"video/*"});
+    }
+
+    /**
+     * Builds the native Android system gallery picker strictly separated from Camera capture.
+     * - API 33+ (Android 13+): uses MediaStore.ACTION_PICK_IMAGES (no broad storage permission required).
+     * - API < 33: uses Intent.ACTION_GET_CONTENT with explicit MIME filtering.
+     */
+    @NonNull
+    public static Intent buildSystemGalleryPickerIntent(@NonNull String[] acceptTypes) {
+        return buildSystemGalleryPickerIntent(acceptTypes, false);
+    }
+
+    /**
+     * Builds the native Android system picker strictly separated from Camera capture.
+     * - Audio-only requests use ACTION_GET_CONTENT with audio MIME types.
+     * - API 33+ (Android 13+): uses MediaStore.ACTION_PICK_IMAGES (no broad storage permission required),
+     *   with EXTRA_PICK_IMAGES_MAX=10 when multi-photo selection is requested.
+     * - API < 33: uses Intent.ACTION_GET_CONTENT with explicit MIME filtering and EXTRA_ALLOW_MULTIPLE.
+     */
+    @NonNull
+    public static Intent buildSystemGalleryPickerIntent(@NonNull String[] acceptTypes, boolean allowMultiple) {
+        boolean wantsImage = false;
+        boolean wantsVideo = false;
+        boolean wantsAudio = false;
+        for (String raw : acceptTypes) {
+            if (raw == null) continue;
+            String lower = raw.trim().toLowerCase();
+            if (lower.startsWith("image/") || lower.equals("image/*") || lower.contains(".jpg") || lower.contains(".jpeg") || lower.contains(".png") || lower.contains(".webp")) {
+                wantsImage = true;
+            }
+            if (lower.startsWith("video/") || lower.equals("video/*") || lower.contains(".mp4") || lower.contains(".mov") || lower.contains(".webm") || lower.contains(".3gp")) {
+                wantsVideo = true;
+            }
+            if (lower.startsWith("audio/") || lower.equals("audio/*") || lower.contains(".mp3") || lower.contains(".m4a") || lower.contains(".wav") || lower.contains(".ogg") || lower.contains(".aac")) {
+                wantsAudio = true;
+            }
+        }
+        if (wantsAudio && !wantsImage && !wantsVideo) {
+            Intent audioIntent = new Intent(Intent.ACTION_GET_CONTENT);
+            audioIntent.addCategory(Intent.CATEGORY_OPENABLE);
+            audioIntent.setType("audio/*");
+            audioIntent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/wav", "audio/ogg", "audio/aac", "audio/webm"
+            });
+            return audioIntent;
+        }
+        if (!wantsImage && !wantsVideo) {
+            wantsImage = true;
+            wantsVideo = true;
+        }
+
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            Intent picker = new Intent(MediaStore.ACTION_PICK_IMAGES);
+            if (wantsImage && !wantsVideo) {
+                picker.setType("image/*");
+            } else if (wantsVideo && !wantsImage) {
+                picker.setType("video/*");
+            } else {
+                picker.setType("*/*");
+                picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                    "image/*", "video/*"
+                });
+            }
+            if (allowMultiple) {
+                picker.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, 10);
+            }
+            return picker;
+        }
+
         Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("video/*");
-        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
-            "video/mp4", "video/quicktime", "video/webm", "video/3gpp"
-        });
+        if (allowMultiple) {
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        if (wantsImage && !wantsVideo) {
+            intent.setType("image/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "image/jpeg", "image/png", "image/webp"
+            });
+        } else if (wantsVideo && !wantsImage) {
+            intent.setType("video/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "video/mp4", "video/quicktime", "video/webm", "video/3gpp"
+            });
+        } else {
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "image/jpeg", "image/png", "image/webp",
+                "video/mp4", "video/quicktime", "video/webm", "video/3gpp"
+            });
+        }
         return intent;
     }
 }

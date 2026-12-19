@@ -264,7 +264,7 @@ async function runTests() {
     );
     assert.ok(!reducedHtml.includes('animate-trade-aura'));
 
-    // Ensure global AndroidBottomNav stays preserved (Reels, Vlogs, Games, Tasks, Wallet)
+    // Ensure global AndroidBottomNav matches exact 5-tab spec (Reels, Games, Tasks, Violet, Profile)
     const navHtml = renderToStaticMarkup(
       React.createElement(AndroidBottomNav, {
         activeTab: 'home',
@@ -272,9 +272,10 @@ async function runTests() {
         seniorMode: false,
       })
     );
-    for (const t of ['Reels', 'Vlogs', 'Games', 'Tasks', 'Wallet']) {
-      assert.ok(navHtml.includes(t), `AndroidBottomNav missing preserved tab: ${t}`);
+    for (const t of ['Reels', 'Games', 'Tasks', 'Violet', 'Profile']) {
+      assert.ok(navHtml.includes(t), `AndroidBottomNav missing required tab: ${t}`);
     }
+    assert.ok(!navHtml.includes('>Vlogs<'), 'Vlogs must not appear in bottom navigation');
   }
 
   console.log('✅ All JoyEarn Animated Trading UI & Market Integrity Tests passed!');

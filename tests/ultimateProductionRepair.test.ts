@@ -274,7 +274,10 @@ async function runUltimateProductionRepairTests() {
     assert.equal(homeFeedSrc.includes('Unmute Audio'), false, 'EntertainmentHomeFeed must not render Unmute Audio toggle button');
     assert.ok(homeFeedSrc.includes('detectVideoHasAudio'), 'EntertainmentHomeFeed must inspect real video audio tracks');
     assert.ok(homeFeedSrc.includes('autoplayFallbackMuted'), 'EntertainmentHomeFeed must use non-sticky autoplay fallback');
-    assert.ok(homeFeedSrc.includes('Reload Feed'), 'EntertainmentHomeFeed must provide empty/filtered feed recovery button');
+    assert.ok(
+      homeFeedSrc.includes('Refresh') || homeFeedSrc.includes('Reload Feed'),
+      'EntertainmentHomeFeed must provide empty/filtered feed recovery button'
+    );
 
     const reelsViewerSrc = read('src/components/ReelsViewer.tsx');
     assert.equal(reelsViewerSrc.includes('Volume2'), false, 'ReelsViewer must not import or render Volume2 icon');

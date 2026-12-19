@@ -1,11 +1,13 @@
 import React from 'react';
-import { Gamepad2, CheckSquare, Wallet, MonitorPlay } from 'lucide-react';
+import { Gamepad2, CheckSquare, User } from 'lucide-react';
 import { motion } from 'motion/react';
 import { hapticService } from '../services/haptics';
 
+export type BottomNavTab = 'home' | 'watch' | 'vlogs' | 'games' | 'tasks' | 'wallet' | 'profile' | 'badges';
+
 interface AndroidBottomNavProps {
-  activeTab: 'home' | 'watch' | 'vlogs' | 'games' | 'tasks' | 'wallet' | 'badges';
-  onSelectTab: (tab: 'home' | 'watch' | 'vlogs' | 'games' | 'tasks' | 'wallet' | 'badges') => void;
+  activeTab: BottomNavTab;
+  onSelectTab: (tab: BottomNavTab) => void;
   seniorMode: boolean;
   uncompletedTasksCount?: number;
   reducedMotion?: boolean;
@@ -61,6 +63,86 @@ export const ReelsNavIcon: React.FC<{ active: boolean; className?: string }> = (
   </svg>
 );
 
+/**
+ * Custom premium faceted diamond/gem icon for the Violet navigation tab.
+ * Features a crisp neon purple-violet outline and subtle luminous glow in both
+ * unselected and selected states.
+ */
+export const VioletDiamondIcon: React.FC<{ active: boolean; className?: string }> = ({
+  active,
+  className = 'w-[22px] h-[22px]',
+}) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    aria-hidden="true"
+  >
+    <defs>
+      <linearGradient id="violetGemStroke" x1="3" y1="4" x2="21" y2="20" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor={active ? '#e9d5ff' : '#c084fc'} />
+        <stop offset="50%" stopColor={active ? '#a855f7' : '#9333ea'} />
+        <stop offset="100%" stopColor={active ? '#ec4899' : '#7c3aed'} />
+      </linearGradient>
+      <linearGradient id="violetGemFill" x1="12" y1="3.5" x2="12" y2="20.5" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#c084fc" stopOpacity={active ? '0.95' : '0.2'} />
+        <stop offset="48%" stopColor="#9333ea" stopOpacity={active ? '0.92' : '0.1'} />
+        <stop offset="100%" stopColor="#6d28d9" stopOpacity={active ? '0.95' : '0.14'} />
+      </linearGradient>
+      <filter id="violetGemGlow" x="-30%" y="-30%" width="160%" height="160%">
+        <feGaussianBlur stdDeviation={active ? '1.2' : '0.6'} result="blur" />
+        <feMerge>
+          <feMergeNode in="blur" />
+          <feMergeNode in="SourceGraphic" />
+        </feMerge>
+      </filter>
+    </defs>
+    <g filter="url(#violetGemGlow)">
+      {/* Outer faceted diamond silhouette */}
+      <path
+        d="M6.3 4.2H17.7L21.3 9.4L12 20.1L2.7 9.4L6.3 4.2Z"
+        fill="url(#violetGemFill)"
+        stroke="url(#violetGemStroke)"
+        strokeWidth={active ? '1.9' : '1.75'}
+        strokeLinejoin="round"
+      />
+      {/* Crown girdle line */}
+      <path
+        d="M2.9 9.4H21.1"
+        stroke={active ? '#f3e8ff' : '#a855f7'}
+        strokeWidth={active ? '1.35' : '1.2'}
+        strokeOpacity={active ? '0.95' : '0.8'}
+      />
+      {/* Inner crown & pavilion facet lines */}
+      <path
+        d="M9.1 4.3L7.7 9.4L12 19.8L16.3 9.4L14.9 4.3"
+        stroke={active ? '#f3e8ff' : '#c084fc'}
+        strokeWidth={active ? '1.2' : '1.05'}
+        strokeOpacity={active ? '0.9' : '0.7'}
+        strokeLinejoin="round"
+      />
+      <path
+        d="M9.1 4.3L12 9.4L14.9 4.3"
+        stroke={active ? '#ffffff' : '#d8b4fe'}
+        strokeWidth="1.05"
+        strokeOpacity={active ? '0.85' : '0.55'}
+        strokeLinejoin="round"
+      />
+      {/* Subtle top-left crystal highlight */}
+      {active && (
+        <path
+          d="M7.2 6.2L9.4 6.2"
+          stroke="#ffffff"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+          strokeOpacity="0.9"
+        />
+      )}
+    </g>
+  </svg>
+);
+
 export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
   activeTab,
   onSelectTab,
@@ -68,45 +150,45 @@ export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
   reducedMotion = false,
   darkMode = false,
 }) => {
-  const tabs = [
+  const tabs: Array<{
+    id: 'home' | 'games' | 'tasks' | 'wallet' | 'profile';
+    label: string;
+    urduLabel: string;
+    iconType: 'reels' | 'games' | 'tasks' | 'violet' | 'profile';
+  }> = [
     {
-      id: 'home' as const,
+      id: 'home',
       label: 'Reels',
       urduLabel: 'ریلز',
-      isCustomReels: true,
-      icon: MonitorPlay,
+      iconType: 'reels',
     },
     {
-      id: 'vlogs' as const,
-      label: 'Vlogs',
-      urduLabel: 'وی لاگز',
-      isCustomReels: false,
-      icon: MonitorPlay,
-    },
-    {
-      id: 'games' as const,
+      id: 'games',
       label: 'Games',
       urduLabel: 'گیمز',
-      isCustomReels: false,
-      icon: Gamepad2,
+      iconType: 'games',
     },
     {
-      id: 'tasks' as const,
+      id: 'tasks',
       label: 'Tasks',
       urduLabel: 'ٹاسک',
-      isCustomReels: false,
-      icon: CheckSquare,
+      iconType: 'tasks',
     },
     {
-      id: 'wallet' as const,
-      label: 'Wallet',
-      urduLabel: 'والیٹ',
-      isCustomReels: false,
-      icon: Wallet,
+      id: 'wallet',
+      label: 'Violet',
+      urduLabel: 'وائلیٹ',
+      iconType: 'violet',
+    },
+    {
+      id: 'profile',
+      label: 'Profile',
+      urduLabel: 'پروفائل',
+      iconType: 'profile',
     },
   ];
 
-  const handleTabClick = (tabId: 'home' | 'vlogs' | 'games' | 'tasks' | 'wallet') => {
+  const handleTabClick = (tabId: 'home' | 'games' | 'tasks' | 'wallet' | 'profile') => {
     hapticService.selection();
     onSelectTab(tabId);
   };
@@ -122,7 +204,7 @@ export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
     >
       {tabs.map((tab) => {
         const isActive = activeTab === tab.id;
-        const IconComponent = tab.icon;
+        const isViolet = tab.iconType === 'violet';
 
         return (
           <motion.button
@@ -136,12 +218,22 @@ export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
           >
             {isActive &&
               (reducedMotion ? (
-                <span className="absolute top-0 w-7 h-[2.5px] rounded-full bg-pink-500" />
+                <span
+                  className={`absolute top-0 w-7 h-[2.5px] rounded-full ${
+                    isViolet
+                      ? 'bg-gradient-to-r from-purple-500 via-violet-400 to-pink-500 shadow-[0_0_8px_rgba(168,85,247,0.75)]'
+                      : 'bg-pink-500'
+                  }`}
+                />
               ) : (
                 <motion.span
                   layoutId="bottomNavIndicator"
                   transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                  className="absolute top-0 w-7 h-[2.5px] rounded-full bg-pink-500"
+                  className={`absolute top-0 w-7 h-[2.5px] rounded-full ${
+                    isViolet
+                      ? 'bg-gradient-to-r from-purple-500 via-violet-400 to-pink-500 shadow-[0_0_8px_rgba(168,85,247,0.75)]'
+                      : 'bg-pink-500'
+                  }`}
                 />
               ))}
 
@@ -153,26 +245,39 @@ export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
               }
               transition={{ duration: 0.2 }}
               className={`relative z-10 inline-flex items-center justify-center transition-colors ${
-                isActive
+                isViolet
+                  ? isActive
+                    ? 'text-purple-400 drop-shadow-[0_0_8px_rgba(168,85,247,0.65)]'
+                    : 'text-purple-400/85 group-hover:text-purple-300'
+                  : isActive
                   ? 'text-pink-500'
                   : darkMode
                   ? 'text-white/80 group-hover:text-white'
                   : 'text-slate-600 dark:text-slate-300 group-hover:text-pink-500'
               }`}
             >
-              {tab.isCustomReels ? (
+              {tab.iconType === 'reels' ? (
                 <ReelsNavIcon active={isActive} className="w-[22px] h-[22px]" />
+              ) : tab.iconType === 'violet' ? (
+                <VioletDiamondIcon active={isActive} className="w-[23px] h-[23px]" />
+              ) : tab.iconType === 'games' ? (
+                <Gamepad2 className="w-[21px] h-[21px]" strokeWidth={isActive ? 2.25 : 1.75} />
+              ) : tab.iconType === 'tasks' ? (
+                <CheckSquare className="w-[21px] h-[21px]" strokeWidth={isActive ? 2.25 : 1.75} />
               ) : (
-                <IconComponent
-                  className="w-[21px] h-[21px]"
-                  strokeWidth={isActive ? 2.25 : 1.75}
-                />
+                <User className="w-[21px] h-[21px]" strokeWidth={isActive ? 2.25 : 1.75} />
               )}
             </motion.span>
 
             <span
               className={`text-[10px] mt-1 transition-colors tracking-tight truncate max-w-full leading-none ${
-                isActive
+                isViolet
+                  ? isActive
+                    ? 'text-purple-400 font-bold'
+                    : darkMode
+                    ? 'text-purple-200/80 font-medium group-hover:text-purple-200'
+                    : 'text-purple-700/85 dark:text-purple-300 font-medium'
+                  : isActive
                   ? 'text-pink-500 font-bold'
                   : darkMode
                   ? 'text-white/75 font-medium group-hover:text-white'

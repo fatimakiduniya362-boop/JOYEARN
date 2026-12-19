@@ -247,5 +247,13 @@ dependencies {
     // Google Mobile Ads SDK (AdMob) & User Messaging Platform (UMP Consent SDK)
     implementation 'com.google.android.gms:play-services-ads:23.3.0'
     implementation 'com.google.android.ump:user-messaging-platform:3.0.0'
+
+    // Firebase Cloud Messaging (FCM) for real Android push notifications
+    implementation 'com.google.firebase:firebase-messaging:24.1.0'
     compileOnly 'com.google.guava:guava:31.1-android'
 }
+
+if (file('google-services.json').exists()) {
+    apply plugin: 'com.google.gms.google-services'
+}
+

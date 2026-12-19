@@ -15,6 +15,8 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <!-- Android 13+ (API 33+) notifications — requested ONLY on deliberate user opt-in -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Explicitly mark optional hardware features so Play Console does not restrict device compatibility -->
     <uses-feature android:name="android.hardware.screen.portrait" android:required="false" />
@@ -117,6 +119,18 @@
         <meta-data
             android:name="com.google.android.gms.ads.DELAY_APP_MEASUREMENT_INIT"
             android:value="true" />
+
+        <!-- Firebase Cloud Messaging (FCM) default channel and service -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="joyearn_social" />
+        <service
+            android:name=".JoyEarnFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
     </application>
 
 </manifest>

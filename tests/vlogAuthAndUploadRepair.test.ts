@@ -63,8 +63,11 @@ async function runRepairVerificationSuite() {
 
     const unauthCheck = await ensureAuthenticatedFirebaseUser('joy_legacy_999');
     assert.equal(unauthCheck.ok, false);
-    assert.equal(unauthCheck.reason, 'legacy_local_only');
-    assert.ok(unauthCheck.error?.toLowerCase().includes('sign in'));
+    assert.ok(
+      unauthCheck.reason === 'legacy_local_only' || unauthCheck.reason === 'anonymous_auth_disabled',
+      `Unexpected reason: ${unauthCheck.reason}`
+    );
+    assert.ok(Boolean(unauthCheck.error && unauthCheck.error.length > 10));
     console.log('PASS: Test 1 Legacy/guest/local UID rejection & auth check verified');
   }
 
@@ -253,7 +256,8 @@ async function runRepairVerificationSuite() {
     const googleAuthSrc = fs.readFileSync(path.join(root, 'src/services/googleAuth.ts'), 'utf8');
     assert.ok(googleAuthSrc.includes('authStateReady'), 'googleAuth awaits Firebase authStateReady');
     assert.ok(googleAuthSrc.includes('getFreshFirebaseIdToken'), 'googleAuth supports token refresh');
-    assert.equal(googleAuthSrc.includes('signInAnonymously'), false, 'Real user identity required (no silent anonymous spoofing)');
+    assert.ok(googleAuthSrc.includes('ensureGuestOrAuthenticatedSession'), 'googleAuth supports server-verified guest session flow');
+    assert.ok(googleAuthSrc.includes('signInAnonymously'), 'googleAuth uses real Firebase Anonymous Auth for login-free guest UIDs');
 
     console.log('PASS: Test 6 Auth UI, Studio upload flows, storage.rules & firestore.rules verified');
   }

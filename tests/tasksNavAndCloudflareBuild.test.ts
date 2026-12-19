@@ -26,9 +26,10 @@ async function runTasksNavAndCloudflareBuildTests() {
   assert.ok(!enHtml.includes('>4<'), 'Numeric badge "4" must NOT render anywhere in AndroidBottomNav');
   assert.ok(!enHtml.includes('bg-rose-600 text-white text-[9px]'), 'Numeric badge pill classes must be absent');
 
-  for (const label of ['Reels', 'Vlogs', 'Games', 'Tasks', 'Wallet']) {
+  for (const label of ['Reels', 'Games', 'Tasks', 'Violet', 'Profile']) {
     assert.ok(enHtml.includes(`aria-label="${label}"`), `Navigation tab ${label} must remain intact`);
   }
+  assert.ok(!enHtml.includes('aria-label="Vlogs"'), 'Vlogs must not appear in bottom navigation');
   assert.ok(!enHtml.includes('aria-label="Home"'), 'Home aria-label must be replaced with Reels');
 
   const urHtml = renderToStaticMarkup(

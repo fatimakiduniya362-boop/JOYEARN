@@ -2,6 +2,7 @@ package com.joyearn.rewards.learning;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -106,8 +107,20 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
             if (pendingFileCallback == null) return;
             Uri[] results = null;
             if (result.getResultCode() == RESULT_OK) {
-                if (result.getData() != null && result.getData().getData() != null) {
-                    results = new Uri[]{result.getData().getData()};
+                Intent data = result.getData();
+                if (data != null && data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+                    ClipData clip = data.getClipData();
+                    int count = Math.min(clip.getItemCount(), 10);
+                    List<Uri> uris = new ArrayList<>();
+                    for (int i = 0; i < count; i++) {
+                        Uri u = clip.getItemAt(i).getUri();
+                        if (u != null) uris.add(u);
+                    }
+                    if (!uris.isEmpty()) {
+                        results = uris.toArray(new Uri[0]);
+                    }
+                } else if (data != null && data.getData() != null) {
+                    results = new Uri[]{data.getData()};
                 } else if (pendingCameraOutputUri != null) {
                     results = new Uri[]{pendingCameraOutputUri};
                 }
@@ -116,6 +129,61 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
             pendingFileCallback = null;
             pendingCameraOutputUri = null;
         });
+
+    private final ActivityResultLauncher<String> postNotificationPermissionLauncher =
+        registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+            String status = Boolean.TRUE.equals(granted) ? "granted" : "denied";
+            if (webView != null && !isFinishing() && !isDestroyed()) {
+                String js = "if (typeof window.__joyearnOnPushPermissionResult === 'function') { window.__joyearnOnPushPermissionResult("
+                    + JSONObject.quote(status) + "); }";
+                webView.post(() -> {
+                    if (webView != null && !isFinishing() && !isDestroyed()) {
+                        webView.evaluateJavascript(js, null);
+                    }
+                });
+            }
+        });
+
+    private void requestPostNotificationsPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED) {
+                deliverPushPermissionResult("granted");
+                return;
+            }
+            postNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+        } else {
+            deliverPushPermissionResult("granted");
+        }
+    }
+
+    private void deliverPushPermissionResult(@NonNull String status) {
+        if (webView == null || isFinishing() || isDestroyed()) return;
+        String js = "if (typeof window.__joyearnOnPushPermissionResult === 'function') { window.__joyearnOnPushPermissionResult("
+            + JSONObject.quote(status) + "); }";
+        webView.post(() -> {
+            if (webView != null && !isFinishing() && !isDestroyed()) {
+                webView.evaluateJavascript(js, null);
+            }
+        });
+    }
+
+    private void handlePushDeepLinkIntent(@Nullable Intent intent) {
+        if (intent == null) return;
+        String deepLinkJson = intent.getStringExtra(JoyEarnFirebaseMessagingService.EXTRA_DEEP_LINK_JSON);
+        if (deepLinkJson == null || deepLinkJson.isEmpty()) return;
+        intent.removeExtra(JoyEarnFirebaseMessagingService.EXTRA_DEEP_LINK_JSON);
+        JoyEarnFirebaseMessagingService.savePendingDeepLink(getApplicationContext(), deepLinkJson);
+        if (appShellLoaded && webView != null && !isFinishing() && !isDestroyed()) {
+            String js = "if (typeof window.__joyearnOnPushDeepLink === 'function') { window.__joyearnOnPushDeepLink("
+                + JSONObject.quote(deepLinkJson) + "); }";
+            webView.post(() -> {
+                if (webView != null && !isFinishing() && !isDestroyed()) {
+                    webView.evaluateJavascript(js, null);
+                }
+            });
+        }
+    }
 
     private final ActivityResultLauncher<Intent> nativeCameraLauncher =
         registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -325,6 +393,10 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         webView.addJavascriptInterface(new AndroidGoogleAuthBridge(), "AndroidGoogleAuth");
         webView.addJavascriptInterface(cameraBridge, "AndroidCameraBridge");
         webView.addJavascriptInterface(cameraBridge, "JoyEarnNativeCamera");
+        webView.addJavascriptInterface(
+            new JoyEarnPushBridge(this, webView, this::requestPostNotificationsPermission),
+            "AndroidPushBridge"
+        );
         webView.setWebChromeClient(new JoyEarnWebChromeClient(this, this));
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -520,6 +592,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
             }
         });
 
+        handlePushDeepLinkIntent(getIntent());
         Uri data = getIntent() != null ? getIntent().getData() : null;
         if (data != null && "joyearn".equalsIgnoreCase(data.getScheme())) {
             handleDeepLinkUri(data);
@@ -860,6 +933,17 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handlePushDeepLinkIntent(intent);
+        Uri data = intent != null ? intent.getData() : null;
+        if (data != null && "joyearn".equalsIgnoreCase(data.getScheme())) {
+            handleDeepLinkUri(data);
+        }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         if (webView != null) {
@@ -969,12 +1053,44 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
 
     @Override
     public void launchGalleryPicker(@NonNull ValueCallback<Uri[]> callback, @NonNull String[] acceptTypes) {
+        launchGalleryPicker(callback, acceptTypes, false);
+    }
+
+    @Override
+    public void launchGalleryPicker(
+        @NonNull ValueCallback<Uri[]> callback,
+        @NonNull String[] acceptTypes,
+        boolean allowMultiple
+    ) {
         if (pendingFileCallback != null) {
             pendingFileCallback.onReceiveValue(null);
         }
         pendingFileCallback = callback;
         pendingCameraOutputUri = null;
-        fileChooserLauncher.launch(JoyEarnWebChromeClient.buildSystemGalleryVideoPickerIntent());
+        try {
+            fileChooserLauncher.launch(
+                JoyEarnWebChromeClient.buildSystemGalleryPickerIntent(acceptTypes, allowMultiple)
+            );
+        } catch (Exception ignored) {
+            // Clean fallback to legacy GET_CONTENT if OEM lacks ACTION_PICK_IMAGES activity
+            try {
+                Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+                fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                if (allowMultiple) {
+                    fallback.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                }
+                fallback.setType("*/*");
+                fallback.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                    "image/jpeg", "image/png", "image/webp",
+                    "video/mp4", "video/quicktime", "video/webm", "video/3gpp",
+                    "audio/mpeg", "audio/mp4", "audio/wav", "audio/ogg", "audio/webm"
+                });
+                fileChooserLauncher.launch(fallback);
+            } catch (Exception ignored2) {
+                pendingFileCallback.onReceiveValue(null);
+                pendingFileCallback = null;
+            }
+        }
     }
 
     @Override

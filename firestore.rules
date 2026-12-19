@@ -228,6 +228,32 @@ service cloud.firestore {
         allow delete: if false;
       }
 
+      // FCM Push Device Tokens (strictly private to owner or server admin)
+      match /push_tokens/{tokenId} {
+        allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
+        allow create, update: if request.auth != null &&
+          request.auth.uid == userId &&
+          request.resource.data.uid == userId &&
+          request.resource.data.token is string &&
+          request.resource.data.token.size() >= 16 &&
+          request.resource.data.token.size() <= 512 &&
+          request.resource.data.platform in ['android', 'web'];
+        allow delete: if request.auth != null && (request.auth.uid == userId || isAdmin());
+      }
+
+      // User In-App Notifications Inbox (owner can read and mark read; creation is admin/server-only)
+      match /notifications/{notifId} {
+        allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
+        allow create: if isAdmin();
+        allow update: if isAdmin() || (
+          request.auth != null &&
+          request.auth.uid == userId &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']) &&
+          request.resource.data.read == true
+        );
+        allow delete: if isAdmin() || (request.auth != null && request.auth.uid == userId);
+      }
+
       // App Preferences (Data Saver & Video Quality settings) per user
       match /app_preferences/{docId} {
         allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
@@ -471,9 +497,12 @@ service cloud.firestore {
         (!('description' in request.resource.data) || (request.resource.data.description is string && request.resource.data.description.size() <= 400)) &&
         (!('storagePath' in request.resource.data) || (request.resource.data.storagePath is string && request.resource.data.storagePath.size() <= 300)) &&
         (!('entertainmentCategory' in request.resource.data) || (request.resource.data.entertainmentCategory is string && request.resource.data.entertainmentCategory.size() <= 64)) &&
+        (!('mediaKind' in request.resource.data) || request.resource.data.mediaKind in ['video', 'photo', 'carousel', 'audio']) &&
         (
           (request.resource.data.videoUrl is string && request.resource.data.videoUrl.matches('^https://.*')) ||
-          (request.resource.data.videoId is string && request.resource.data.videoId.size() == 11)
+          (request.resource.data.videoId is string && request.resource.data.videoId.size() == 11) ||
+          (request.resource.data.audioUrl is string && request.resource.data.audioUrl.matches('^https://.*')) ||
+          (request.resource.data.photoUrls is list && request.resource.data.photoUrls.size() >= 1 && request.resource.data.photoUrls.size() <= 10)
         ) &&
         request.resource.data.category in ['cooking', 'gardening', 'home and family', 'health', 'nature', 'learning', 'travel', 'funny and wholesome', 'other'];
 

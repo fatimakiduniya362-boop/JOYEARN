@@ -18,6 +18,7 @@ import {
   reauthenticateWithPopup,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  signInAnonymously,
   updateProfile,
   sendPasswordResetEmail,
   User
@@ -488,9 +489,181 @@ export const getFreshFirebaseIdToken = async (forceRefresh = false): Promise<str
   }
 };
 
+export interface GuestOrAuthSessionResult {
+  ok: boolean;
+  mode: 'firebase_account' | 'firebase_anonymous' | 'server_guest' | 'unavailable';
+  uid?: string;
+  user?: User;
+  token?: string;
+  isAnonymous?: boolean;
+  reason?: 'anonymous_auth_disabled' | 'uid_mismatch' | 'token_unavailable' | 'network_error';
+  error?: string;
+}
+
+let guestSessionInFlight: Promise<GuestOrAuthSessionResult> | null = null;
+let serverGuestCache: { uid: string; token: string; displayName: string; photoURL: string } | null = null;
+let anonymousAuthKnownDisabled = false;
+
+export const getActiveServerGuestIdentity = (): {
+  uid: string;
+  token: string;
+  displayName: string;
+  photoURL: string;
+} | null => serverGuestCache;
+
 /**
- * Verifies there is a genuine Firebase Authentication session (not just a
- * stale localStorage snapshot or legacy local-only UID) before uploads/writes.
+ * Automatically establishes or restores a persistent, server-verified guest identity
+ * with ZERO email, password, phone, or Google Sign-In prompts.
+ *
+ * Resolution order:
+ * 1. Existing persisted Firebase user session (Google, Email, or existing Anonymous UID).
+ * 2. New Firebase Anonymous Auth session (`signInAnonymously`) — produces a real Firebase UID
+ *    enforced by Firestore & Cloud Storage rules.
+ * 3. On non-static Express origins (dev/server deployments) if Firebase Anonymous Auth is
+ *    disabled (`auth/admin-restricted-operation`), requests an HMAC-signed server guest
+ *    session from `POST /api/v1/auth/guest` (persisted via HttpOnly cookie, token kept in memory).
+ * 4. Otherwise returns `ok: false` honestly without spoofing client-controlled IDs.
+ */
+export const ensureGuestOrAuthenticatedSession = async (): Promise<GuestOrAuthSessionResult> => {
+  if (guestSessionInFlight) return guestSessionInFlight;
+
+  guestSessionInFlight = (async (): Promise<GuestOrAuthSessionResult> => {
+    try {
+      await ensurePersistenceConfigured();
+      const existing = await waitForAuthReady(3500);
+      if (existing) {
+        authLifecycleStatus = 'authenticated';
+        const token = await getFreshFirebaseIdToken(false);
+        if (!token) {
+          return {
+            ok: false,
+            mode: 'unavailable',
+            reason: 'token_unavailable',
+            error: 'Session credentials are refreshing. Please check your connection and try again.',
+          };
+        }
+        return {
+          ok: true,
+          mode: existing.isAnonymous ? 'firebase_anonymous' : 'firebase_account',
+          uid: existing.uid,
+          user: existing,
+          token,
+          isAnonymous: Boolean(existing.isAnonymous),
+        };
+      }
+
+      // Attempt real Firebase Anonymous Authentication first (keeps Firestore/Storage rules intact)
+      if (!anonymousAuthKnownDisabled) {
+        try {
+          const anonCred = await signInAnonymously(auth);
+          const anonUser = anonCred.user;
+          authLifecycleStatus = 'authenticated';
+          crashlytics.setUserId(anonUser.uid);
+          crashlytics.log('Anonymous guest session established');
+          const token = await anonUser.getIdToken(false);
+          return {
+            ok: true,
+            mode: 'firebase_anonymous',
+            uid: anonUser.uid,
+            user: anonUser,
+            token,
+            isAnonymous: true,
+          };
+        } catch (anonErr: any) {
+          const code = extractAuthErrorCode(anonErr);
+          const rawMsg = String(anonErr?.message || '').toUpperCase();
+          if (
+            code === 'auth/admin-restricted-operation' ||
+            code === 'auth/operation-not-allowed' ||
+            rawMsg.includes('ADMIN_ONLY_OPERATION')
+          ) {
+            anonymousAuthKnownDisabled = true;
+          } else {
+            recordAuthDiagnostic('anonymous_guest_init', anonErr);
+          }
+        }
+      }
+
+      // Fallback on Express-backed origins: HMAC-signed server-verified guest session
+      if (typeof window !== 'undefined' && window.location) {
+        const host = (window.location.hostname || '').toLowerCase();
+        const protocol = (window.location.protocol || '').toLowerCase();
+        const isStaticOrigin =
+          host.endsWith('.workers.dev') ||
+          host === 'appassets.androidplatform.net' ||
+          protocol === 'capacitor:' ||
+          protocol === 'file:';
+
+        if (!isStaticOrigin && typeof fetch === 'function' && /^https?:\/\//i.test(window.location.origin || '')) {
+          try {
+            if (serverGuestCache?.token && serverGuestCache?.uid) {
+              return {
+                ok: true,
+                mode: 'server_guest',
+                uid: serverGuestCache.uid,
+                token: serverGuestCache.token,
+                isAnonymous: true,
+              };
+            }
+            const resp = await fetch('/api/v1/auth/guest', {
+              method: 'POST',
+              credentials: 'include',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'JoyEarn',
+              },
+            });
+            if (resp.ok) {
+              const data = (await resp.json()) as {
+                token?: string;
+                uid?: string;
+                displayName?: string;
+                photoURL?: string;
+              };
+              if (data?.token && data?.uid) {
+                serverGuestCache = {
+                  uid: data.uid,
+                  token: data.token,
+                  displayName: data.displayName || 'Guest',
+                  photoURL: data.photoURL || '',
+                };
+                const { setPlatformApiSessionToken } = await import('./platformApiService');
+                setPlatformApiSessionToken(data.token, data.uid);
+                return {
+                  ok: true,
+                  mode: 'server_guest',
+                  uid: data.uid,
+                  token: data.token,
+                  isAnonymous: true,
+                };
+              }
+            }
+          } catch {
+            // Fall through to honest unavailable response
+          }
+        }
+      }
+
+      return {
+        ok: false,
+        mode: 'unavailable',
+        reason: anonymousAuthKnownDisabled ? 'anonymous_auth_disabled' : 'network_error',
+        error: anonymousAuthKnownDisabled
+          ? 'Guest cloud sync requires enabling Anonymous sign-in in Firebase Console (Authentication → Sign-in method → Anonymous).'
+          : 'Unable to establish a guest cloud session right now. Please check your internet connection and retry.',
+      };
+    } finally {
+      guestSessionInFlight = null;
+    }
+  })();
+
+  return guestSessionInFlight;
+};
+
+/**
+ * Verifies there is a genuine Firebase Authentication session (either an existing
+ * Google/Email account OR an automatic server-verified Anonymous guest UID).
+ * Never accepts stale localStorage snapshots or client-controlled legacy IDs.
  */
 export const ensureAuthenticatedFirebaseUser = async (
   expectedUid?: string | null,
@@ -499,24 +672,42 @@ export const ensureAuthenticatedFirebaseUser = async (
   ok: boolean;
   user?: User;
   token?: string;
-  reason?: 'not_signed_in' | 'legacy_local_only' | 'uid_mismatch' | 'token_unavailable';
+  reason?:
+    | 'not_signed_in'
+    | 'legacy_local_only'
+    | 'uid_mismatch'
+    | 'token_unavailable'
+    | 'anonymous_auth_disabled';
   error?: string;
 }> => {
-  const user = await waitForAuthReady();
+  let user = await waitForAuthReady();
   if (!user) {
+    // Automatically attempt anonymous guest identity so users aren't blocked by a login wall
+    const guestAttempt = await ensureGuestOrAuthenticatedSession();
+    if (guestAttempt.ok && guestAttempt.user && guestAttempt.token) {
+      return { ok: true, user: guestAttempt.user, token: guestAttempt.token };
+    }
     return {
       ok: false,
-      reason: isLegacyLocalProfileUid(expectedUid) ? 'legacy_local_only' : 'not_signed_in',
-      error: actionLabel
-        ? `Please sign in to your JoyEarn account to ${actionLabel}.`
-        : 'Please sign in to your JoyEarn account to upload videos.',
+      reason:
+        guestAttempt.reason === 'anonymous_auth_disabled'
+          ? 'anonymous_auth_disabled'
+          : isLegacyLocalProfileUid(expectedUid)
+          ? 'legacy_local_only'
+          : 'not_signed_in',
+      error:
+        guestAttempt.reason === 'anonymous_auth_disabled'
+          ? 'Cloud sync requires enabling Anonymous sign-in in Firebase Console.'
+          : actionLabel
+          ? `Unable to verify guest session to ${actionLabel}. Please check your connection and try again.`
+          : 'Unable to verify guest session right now. Please check your connection and try again.',
     };
   }
   if (expectedUid && expectedUid !== user.uid && !isLegacyLocalProfileUid(expectedUid)) {
     return {
       ok: false,
       reason: 'uid_mismatch',
-      error: 'Your account session changed. Please sign in again to continue.',
+      error: 'Your session changed. Please retry this action.',
     };
   }
   const token = await getFreshFirebaseIdToken(false);
@@ -524,7 +715,7 @@ export const ensureAuthenticatedFirebaseUser = async (
     return {
       ok: false,
       reason: 'token_unavailable',
-      error: 'Your session expired. Please sign in again to refresh security credentials.',
+      error: 'Your session credentials expired. Please retry.',
     };
   }
   return { ok: true, user, token };

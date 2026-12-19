@@ -9,6 +9,15 @@ export function clearPlatformApiSession(): void {
   inMemorySessionUid = null;
 }
 
+export function setPlatformApiSessionToken(token: string | null, uid: string | null): void {
+  inMemoryApiSessionToken = token && token.trim() ? token.trim() : null;
+  inMemorySessionUid = uid && uid.trim() ? uid.trim() : null;
+}
+
+export function getPlatformApiSessionUid(): string | null {
+  return inMemoryApiSessionToken ? inMemorySessionUid : null;
+}
+
 export function isStaticOrWorkerOrigin(): boolean {
   if (typeof window === 'undefined' || !window.location) return false;
   const host = (window.location.hostname || '').toLowerCase();
@@ -249,6 +258,10 @@ export class ChunkedUploadController {
         task.pause();
       } catch {}
     }
+  }
+
+  detachFirebaseTask(): void {
+    this.firebaseTask = null;
   }
 
   pause(): void {

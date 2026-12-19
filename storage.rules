@@ -47,6 +47,22 @@ service firebase.storage {
       allow delete: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
     }
 
+    // User profile photos (supports both standard and anonymous Firebase Auth UIDs):
+    // Path: profile_photos/{uid}/{fileName}
+    // Public read; authenticated owner-only write up to 5 MB image.
+    match /profile_photos/{userId}/{fileName} {
+      allow read: if true;
+
+      allow create, update: if isAuthenticated() &&
+        request.auth.uid == userId &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/.*');
+
+      allow delete: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+    }
+
     // Sponsor Creative Media (Brand Logos, Feed Images <= 5 MB, Sponsored Reel Videos <= 50 MB)
     // Path: sponsor_media/{uid}/{fileName}
     match /sponsor_media/{userId}/{fileName} {
@@ -59,6 +75,41 @@ service firebase.storage {
         (
           (request.resource.size <= 5 * 1024 * 1024 && request.resource.contentType.matches('image/.*')) ||
           (request.resource.size <= 50 * 1024 * 1024 && request.resource.contentType.matches('video/.*'))
+        );
+
+      allow delete: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Multi-photo & single-photo community posts:
+    // Path: photo_posts/{uid}/{fileName}
+    // Public read; authenticated owner-only write up to 10 MB image.
+    match /photo_posts/{userId}/{fileName} {
+      allow read: if true;
+
+      allow create, update: if isAuthenticated() &&
+        request.auth.uid == userId &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 10 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/.*');
+
+      allow delete: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Voice & audio posts + attached video voiceovers:
+    // Path: audio_posts/{uid}/{fileName}
+    // Public playback read; authenticated owner-only write up to 25 MB audio.
+    match /audio_posts/{userId}/{fileName} {
+      allow read: if true;
+
+      allow create, update: if isAuthenticated() &&
+        request.auth.uid == userId &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 25 * 1024 * 1024 &&
+        (
+          request.resource.contentType.matches('audio/.*') ||
+          request.resource.contentType == 'video/webm'
         );
 
       allow delete: if isAuthenticated() && (request.auth.uid == userId || isAdmin());

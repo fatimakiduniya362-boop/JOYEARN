@@ -146,9 +146,12 @@ async function runEntertainmentPlatformTests() {
         (FUNNY_ENTERTAINMENT_CATEGORIES as readonly string[]).includes(name),
         `Missing required category: ${name}`
       );
-      const hasClip = CURATED_FUNNY_CLIPS.some((c) => c.entertainmentCategory === name);
-      assert.ok(hasClip, `Missing curated playable clip for category: ${name}`);
     }
+    assert.equal(
+      CURATED_FUNNY_CLIPS.length,
+      0,
+      'Production CURATED_FUNNY_CLIPS demo feed must stay empty'
+    );
 
     for (const card of ENTERTAINMENT_CATEGORY_CARDS) {
       assert.ok(
@@ -156,17 +159,11 @@ async function runEntertainmentPlatformTests() {
         `Card ${card.id} must not use images.unsplash.com`
       );
     }
-    for (const clip of CURATED_FUNNY_CLIPS) {
-      assert.ok(!clip.thumbnail.includes('images.unsplash.com'), `Clip ${clip.id} uses Unsplash`);
-      assert.ok(!(clip.creatorPhotoURL || '').includes('images.unsplash.com'), `Clip creator uses Unsplash`);
-      assert.ok(Boolean(clip.videoUrl), `Clip ${clip.id} must have a playable videoUrl`);
-      assert.equal(inferEntertainmentCategory(clip), clip.entertainmentCategory);
-    }
 
     assert.equal(mapEntertainmentCategoryToVlogCategory('Family Fun'), 'home and family');
     assert.equal(mapEntertainmentCategoryToVlogCategory('Mini Vlogs'), 'travel');
     assert.equal(mapEntertainmentCategoryToVlogCategory('Pakistani Funny Videos'), 'funny and wholesome');
-    console.log('PASS: 1 All 15 entertainment categories, curated clips, and local assets verified');
+    console.log('PASS: 1 All 15 entertainment categories, local assets, and empty demo feed verified');
   }
 
   // 2. Recommendation engine, 6 discovery shelves, bookmarks, and search catalog
@@ -183,31 +180,99 @@ async function runEntertainmentPlatformTests() {
     assert.equal(b2.bookmarked, false);
     assert.deepEqual(getBookmarkedVideoIds(uid), []);
 
+    const testCatalog = [
+      {
+        id: 'fixture_pk_funny_1',
+        uid: 'fixture_creator_1',
+        creatorName: 'Lahore Test Creator',
+        title: 'Chai Time Comedy Skit',
+        description: 'Synthetic test video #pakistanifunny',
+        category: 'funny and wholesome' as const,
+        entertainmentCategory: 'Pakistani Funny Videos' as const,
+        hashtags: ['#pakistanifunny'],
+        videoType: 'upload' as const,
+        videoUrl: 'https://example.com/1.mp4',
+        thumbnail: 'https://example.com/1.jpg',
+        status: 'approved' as const,
+        visibility: 'public' as const,
+        commentPrivacy: 'public' as const,
+        reportCount: 0,
+        likeCount: 5,
+        commentCount: 1,
+        viewCount: 120,
+        isFeatured: true,
+        isTrending: true,
+        createdAt: '2026-12-06T12:00:00.000Z',
+      },
+      {
+        id: 'fixture_desi_1',
+        uid: 'fixture_creator_2',
+        creatorName: 'Paws & Giggles',
+        title: 'Funny Cat Jump',
+        description: 'Synthetic test video',
+        category: 'funny and wholesome' as const,
+        entertainmentCategory: 'Desi Comedy' as const,
+        hashtags: ['#desicomedy'],
+        videoType: 'upload' as const,
+        videoUrl: 'https://example.com/2.mp4',
+        thumbnail: 'https://example.com/2.jpg',
+        status: 'approved' as const,
+        visibility: 'public' as const,
+        commentPrivacy: 'public' as const,
+        reportCount: 0,
+        likeCount: 2,
+        commentCount: 0,
+        viewCount: 50,
+        createdAt: '2026-12-05T12:00:00.000Z',
+      },
+      {
+        id: 'fixture_gaming_1',
+        uid: 'fixture_creator_3',
+        creatorName: 'Arcade Tester',
+        title: 'Block Blast Comeback',
+        description: 'Gaming funny moment #blockblast',
+        category: 'funny and wholesome' as const,
+        entertainmentCategory: 'Gaming Funny Moments' as const,
+        hashtags: ['#blockblast'],
+        videoType: 'upload' as const,
+        videoUrl: 'https://example.com/3.mp4',
+        thumbnail: 'https://example.com/3.jpg',
+        status: 'approved' as const,
+        visibility: 'public' as const,
+        commentPrivacy: 'public' as const,
+        reportCount: 0,
+        likeCount: 1,
+        commentCount: 0,
+        viewCount: 25,
+        createdAt: '2026-12-04T12:00:00.000Z',
+      },
+    ];
+
     const profile = {
-      followedCreators: ['creator_paws_giggles'],
+      followedCreators: ['fixture_creator_2'],
       likedIds: [],
       bookmarkedIds: [],
       categoryWeights: weights,
       watchedIds: [],
     };
 
-    const forYou = rankVideosForFeed(CURATED_FUNNY_CLIPS, 'for_you', profile);
-    assert.equal(forYou.length, CURATED_FUNNY_CLIPS.length);
+    const forYou = rankVideosForFeed(testCatalog, 'for_you', profile);
+    assert.equal(forYou.length, testCatalog.length);
 
-    const following = rankVideosForFeed(CURATED_FUNNY_CLIPS, 'following', profile);
+    const following = rankVideosForFeed(testCatalog, 'following', profile);
     assert.ok(following.length >= 1);
-    assert.ok(following.every((v) => v.uid === 'creator_paws_giggles'));
+    assert.ok(following.every((v) => v.uid === 'fixture_creator_2'));
 
-    const trending = rankVideosForFeed(CURATED_FUNNY_CLIPS, 'trending', profile);
+    const trending = rankVideosForFeed(testCatalog, 'trending', profile);
     assert.ok(trending[0].isTrending || trending[0].isFeatured);
 
-    const funnyOnly = rankVideosForFeed(CURATED_FUNNY_CLIPS, 'funny', profile, {
+    const funnyOnly = rankVideosForFeed(testCatalog, 'funny', profile, {
       categoryFilter: 'Desi Comedy',
     });
     assert.ok(funnyOnly.length >= 1);
     assert.ok(funnyOnly.every((v) => v.entertainmentCategory === 'Desi Comedy'));
 
-    const sections = getEntertainmentDiscoverySections(CURATED_FUNNY_CLIPS, profile);
+    const sections = getEntertainmentDiscoverySections(testCatalog, profile);
     assert.ok(sections.trendingNow.length > 0);
     assert.ok(sections.mostWatched.length > 0);
     assert.ok(sections.newCreators.length > 0);
@@ -215,15 +280,16 @@ async function runEntertainmentPlatformTests() {
     assert.ok(sections.todaysViralVideos.length > 0);
     assert.ok(sections.recommendedForYou.length > 0);
 
-    const byTitle = searchEntertainmentCatalog(CURATED_FUNNY_CLIPS, 'Chai');
-    assert.ok(byTitle.videos.some((v) => v.id === 'ent_pk_funny_1'));
+    const byTitle = searchEntertainmentCatalog(testCatalog, 'Chai');
+    assert.ok(byTitle.videos.some((v) => v.id === 'fixture_pk_funny_1'));
 
-    const byCreator = searchEntertainmentCatalog(CURATED_FUNNY_CLIPS, 'Paws & Giggles');
-    assert.ok(byCreator.creators.some((c) => c.uid === 'creator_paws_giggles'));
+    const byCreator = searchEntertainmentCatalog(testCatalog, 'Paws & Giggles');
+    assert.ok(byCreator.creators.some((c) => c.uid === 'fixture_creator_2'));
 
-    const byTag = searchEntertainmentCatalog(CURATED_FUNNY_CLIPS, '#blockblast');
+    const byTag = searchEntertainmentCatalog(testCatalog, '#blockblast');
     assert.ok(byTag.hashtags.includes('#blockblast'));
-    assert.ok(byTag.videos.some((v) => v.id === 'ent_gaming_funny_1'));
+    assert.ok(byTag.videos.some((v) => v.id === 'fixture_gaming_1'));
+    assert.equal(inferEntertainmentCategory(testCatalog[0]), 'Pakistani Funny Videos');
     console.log('PASS: 2 Recommendation engine, 6 shelves, bookmarks, and search catalog verified');
   }
 
@@ -532,10 +598,11 @@ async function runEntertainmentPlatformTests() {
     assert.ok(bottomNavSource.includes('grid-cols-5'), 'AndroidBottomNav must keep strictly 5 tabs');
     assert.ok(bottomNavSource.includes("label: 'Reels'"));
     assert.equal(bottomNavSource.includes("label: 'Home'"), false);
-    assert.ok(bottomNavSource.includes("label: 'Vlogs'"));
+    assert.equal(bottomNavSource.includes("label: 'Vlogs'"), false);
     assert.ok(bottomNavSource.includes("label: 'Games'"));
     assert.ok(bottomNavSource.includes("label: 'Tasks'"));
-    assert.ok(bottomNavSource.includes("label: 'Wallet'"));
+    assert.ok(bottomNavSource.includes("label: 'Violet'"));
+    assert.ok(bottomNavSource.includes("label: 'Profile'"));
     assert.equal(bottomNavSource.includes("label: 'Learn'"), false);
     console.log('PASS: 5 Static source invariants verified (zero Unsplash, valid hook order, genuine Live UI, 5-tab nav)');
   }

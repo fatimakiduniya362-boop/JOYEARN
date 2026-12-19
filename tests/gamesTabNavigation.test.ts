@@ -56,7 +56,7 @@ async function runTests() {
   memoryStorage.clear();
   const root = process.cwd();
 
-  // 1. AndroidBottomNav has exact 5 tabs: Reels, Vlogs, Games, Tasks, Wallet (Reels replaces Home)
+  // 1. AndroidBottomNav has exact 5 tabs: Reels, Games, Tasks, Violet, Profile
   {
     const navHtml = renderToStaticMarkup(
       React.createElement(AndroidBottomNav, {
@@ -69,13 +69,14 @@ async function runTests() {
     );
     assert.ok(navHtml.includes('Reels'));
     assert.ok(!navHtml.includes('>Home<'), 'Bottom nav must replace Home label with Reels');
-    assert.ok(navHtml.includes('Vlogs'));
+    assert.ok(!navHtml.includes('>Vlogs<'), 'Vlogs must not appear in bottom navigation');
     assert.ok(navHtml.includes('Games'));
     assert.ok(navHtml.includes('Tasks'));
-    assert.ok(navHtml.includes('Wallet'));
+    assert.ok(navHtml.includes('Violet'));
+    assert.ok(navHtml.includes('Profile'));
     assert.ok(!navHtml.includes('>Learn<'), 'Bottom nav must NOT render Learn tab');
     assert.ok(!navHtml.includes('>4<'), 'Tasks nav icon must NOT render badge "4"');
-    console.log('✓ 1: AndroidBottomNav renders exact 5 tabs with Reels replacing Home');
+    console.log('✓ 1: AndroidBottomNav renders exact 5 tabs (Reels, Games, Tasks, Violet, Profile)');
   }
 
   // 2. GamesPage matches reference header + displays all 11 existing games exactly once with live points & saved stats

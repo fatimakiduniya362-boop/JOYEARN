@@ -165,7 +165,7 @@ async function runLaunch403RepairTests() {
       reducedMotion: true,
     })
   );
-  for (const label of ['Reels', 'Vlogs', 'Games', 'Tasks', 'Wallet']) {
+  for (const label of ['Reels', 'Games', 'Tasks', 'Violet', 'Profile']) {
     assert.ok(navHtml.includes(`aria-label="${label}"`), `Bottom tab ${label} must render`);
   }
 

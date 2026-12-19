@@ -11,6 +11,7 @@ import { ALL_QUIZZES } from './data/quizDatabase';
 import { EntertainmentHomeFeed } from './components/EntertainmentHomeFeed';
 import { JoyEarnTradingView } from './components/JoyEarnTradingView';
 import { GalleryUploadModal } from './components/GalleryUploadModal';
+import { ProfilePage } from './components/ProfilePage';
 import { CreatorChannelModal } from './components/CreatorChannelModal';
 import { DailyTasksCard } from './components/DailyTasksCard';
 import { MandatoryTaskId } from './utils/dailyTasksConfig';
@@ -29,6 +30,15 @@ import { OfflineModal } from './components/OfflineModal';
 import { DailyChestModal } from './components/DailyChestModal';
 import { ThemeSelectorModal } from './components/ThemeSelectorModal';
 import { NotificationManager } from './components/NotificationManager';
+import { NotificationCenterModal } from './components/NotificationCenterModal';
+import {
+  consumeNativePendingDeepLink,
+  fetchServerNotifications,
+  registerWebPushServiceWorkerSafe,
+  subscribeServerUnreadCount,
+  syncNativeFcmTokenIfAvailable,
+  type PushDeepLinkPayload,
+} from './services/pushNotificationService';
 import { AndroidBottomNav } from './components/AndroidBottomNav';
 import { AppUser } from './types';
 import { LuckyWheelModal } from './components/LuckyWheelModal';
@@ -103,6 +113,7 @@ import {
   clearSessionKeepEmailHint,
   checkRedirectResult,
   ensureAuthenticatedFirebaseUser,
+  ensureGuestOrAuthenticatedSession,
   isLegacyLocalProfileUid,
   saveLastProfile,
   setupNativeGoogleAuthBridge,
@@ -160,7 +171,7 @@ import {
   GameTaskItem,
 } from './services/gameTasksService';
 
-export type NavTab = 'home' | 'watch' | 'vlogs' | 'games' | 'tasks' | 'wallet';
+export type NavTab = 'home' | 'watch' | 'vlogs' | 'games' | 'tasks' | 'wallet' | 'profile';
 
 export type ActiveModalType =
   | null
@@ -258,7 +269,8 @@ export default function App() {
   }, []);
 
   // User state
-  const [userName, setUserName] = useState(() => localStorage.getItem('joyearn_userName') || 'Learner');
+  const [userName, setUserName] = useState(() => localStorage.getItem('joyearn_userName') || 'Guest');
+  const [guestSessionUid, setGuestSessionUid] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<AppUser | null>(() => {
     try {
       const cached = getLastSavedProfile();
@@ -1031,6 +1043,12 @@ export default function App() {
           currentUserRef.current = null;
           setCurrentUser(null);
           adMobManager.setActiveUserUid(null);
+          // Non-blocking persistent server-verified guest identity (never pops up a login wall)
+          void ensureGuestOrAuthenticatedSession().then((guestRes) => {
+            if (guestRes.ok && guestRes.uid) {
+              setGuestSessionUid(guestRes.uid);
+            }
+          });
         }
       }
     );
@@ -1460,13 +1478,12 @@ export default function App() {
     uploadedVideoUrl?: string;
     storagePath?: string;
   }> => {
-    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid);
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'publish video');
     if (!authCheck.ok || !authCheck.user) {
-      setActiveModal('auth');
       return {
         success: false,
         authRequired: true,
-        error: authCheck.error || 'Please sign in to your JoyEarn account before publishing your video.',
+        error: authCheck.error || 'Unable to verify guest session before publishing your video.',
       };
     }
     const verifiedUid = authCheck.user.uid;
@@ -1515,9 +1532,6 @@ export default function App() {
           vlogId: res.vlog.id,
           uploadedVideoUrl: res.vlog.videoUrl,
         };
-      }
-      if (res.authRequired) {
-        setActiveModal('auth');
       }
       return {
         success: false,
@@ -1708,6 +1722,7 @@ export default function App() {
     }
   });
   const [unreadNotifCount, setUnreadNotifCount] = useState<number>(0);
+  const [serverUnreadCount, setServerUnreadCount] = useState<number>(0);
   const [notifAcknowledgedDate, setNotifAcknowledgedDate] = useState<string>(() => {
     try {
       return localStorage.getItem('joyearn_notif_last_viewed_date') || '';
@@ -1727,6 +1742,113 @@ export default function App() {
     return () => window.removeEventListener('joyearn_notifications_setting_changed', onSettingChange);
   }, []);
 
+  // Subscribe to real server unread counts and sync push SW / native FCM token & deep links
+  useEffect(() => {
+    const unsub = subscribeServerUnreadCount((count) => {
+      setServerUnreadCount(count);
+    });
+    void registerWebPushServiceWorkerSafe();
+
+    const applyDeepLink = (payload: PushDeepLinkPayload | null | undefined) => {
+      if (!payload || typeof payload !== 'object') return;
+      if (payload.postId) {
+        setActiveTab('home');
+        setVlogsRefreshTrigger((n) => n + 1);
+        return;
+      }
+      if (payload.targetType === 'announcement') {
+        setActiveModal('notifications');
+        return;
+      }
+      if (payload.targetType === 'profile') {
+        setActiveTab('profile');
+        return;
+      }
+      if (payload.targetType === 'wallet') {
+        setActiveTab('wallet');
+        return;
+      }
+      if (payload.targetType === 'settings') {
+        setActiveModal('settings');
+      }
+    };
+
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const postParam = params.get('post');
+      const annParam = params.get('announcement');
+      const tabParam = params.get('tab');
+      if (postParam) {
+        applyDeepLink({ postId: postParam, targetType: 'post' });
+      } else if (annParam) {
+        applyDeepLink({ targetType: 'announcement', targetId: annParam });
+      } else if (tabParam === 'profile' || tabParam === 'wallet' || tabParam === 'tasks' || tabParam === 'games') {
+        setActiveTab(tabParam as NavTab);
+      }
+    } catch {}
+
+    const pendingNative = consumeNativePendingDeepLink();
+    if (pendingNative) {
+      applyDeepLink(pendingNative);
+    }
+
+    const prevHandler = (window as any).__joyearnOnPushDeepLink;
+    (window as any).__joyearnOnPushDeepLink = (raw: string | PushDeepLinkPayload) => {
+      if (typeof prevHandler === 'function') prevHandler(raw);
+      try {
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        applyDeepLink(parsed as PushDeepLinkPayload);
+      } catch {}
+    };
+
+    const onSwMessage = (ev: MessageEvent) => {
+      const data = ev?.data;
+      if (data?.type === 'JOYEARN_PUSH_DEEP_LINK' && data?.url) {
+        try {
+          const url = new URL(data.url, window.location.origin);
+          const postParam = url.searchParams.get('post');
+          const annParam = url.searchParams.get('announcement');
+          const tabParam = url.searchParams.get('tab');
+          if (postParam) {
+            applyDeepLink({ postId: postParam, targetType: 'post' });
+          } else if (annParam) {
+            applyDeepLink({ targetType: 'announcement', targetId: annParam });
+          } else if (tabParam === 'profile' || tabParam === 'wallet' || tabParam === 'tasks') {
+            setActiveTab(tabParam as NavTab);
+          }
+        } catch {}
+      }
+    };
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+
+    return () => {
+      unsub();
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+      if ((window as any).__joyearnOnPushDeepLink && typeof prevHandler !== 'undefined') {
+        (window as any).__joyearnOnPushDeepLink = prevHandler;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const activeUid = currentUser?.uid || guestSessionUid;
+    if (!activeUid) return;
+    let cancelled = false;
+    void fetchServerNotifications('all').then((res) => {
+      if (!cancelled && res.ok) {
+        setServerUnreadCount(res.unreadCount);
+      }
+    });
+    void syncNativeFcmTokenIfAvailable();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.uid, guestSessionUid]);
+
   const todayNotifDate = getLocalDateKey();
   const pendingActionCount =
     notifAcknowledgedDate === todayNotifDate
@@ -1736,11 +1858,13 @@ export default function App() {
     appUpdateEval?.hasUpdate && !appUpdateEval.isDismissedForCurrentVersion
   );
   const totalBellBadgeCount =
+    serverUnreadCount +
     (OPTIONAL_NOTIFICATIONS_TEMPORARILY_PAUSED
       ? 0
       : notificationsEnabled
       ? Math.max(unreadNotifCount, pendingActionCount)
-      : 0) + (hasPendingAppUpdateAlert ? 1 : 0);
+      : 0) +
+    (hasPendingAppUpdateAlert ? 1 : 0);
 
   // Commits persistent JoyPoints upon verified completion of tasks, check-ins, quizzes, games, or vlogs.
   // Never requires an ad, never alters eligible ad USD points, and celebrates ONLY on 'committed'.
@@ -2611,7 +2735,7 @@ export default function App() {
             onOpenSponsorPortal={() => setShowAdvertiseModal(true)}
             onOpenAdvertiserPortal={() => setShowAdvertiserPortalModal(true)}
             hasAdFree={hasAdFree}
-            onOpenProfile={() => setActiveModal('settings')}
+            onOpenProfile={() => handleSelectTab('profile')}
             onOpenActivityStats={() => setShowHomeStatsSheet(true)}
             onEarnActivityPoints={(pts, reason) => {
               void handleEarnPoints(pts, reason);
@@ -2674,7 +2798,7 @@ export default function App() {
                 } catch {}
                 setActiveModal('notifications');
               }}
-              onOpenProfile={() => setActiveModal('settings')}
+              onOpenProfile={() => handleSelectTab('profile')}
               unreadNotificationCount={totalBellBadgeCount}
               hasAdFree={hasAdFree}
               onVerifiedRewardedAd={handleEarnVerifiedRewardedPoint}
@@ -2702,7 +2826,7 @@ export default function App() {
               } catch {}
               setActiveModal('notifications');
             }}
-            onOpenProfile={() => setActiveModal('settings')}
+            onOpenProfile={() => handleSelectTab('profile')}
             unreadNotificationCount={totalBellBadgeCount}
             gameProgressVersion={gameProgressVersion}
             gameTasks={unifiedGameTasks}
@@ -2762,7 +2886,7 @@ export default function App() {
                 } catch {}
                 setActiveModal('notifications');
               }}
-              onOpenProfile={() => setActiveModal('settings')}
+              onOpenProfile={() => handleSelectTab('profile')}
               unreadNotificationCount={totalBellBadgeCount}
               onOpenInvite={() => setActiveModal('invite')}
               onTaskMonetization={triggerPostTaskAd}
@@ -2847,9 +2971,29 @@ export default function App() {
               } catch {}
               setActiveModal('notifications');
             }}
-            onOpenProfile={() => setActiveModal('settings')}
+            onOpenProfile={() => handleSelectTab('profile')}
             unreadNotificationCount={totalBellBadgeCount}
             onOpenTasks={() => handleSelectTab('tasks')}
+          />
+        )}
+
+        {/* DEDICATED PROFILE PAGE (Login-Free Guest + Account Profile, Photo/Video Uploads & Own Post Controls) */}
+        {activeTab === 'profile' && (
+          <ProfilePage
+            currentUser={currentUser}
+            guestSessionUid={guestSessionUid}
+            onOpenSettings={() => setActiveModal('settings')}
+            onOpenGalleryUpload={(file) => {
+              setPendingReelsGalleryFile(file || null);
+              setIsGalleryUploadOpen(true);
+            }}
+            onOpenCameraStudio={() => setIsCameraStudioOpen(true)}
+            onPostMutated={() => setVlogsRefreshTrigger((n) => n + 1)}
+            onProfilePrefsChanged={(prefs) => {
+              if (prefs.displayName) setUserName(prefs.displayName.split(' ')[0]);
+            }}
+            refreshTrigger={vlogsRefreshTrigger}
+            seniorMode={effectiveUrdu}
           />
         )}
 
@@ -3287,7 +3431,20 @@ export default function App() {
           />
         )}
 
-        {/* Local Notification System & In-App Alerts */}
+        {/* Dedicated In-App Notification Center & Settings */}
+        <NotificationCenterModal
+          isOpen={activeModal === 'notifications'}
+          onClose={handleNotifClose}
+          onNavigatePost={() => {
+            handleSelectTab('home');
+            setVlogsRefreshTrigger((n) => n + 1);
+          }}
+          onNavigateTab={(tab) => handleSelectTab(tab)}
+          onUnreadCountChange={setServerUnreadCount}
+          seniorMode={effectiveUrdu}
+        />
+
+        {/* Local Notification System & In-App Update Alerts (preserved mounted) */}
         <NotificationManager
           claimedChestToday={claimedChestToday}
           uncompletedTasksCount={uncompletedTasksCount}
@@ -3295,7 +3452,7 @@ export default function App() {
           onOpenTasks={handleNotifOpenTasks}
           onOpenLearn={handleNotifOpenLearn}
           seniorMode={effectiveUrdu}
-          isOpen={activeModal === 'notifications'}
+          isOpen={false}
           onClose={handleNotifClose}
           onUnreadCountChange={setUnreadNotifCount}
           streakDays={streakDays}
@@ -3347,11 +3504,10 @@ export default function App() {
         onEarnPoints={handleEarnPoints}
         currentUser={currentUser}
         initialMode="video"
-        onRequireAuth={() => setActiveModal('auth')}
         onPublishVlog={handlePublishCameraVlog}
       />
 
-      {/* Gallery Video Upload Modal (Strict Gallery Upload Only) */}
+      {/* Gallery Photo & Video Upload Modal (Strict Gallery Upload Only) */}
       <GalleryUploadModal
         isOpen={isGalleryUploadOpen}
         onClose={() => {
@@ -3360,7 +3516,6 @@ export default function App() {
         }}
         initialFile={pendingReelsGalleryFile}
         currentUser={currentUser}
-        onRequireAuth={() => setActiveModal('auth')}
         onPublished={(uploaded) => {
           setVlogsRefreshTrigger((n) => n + 1);
           const rewardPts = Math.max(20, appSettings.points?.vlogPublishPoints || 50);
