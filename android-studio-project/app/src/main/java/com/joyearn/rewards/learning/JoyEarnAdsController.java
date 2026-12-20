@@ -807,13 +807,41 @@ public final class JoyEarnAdsController {
         });
     }
 
+    private static boolean isValidAdMobAppIdFormat(@Nullable String appId) {
+        if (appId == null) return false;
+        return appId.trim().matches("^ca-app-pub-\\d{16}~\\d{10}$");
+    }
+
+    private static boolean isDuplicateDashboardAppId(@Nullable String appId) {
+        if (appId == null) return false;
+        String trimmed = appId.trim();
+        return "ca-app-pub-8422377062060454~8374158812".equals(trimmed)
+            || "ca-app-pub-8422377062060454~3121832137".equals(trimmed);
+    }
+
+    private static boolean isPermanentLoadError(int code) {
+        return code == AdRequest.ERROR_CODE_INVALID_REQUEST
+            || code == AdRequest.ERROR_CODE_APP_ID_MISSING
+            || code == AdRequest.ERROR_CODE_REQUEST_ID_MISMATCH
+            || code == AdRequest.ERROR_CODE_INVALID_AD_STRING;
+    }
+
     public void initializeMobileAdsOnce(@NonNull Context appContext) {
         if (!canRequestAds()) {
             Log.w(TAG, "UMP consent not satisfied (canRequestAds=false). Blocking MobileAds.initialize().");
             return;
         }
-        if (BuildConfig.ADMOB_APP_ID == null || BuildConfig.ADMOB_APP_ID.isEmpty()) {
-            Log.e(TAG, "AdMob App ID is empty. Skipping MobileAds.initialize().");
+        String appId = BuildConfig.ADMOB_APP_ID != null ? BuildConfig.ADMOB_APP_ID.trim() : "";
+        if (appId.isEmpty() || !isValidAdMobAppIdFormat(appId)) {
+            Log.w(TAG, "AdMob App ID is empty or invalid. Production ad initialization gated until valid ID is configured.");
+            return;
+        }
+        if (isDuplicateDashboardAppId(appId)) {
+            Log.e(TAG, "Refusing to initialize duplicate/non-canonical AdMob App ID. Use main JOY EARN LEARNER App ID.");
+            return;
+        }
+        if (!BuildConfig.IS_ADMOB_TEST_MODE && appId.contains("3940256099942544")) {
+            Log.e(TAG, "Refusing to initialize Google test App ID in a release build.");
             return;
         }
         if (isMobileAdsInitializeCalled.getAndSet(true)) {
@@ -1243,6 +1271,12 @@ public final class JoyEarnAdsController {
                 isLoadingBanner.set(false);
                 transitionFormatState(FORMAT_BANNER, AdLifecycleState.FAILED);
                 recordLoadError("Banner", loadAdError);
+                if (isPermanentLoadError(loadAdError.getCode())) {
+                    bannerExhaustedAtMs = 0L;
+                    bannerRetryAttempt = BACKOFF_DELAYS_MS.length;
+                    Log.w(TAG, "Banner permanent config/account error (" + loadAdError.getCode() + "); stopping retries.");
+                    return;
+                }
                 int attempt = bannerRetryAttempt++;
                 if (attempt >= BACKOFF_DELAYS_MS.length) {
                     bannerExhaustedAtMs = System.currentTimeMillis();
@@ -1404,6 +1438,12 @@ public final class JoyEarnAdsController {
                     isLoadingAppOpen.set(false);
                     transitionFormatState(FORMAT_APP_OPEN, AdLifecycleState.FAILED);
                     recordLoadError("AppOpen", loadAdError);
+                    if (isPermanentLoadError(loadAdError.getCode())) {
+                        appOpenExhaustedAtMs = 0L;
+                        appOpenRetryAttempt = BACKOFF_DELAYS_MS.length;
+                        Log.w(TAG, "AppOpen permanent config/account error (" + loadAdError.getCode() + "); stopping retries.");
+                        return;
+                    }
                     int attempt = appOpenRetryAttempt++;
                     if (attempt >= BACKOFF_DELAYS_MS.length) {
                         appOpenExhaustedAtMs = System.currentTimeMillis();
@@ -1568,6 +1608,13 @@ public final class JoyEarnAdsController {
                             loadAdError.getMessage(),
                             loadAdError.getDomain()
                         );
+                    }
+
+                    if (isPermanentLoadError(loadAdError.getCode())) {
+                        interstitialExhaustedAtMs = 0L;
+                        interstitialRetryAttempt = BACKOFF_DELAYS_MS.length;
+                        Log.w(TAG, "Interstitial permanent config/account error (" + loadAdError.getCode() + "); stopping retries.");
+                        return;
                     }
 
                     int attempt = interstitialRetryAttempt++;
@@ -1773,6 +1820,13 @@ public final class JoyEarnAdsController {
                             loadAdError.getMessage(),
                             loadAdError.getDomain()
                         );
+                    }
+
+                    if (isPermanentLoadError(loadAdError.getCode())) {
+                        rewardedExhaustedAtMs = 0L;
+                        rewardedRetryAttempt = BACKOFF_DELAYS_MS.length;
+                        Log.w(TAG, "Rewarded permanent config/account error (" + loadAdError.getCode() + "); stopping retries.");
+                        return;
                     }
 
                     int attempt = rewardedRetryAttempt++;
@@ -1991,6 +2045,13 @@ public final class JoyEarnAdsController {
                         );
                     }
 
+                    if (isPermanentLoadError(loadAdError.getCode())) {
+                        rewardedInterstitialExhaustedAtMs = 0L;
+                        rewardedInterstitialRetryAttempt = BACKOFF_DELAYS_MS.length;
+                        Log.w(TAG, "RewardedInterstitial permanent config/account error (" + loadAdError.getCode() + "); stopping retries.");
+                        return;
+                    }
+
                     int attempt = rewardedInterstitialRetryAttempt++;
                     if (attempt >= BACKOFF_DELAYS_MS.length) {
                         rewardedInterstitialExhaustedAtMs = System.currentTimeMillis();
@@ -2203,6 +2264,12 @@ public final class JoyEarnAdsController {
                         null,
                         "Native (" + loadAdError.getCode() + "): " + loadAdError.getMessage()
                     );
+                    if (isPermanentLoadError(loadAdError.getCode())) {
+                        nativeExhaustedAtMs = 0L;
+                        nativeRetryAttempt = BACKOFF_DELAYS_MS.length;
+                        Log.w(TAG, "Native permanent config/account error (" + loadAdError.getCode() + "); stopping retries.");
+                        return;
+                    }
                     int attempt = nativeRetryAttempt++;
                     if (attempt >= BACKOFF_DELAYS_MS.length) {
                         nativeExhaustedAtMs = System.currentTimeMillis();

@@ -1,0 +1,11 @@
+-- Non-destructive rollback guide for 0003_withdrawals_and_reconciliation.sql
+-- DO NOT run DROP TABLE withdrawals on a database holding real user payout records.
+-- To revert safely while preserving audit history:
+--   1. Export withdrawals and migration_reconciliation_runs to verified backup JSON first.
+--   2. Disable withdrawal API routing in Worker config if needed.
+--   3. Keep rows intact until reconciled.
+--
+-- Only on an empty disposable test database may you run:
+--   DROP TABLE IF EXISTS migration_reconciliation_runs;
+--   DROP TABLE IF EXISTS withdrawals;
+--   DELETE FROM schema_migrations WHERE version = '0003_withdrawals_and_reconciliation';

@@ -39,6 +39,7 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
   const hadNativeAssetRef = useRef(false);
   const bannerToken = useId();
   const [nativeAsset, setNativeAsset] = useState<NativeAssetPayload | null>(null);
+  const [adsenseUnfilled, setAdsenseUnfilled] = useState(false);
 
   const config = adMobManager.getConfig();
   const isExempt = adMobManager.isOwnerAdExempt(userEmail) || hasAdFree;
@@ -102,18 +103,44 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
         });
       }
     } else if (sdkStatus === 'web_adsense_ready' && !pushedRef.current && adsenseRef.current) {
+      const insEl = adsenseRef.current;
+      let settled = false;
+      setAdsenseUnfilled(false);
       adMobManager.transitionSlotState(format, 'loading');
       adMobManager.recordAdRequest(format);
+      const observer =
+        typeof MutationObserver !== 'undefined'
+          ? new MutationObserver(() => {
+              if (settled) return;
+              const statusAttr = insEl.getAttribute('data-ad-status');
+              if (statusAttr === 'filled') {
+                settled = true;
+                adMobManager.recordAdMatched(format);
+                adMobManager.recordAdLoaded(format);
+                adMobManager.markSlotLoaded(format);
+                adMobManager.recordImpression(format);
+              } else if (statusAttr === 'unfilled') {
+                settled = true;
+                setAdsenseUnfilled(true);
+                adMobManager.scheduleSlotRetry(
+                  format,
+                  'NO_FILL',
+                  'Web AdSense returned unfilled status',
+                  Date.now(),
+                  { errorCode: 'NO_FILL', errorDomain: 'joyearn.adsense' }
+                );
+              }
+            })
+          : null;
+      observer?.observe(insEl, { attributes: true, attributeFilter: ['data-ad-status'] });
       try {
         pushedRef.current = true;
         const w = window as any;
         (w.adsbygoogle = w.adsbygoogle || []).push({});
-        adMobManager.recordAdMatched(format);
-        adMobManager.recordAdLoaded(format);
-        adMobManager.markSlotLoaded(format);
-        adMobManager.recordImpression(format);
       } catch (err: any) {
         pushedRef.current = false;
+        observer?.disconnect();
+        setAdsenseUnfilled(true);
         adMobManager.scheduleSlotRetry(
           format,
           'LOAD_ERROR',
@@ -122,6 +149,11 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
           { errorCode: 'ADSENSE_PUSH_ERROR', errorDomain: 'joyearn.adsense' }
         );
       }
+      return () => {
+        cancelled = true;
+        pushedRef.current = false;
+        observer?.disconnect();
+      };
     }
 
     return () => {
@@ -154,10 +186,15 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
     return null;
   }
 
+  if (isWebAdSense && adsenseUnfilled) {
+    return null;
+  }
+
   // Native adaptive banners are painted natively by JoyEarnAdsController inside banner_ad_container;
-  // reserve clean bottom spacing on scrollable pages (zero extra shift on full-screen Home video feed).
+  // only reserve vertical space when the native banner is actually loaded/ready (no blank gap).
   if (!isWebAdSense && sdkStatus === 'native_bridge_ready' && variant === 'adaptive_banner') {
-    if (!reserveNativeSpace) {
+    const isBannerReady = adMobManager.getSlotHealth()?.banner?.state === 'ready';
+    if (!reserveNativeSpace || !isBannerReady) {
       return (
         <div
           aria-hidden="true"

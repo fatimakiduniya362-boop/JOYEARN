@@ -185,13 +185,18 @@ async function runUltimateProductionRepairTests() {
     assert.ok(settingsSrc.includes('openNativeAdInspector'));
 
     const buildGradle = read('android-studio-project/app/build.gradle');
-    assert.ok(buildGradle.includes('ca-app-pub-6394573678638730~2311915982'));
-    assert.ok(buildGradle.includes('ca-app-pub-6394573678638730/2583378727'));
-    assert.ok(buildGradle.includes('ca-app-pub-6394573678638730/2994442261'));
-    assert.ok(buildGradle.includes('ca-app-pub-6394573678638730/7406340892'));
-    assert.ok(buildGradle.includes('ca-app-pub-6394573678638730/6751734774'));
-    assert.ok(buildGradle.includes('ca-app-pub-6394573678638730/5474759236'));
-    assert.ok(buildGradle.includes('ca-app-pub-6394573678638730/6348857202'));
+    const oldProdTokens = [
+      'ca-app-pub-6394573678638730~2311915982',
+      'ca-app-pub-6394573678638730/2583378727',
+      'ca-app-pub-6394573678638730/2994442261',
+      'ca-app-pub-6394573678638730/7406340892',
+      'ca-app-pub-6394573678638730/6751734774',
+      'ca-app-pub-6394573678638730/5474759236',
+      'ca-app-pub-6394573678638730/6348857202',
+    ];
+    for (const oldToken of oldProdTokens) {
+      assert.equal(buildGradle.includes(oldToken), false, `Old AdMob ID ${oldToken} must not be hardcoded in build.gradle`);
+    }
     const releaseSection = buildGradle.slice(buildGradle.indexOf('release {'), buildGradle.indexOf('debug {'));
     assert.ok(releaseSection.includes('prodAdmobAppId'));
     assert.ok(releaseSection.includes('prodBannerUnitId'));
@@ -398,9 +403,14 @@ async function runUltimateProductionRepairTests() {
     const prodDefaults = resolveDefaultAdMobIds(true);
     const prodAuditRows = getAdUnitAuditRows(prodDefaults);
     assert.equal(prodAuditRows.length, 7);
+    const appIdRow = prodAuditRows.find((r) => r.key === 'ADMOB_APP_ID');
+    assert.ok(appIdRow && appIdRow.isProductionConfigured && !appIdRow.isTestId);
+    assert.equal(appIdRow.fullUnitId, 'ca-app-pub-8422377062060454~6528217967');
+    const unitRows = prodAuditRows.filter((r) => r.key !== 'ADMOB_APP_ID');
+    assert.equal(unitRows.length, 6);
     assert.ok(
-      prodAuditRows.every((r) => r.isProductionConfigured && !r.isTestId && r.duplicateWithKeys.length === 0),
-      'Production build defaults must resolve all 7 distinct JoyEarn production AdMob IDs'
+      unitRows.every((r) => !r.isProductionConfigured && !r.isTestId && r.duplicateWithKeys.length === 0),
+      'Production ad unit defaults must stay empty (gated) and never fall back to old or Google test IDs'
     );
 
     const testDefaults = resolveDefaultAdMobIds(false);

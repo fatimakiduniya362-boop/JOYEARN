@@ -2,7 +2,7 @@
 // 📹 JOYEARN VLOGS SERVICE (YOUTUBE-EMBEDDED COMMUNITY SHARING & MODERATION)
 // ============================================================================
 
-import { getFirestoreDB, getFirebaseStorage, isQuotaOrResourceExhausted, notifyServerBusy } from './firestoreService';
+import { getFirestoreDB, isQuotaOrResourceExhausted, notifyServerBusy } from './firestoreService';
 import {
   collection,
   doc,
@@ -20,7 +20,6 @@ import {
   increment,
   runTransaction
 } from 'firebase/firestore';
-import { ref as storageRef, uploadBytesResumable, getDownloadURL, deleteObject } from 'firebase/storage';
 import { safeLog } from '../utils/safeLogger';
 import { validateSelectedMediaFile } from './cameraPermissionService';
 import { optimizeVideoForUpload } from './videoCompressionService';
@@ -53,22 +52,28 @@ export const VLOG_CATEGORIES: { id: VlogCategory; label: string; icon: string }[
 import {
   apiFetch,
   ChunkedUploadController,
-  isStaticOrWorkerOrigin,
+  uploadSingleMediaToCloudflare,
   uploadThumbnailToServer,
 } from './platformApiService';
 import {
-  auth,
-  ensureAuthenticatedFirebaseUser,
   ensureGuestOrAuthenticatedSession,
-  getFreshFirebaseIdToken,
   isLegacyLocalProfileUid,
 } from './googleAuth';
-import {
-  decorateStorageError,
-  diagnoseFirebaseStorageFailure,
-  resolveSafeImageMime,
-} from './storageDiagnostics';
 import { saveVideoBlob, getVideoBlobUrl, generateVideoThumbnail } from './videoStorageService';
+
+function resolveSafeImageMime(fileOrBlob: Blob): string {
+  const raw = String(fileOrBlob?.type || '').split(';')[0].trim().toLowerCase();
+  if (raw === 'image/jpg') return 'image/jpeg';
+  if (raw === 'image/jpeg' || raw === 'image/png' || raw === 'image/webp' || raw === 'image/gif') {
+    return raw;
+  }
+  const name = fileOrBlob instanceof File ? fileOrBlob.name.toLowerCase() : '';
+  if (name.endsWith('.png')) return 'image/png';
+  if (name.endsWith('.webp')) return 'image/webp';
+  if (name.endsWith('.gif')) return 'image/gif';
+  if (name.endsWith('.jpg') || name.endsWith('.jpeg')) return 'image/jpeg';
+  return raw || 'image/jpeg';
+}
 
 function withVlogFirestoreTimeout<T>(promise: Promise<T>, label: string, ms = 2500): Promise<T> {
   return Promise.race([
@@ -336,40 +341,35 @@ function buildVlogStoragePath(uid: string, vlogId: string, mimeType?: string): s
 
 export function formatUploadFailureMessage(err: any): string {
   const code = String(err?.code || '').toLowerCase();
-  const diagnosis = String(err?.diagnosis || '').toLowerCase();
   const raw = String(err?.message || '');
   const lower = raw.toLowerCase();
 
-  if (diagnosis === 'bucket_not_found' || code === 'storage/bucket-not-found') {
-    return raw || 'Firebase Storage bucket does not exist yet. Open Firebase Console → Storage and click "Get started" to create it.';
-  }
-  if (code === 'storage/canceled' || lower.includes('cancelled') || lower.includes('canceled')) {
+  if (code === 'canceled' || lower.includes('cancelled') || lower.includes('canceled')) {
     return 'Upload cancelled.';
   }
   if (
-    code === 'storage/unauthorized' ||
-    code === 'storage/unauthenticated' ||
+    lower.includes('401') ||
+    lower.includes('unauthorized') ||
+    lower.includes('session') ||
     code === 'unauthenticated'
   ) {
-    return raw && diagnosis === 'storage_unauthorized'
-      ? raw
-      : 'Session authentication expired or missing. Please sign in again and tap Retry Upload.';
+    return 'Guest session expired or unavailable. Please check your connection and tap Retry Upload.';
   }
-  if (code === 'permission-denied') {
-    return 'Cloud save permission check failed. Please verify your signed-in account and tap Retry Upload.';
+  if (lower.includes('403') || lower.includes('permission')) {
+    return 'Permission check failed for this upload. Please retry from your own session.';
   }
-  if (code === 'storage/quota-exceeded' || code === 'resource-exhausted') {
-    return 'Cloud storage is temporarily busy. Please try again in a few minutes.';
+  if (lower.includes('503') || lower.includes('r2') || lower.includes('d1')) {
+    return raw || 'Cloudflare media storage is not configured on this environment yet.';
   }
   if (
-    code === 'storage/retry-limit-exceeded' ||
-    code === 'unavailable' ||
     lower.includes('network') ||
-    lower.includes('offline')
+    lower.includes('offline') ||
+    lower.includes('timed out') ||
+    code === 'unavailable'
   ) {
     return 'Network interrupted during upload. Check your internet connection and tap Retry Upload.';
   }
-  return raw || 'Video upload failed. Please check your connection and tap Retry Upload.';
+  return raw || 'Upload failed. Please check your connection and tap Retry Upload.';
 }
 
 async function dataUrlToBlob(dataUrl: string): Promise<Blob | null> {
@@ -391,41 +391,25 @@ async function dataUrlToBlob(dataUrl: string): Promise<Blob | null> {
 
 export async function uploadThumbnailToCloudStorage(
   dataUrl: string,
-  uid: string,
-  vlogId: string
+  _uid: string,
+  _vlogId: string
 ): Promise<string | null> {
   if (!dataUrl || !dataUrl.startsWith('data:image/')) return null;
-  const storage = getFirebaseStorage();
-  if (!storage) return null;
+  const serverUrl = await uploadThumbnailToServer(dataUrl).catch(() => null);
+  if (serverUrl) return serverUrl;
   const blob = await dataUrlToBlob(dataUrl);
   if (!blob || blob.size === 0 || blob.size > 3 * 1024 * 1024) return null;
-
-  const ext = blob.type.includes('png') ? 'png' : blob.type.includes('webp') ? 'webp' : 'jpg';
-  const fileRef = storageRef(storage, `thumbnails/${uid}/${vlogId}.${ext}`);
-  return new Promise<string | null>((resolve) => {
-    const task = uploadBytesResumable(fileRef, blob, {
-      contentType: blob.type || 'image/jpeg',
-      cacheControl: 'public, max-age=31536000',
-    });
-    task.on(
-      'state_changed',
-      undefined,
-      () => resolve(null),
-      async () => {
-        try {
-          const url = await getDownloadURL(task.snapshot.ref);
-          resolve(url);
-        } catch {
-          resolve(null);
-        }
-      }
-    );
-  });
+  try {
+    const ext = blob.type.includes('png') ? 'png' : blob.type.includes('webp') ? 'webp' : 'jpg';
+    const uploaded = await uploadSingleMediaToCloudflare(blob, `thumb_${Date.now()}.${ext}`, blob.type || 'image/jpeg');
+    return uploaded.mediaUrl;
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Uploads a user profile photo directly to Firebase Cloud Storage at
- * `profile_photos/{uid}/avatar_{ts}.{ext}` (matches storage.rules <= 5 MB image/*).
+ * Uploads a user profile photo directly to private Cloudflare R2 via `/api/v1/media/upload`.
  */
 export async function uploadProfilePhotoToCloudStorage(
   fileOrBlob: Blob,
@@ -433,7 +417,7 @@ export async function uploadProfilePhotoToCloudStorage(
   onProgress?: (percent: number) => void
 ): Promise<string> {
   if (!uid || isLegacyLocalProfileUid(uid)) {
-    throw new Error('Verified guest or account session is required to upload a profile photo.');
+    throw new Error('Verified guest session is required to upload a profile photo.');
   }
   const mime = resolveSafeImageMime(fileOrBlob);
   if (!mime.startsWith('image/')) {
@@ -444,64 +428,17 @@ export async function uploadProfilePhotoToCloudStorage(
   }
   const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
   const normalizedBlob = fileOrBlob.type === mime ? fileOrBlob : new Blob([fileOrBlob], { type: mime });
-  const storage = getFirebaseStorage();
-  if (storage && auth?.currentUser) {
-    const storagePath = `profile_photos/${uid}/avatar_${Date.now()}.${ext}`;
-    const fileRef = storageRef(storage, storagePath);
-    try {
-      return await new Promise<string>((resolve, reject) => {
-        const task = uploadBytesResumable(fileRef, normalizedBlob, {
-          contentType: mime,
-          cacheControl: 'public, max-age=3600',
-        });
-        task.on(
-          'state_changed',
-          (snap) => {
-            if (onProgress && snap.totalBytes > 0) {
-              onProgress(Math.min(99, Math.round((snap.bytesTransferred / snap.totalBytes) * 100)));
-            }
-          },
-          (err) => reject(err),
-          async () => {
-            try {
-              const url = await getDownloadURL(task.snapshot.ref);
-              onProgress?.(100);
-              resolve(url);
-            } catch (err) {
-              reject(err);
-            }
-          }
-        );
-      });
-    } catch (storageErr) {
-      const diag = await diagnoseFirebaseStorageFailure({
-        err: storageErr,
-        stage: 'profile_photo_upload',
-        uploadPath: storagePath,
-        mimeType: mime,
-        fileSize: normalizedBlob.size,
-      });
-      if (isStaticOrWorkerOrigin()) {
-        throw decorateStorageError(storageErr, diag);
-      }
-    }
-  } else if (isStaticOrWorkerOrigin()) {
-    throw new Error('Cloud Storage is not initialized or Firebase session is missing.');
-  }
-
-  // Express-backed origin fallback (authenticated with HMAC server guest or Firebase ID token)
-  const controller = new ChunkedUploadController();
-  const uploaded = await controller.uploadBlob(
+  const uploaded = await uploadSingleMediaToCloudflare(
     normalizedBlob,
     `avatar_${Date.now()}.${ext}`,
+    mime,
     { onProgress }
   );
-  return uploaded.videoUrl;
+  return uploaded.mediaUrl;
 }
 
 /**
- * Uploads a photo post directly to Firebase Cloud Storage under
- * `photo_posts/{uid}/{postId}_{index}.{ext}` (matches storage.rules <= 10 MB image/*).
+ * Uploads a single photo post directly to private Cloudflare R2.
  */
 export async function uploadPostPhotoToCloudStorage(
   fileOrBlob: Blob,
@@ -513,9 +450,12 @@ export async function uploadPostPhotoToCloudStorage(
   return uploadCarouselPhotoToCloudStorage(fileOrBlob, uid, postId, 0, onProgress, uploadController);
 }
 
+/**
+ * Uploads a photo carousel item directly to private Cloudflare R2.
+ */
 export async function uploadCarouselPhotoToCloudStorage(
   fileOrBlob: Blob,
-  uid: string,
+  _uid: string,
   postId: string,
   index: number,
   onProgress?: (percent: number) => void,
@@ -530,65 +470,32 @@ export async function uploadCarouselPhotoToCloudStorage(
   }
   const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
   const normalizedBlob = fileOrBlob.type === mime ? fileOrBlob : new Blob([fileOrBlob], { type: mime });
-  const storage = getFirebaseStorage();
-  if (storage && (auth?.currentUser || isStaticOrWorkerOrigin())) {
-    const storagePath = `photo_posts/${uid}/${postId}_${index}.${ext}`;
-    const fileRef = storageRef(storage, storagePath);
-    try {
-      return await new Promise<{ url: string; storagePath: string }>((resolve, reject) => {
-        const task = uploadBytesResumable(fileRef, normalizedBlob, {
-          contentType: mime,
-          cacheControl: 'public, max-age=31536000',
-        });
-        uploadController?.attachFirebaseTask?.(task);
-        task.on(
-          'state_changed',
-          (snap) => {
-            if (onProgress && snap.totalBytes > 0) {
-              onProgress(Math.min(99, Math.round((snap.bytesTransferred / snap.totalBytes) * 100)));
-            }
-          },
-          (err) => reject(err),
-          async () => {
-            try {
-              const url = await getDownloadURL(task.snapshot.ref);
-              onProgress?.(100);
-              resolve({ url, storagePath });
-            } catch (err) {
-              reject(err);
-            }
-          }
-        );
-      });
-    } catch (storageErr) {
-      uploadController?.detachFirebaseTask?.();
-      const diag = await diagnoseFirebaseStorageFailure({
-        err: storageErr,
-        stage: 'photo_post_upload',
-        uploadPath: storagePath,
-        mimeType: mime,
-        fileSize: normalizedBlob.size,
-      });
-      if (isStaticOrWorkerOrigin()) {
-        throw decorateStorageError(storageErr, diag);
-      }
-    }
-  }
-  if (!isStaticOrWorkerOrigin()) {
-    const controller = uploadController || new ChunkedUploadController();
-    const uploaded = await controller.uploadBlob(
+
+  if (uploadController) {
+    const uploaded = await uploadController.uploadBlob(
       normalizedBlob,
       `${postId}_${index}.${ext}`,
-      { onProgress }
+      { onProgress },
+      mime
     );
-    return { url: uploaded.videoUrl, storagePath: '' };
+    return { url: uploaded.mediaUrl, storagePath: uploaded.mediaId };
   }
-  throw new Error('Cloud Storage is not initialized.');
+
+  const uploaded = await uploadSingleMediaToCloudflare(
+    normalizedBlob,
+    `${postId}_${index}.${ext}`,
+    mime,
+    { onProgress }
+  );
+  return { url: uploaded.mediaUrl, storagePath: uploaded.mediaId };
 }
 
+/**
+ * Uploads a voice/audio post directly to private Cloudflare R2.
+ */
 export async function uploadAudioPostToCloudStorage(
   audioBlob: Blob,
-  uid: string,
+  _uid: string,
   postId: string,
   onProgress?: (percent: number) => void,
   uploadController?: ChunkedUploadController
@@ -613,62 +520,29 @@ export async function uploadAudioPostToCloudStorage(
             : 'webm';
   const uploadMime = cleanMime === 'video/webm' ? 'audio/webm' : cleanMime;
   const normalizedBlob = audioBlob.type === uploadMime ? audioBlob : new Blob([audioBlob], { type: uploadMime });
-  const storage = getFirebaseStorage();
-  if (storage && (auth?.currentUser || isStaticOrWorkerOrigin())) {
-    const storagePath = `audio_posts/${uid}/${postId}.${ext}`;
-    const fileRef = storageRef(storage, storagePath);
-    try {
-      return await new Promise<{ url: string; storagePath: string }>((resolve, reject) => {
-        const task = uploadBytesResumable(fileRef, normalizedBlob, {
-          contentType: uploadMime,
-          cacheControl: 'public, max-age=31536000',
-        });
-        uploadController?.attachFirebaseTask?.(task);
-        task.on(
-          'state_changed',
-          (snap) => {
-            if (onProgress && snap.totalBytes > 0) {
-              onProgress(Math.min(99, Math.round((snap.bytesTransferred / snap.totalBytes) * 100)));
-            }
-          },
-          (err) => reject(err),
-          async () => {
-            try {
-              const url = await getDownloadURL(task.snapshot.ref);
-              onProgress?.(100);
-              resolve({ url, storagePath });
-            } catch (err) {
-              reject(err);
-            }
-          }
-        );
-      });
-    } catch (storageErr) {
-      uploadController?.detachFirebaseTask?.();
-      const diag = await diagnoseFirebaseStorageFailure({
-        err: storageErr,
-        stage: 'audio_post_upload',
-        uploadPath: storagePath,
-        mimeType: uploadMime,
-        fileSize: normalizedBlob.size,
-      });
-      if (isStaticOrWorkerOrigin()) {
-        throw decorateStorageError(storageErr, diag);
-      }
-    }
-  }
-  if (!isStaticOrWorkerOrigin()) {
-    const controller = uploadController || new ChunkedUploadController();
-    const uploaded = await controller.uploadBlob(
+
+  if (uploadController) {
+    const uploaded = await uploadController.uploadBlob(
       normalizedBlob,
       `${postId}.${ext}`,
-      { onProgress }
+      { onProgress },
+      uploadMime
     );
-    return { url: uploaded.videoUrl, storagePath: '' };
+    return { url: uploaded.mediaUrl, storagePath: uploaded.mediaId };
   }
-  throw new Error('Cloud Storage is not initialized.');
+
+  const uploaded = await uploadSingleMediaToCloudflare(
+    normalizedBlob,
+    `${postId}.${ext}`,
+    uploadMime,
+    { onProgress }
+  );
+  return { url: uploaded.mediaUrl, storagePath: uploaded.mediaId };
 }
 
+/**
+ * Uploads a video directly to private Cloudflare R2 using resumable chunked/multipart upload.
+ */
 export async function uploadVideoToCloudStorage(
   videoBlob: Blob,
   uid: string,
@@ -677,65 +551,17 @@ export async function uploadVideoToCloudStorage(
   uploadController?: ChunkedUploadController,
   onStatusChange?: (status: 'uploading' | 'paused' | 'processing' | 'ready' | 'cancelled' | 'error') => void
 ): Promise<string> {
-  const storage = getFirebaseStorage();
-  if (!storage) {
-    throw new Error('Cloud Storage is not initialized. Please check Firebase configuration.');
-  }
-
   const storagePath = buildVlogStoragePath(uid, vlogId, videoBlob.type);
-  const fileRef = storageRef(storage, storagePath);
-
-  return new Promise<string>((resolve, reject) => {
-    const uploadTask = uploadBytesResumable(fileRef, videoBlob, {
-      contentType: videoBlob.type || 'video/mp4',
-      cacheControl: 'public, max-age=31536000',
-    });
-
-    uploadController?.attachFirebaseTask(uploadTask, onStatusChange);
-    onStatusChange?.('uploading');
-
-    uploadTask.on(
-      'state_changed',
-      (snapshot) => {
-        if (snapshot.state === 'paused') {
-          onStatusChange?.('paused');
-        } else if (snapshot.state === 'running') {
-          onStatusChange?.('uploading');
-        }
-        if (snapshot.totalBytes > 0 && onProgress) {
-          const pct = Math.max(1, Math.min(98, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 98)));
-          onProgress(pct);
-        }
-      },
-      async (error) => {
-        if (String(error?.code || '').includes('canceled') || uploadController?.isCancelled()) {
-          onStatusChange?.('cancelled');
-          reject(error);
-          return;
-        }
-        onStatusChange?.('error');
-        const diag = await diagnoseFirebaseStorageFailure({
-          err: error,
-          stage: 'video_upload',
-          uploadPath: storagePath,
-          mimeType: videoBlob.type || 'video/mp4',
-          fileSize: videoBlob.size,
-        });
-        reject(decorateStorageError(error, diag));
-      },
-      async () => {
-        try {
-          onStatusChange?.('processing');
-          const url = await getDownloadURL(uploadTask.snapshot.ref);
-          if (onProgress) onProgress(100);
-          resolve(url);
-        } catch (err) {
-          onStatusChange?.('error');
-          reject(err);
-        }
-      }
-    );
-  });
+  const fileName = storagePath.split('/').pop() || `${vlogId}.mp4`;
+  const mime = (videoBlob.type || 'video/mp4').split(';')[0].trim().toLowerCase();
+  const controller = uploadController || new ChunkedUploadController();
+  const uploaded = await controller.uploadBlob(
+    videoBlob,
+    fileName,
+    { onProgress, onStatusChange },
+    mime
+  );
+  return uploaded.mediaUrl;
 }
 
 /**
@@ -807,25 +633,14 @@ export async function submitVlog(data: {
     window.location.origin !== 'null';
 
   if (isRealBrowserOrigin) {
-    const authCheck = await ensureAuthenticatedFirebaseUser(data.uid, 'publish posts');
-    if (authCheck.ok && authCheck.user) {
-      effectiveUid = authCheck.user.uid;
-    } else if (!isStaticOrWorkerOrigin()) {
-      const serverGuest = await ensureGuestOrAuthenticatedSession();
-      if (serverGuest.ok && serverGuest.uid) {
-        effectiveUid = serverGuest.uid;
-      } else {
-        return {
-          success: false,
-          authRequired: true,
-          error: authCheck.error || serverGuest.error || 'Unable to establish a verified guest session for uploading right now.',
-        };
-      }
+    const guestSession = await ensureGuestOrAuthenticatedSession();
+    if (guestSession.ok && guestSession.uid) {
+      effectiveUid = guestSession.uid;
     } else {
       return {
         success: false,
         authRequired: true,
-        error: authCheck.error || 'Unable to establish a verified guest session for uploading right now.',
+        error: guestSession.error || 'Unable to establish a verified guest session for uploading right now.',
       };
     }
   }
@@ -1054,91 +869,34 @@ export async function submitVlog(data: {
       mimeType: uploadBlob.type || 'video/mp4',
     });
 
-    const staticOrigin = isStaticOrWorkerOrigin();
-    let storageErr: any = null;
-
-    // 1. Primary path: Firebase Cloud Storage resumable upload (with 1 auto token-refresh retry)
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        if (attempt === 1) {
-          await getFreshFirebaseIdToken(true);
-        } else if (isRealBrowserOrigin && auth?.currentUser) {
-          await getFreshFirebaseIdToken(false);
-        }
-
-        cloudVideoUrl = await uploadVideoToCloudStorage(
-          uploadBlob,
-          effectiveUid,
-          vlogId,
-          data.onUploadProgress,
-          data.uploadController,
-          data.onUploadStatusChange
-        );
-        uploadedStoragePath = buildVlogStoragePath(effectiveUid, vlogId, uploadBlob.type);
-        data.onUploadStatusChange?.('processing');
-        safeLog('Upload', 'info', 'video_storage_uploaded', { vlogId });
-        storageErr = null;
-        break;
-      } catch (err: any) {
-        storageErr = err;
-        const code = String(err?.code || '');
-        if (
-          code === 'storage/canceled' ||
-          String(err?.message || '').toLowerCase().includes('cancelled') ||
-          data.uploadController?.isCancelled()
-        ) {
-          return { success: false, vlogId, error: 'Upload cancelled.' };
-        }
-        const canRetryAuth =
-          attempt === 0 &&
-          (code === 'storage/unauthorized' || code === 'storage/unauthenticated') &&
-          Boolean(auth?.currentUser);
-        if (!canRetryAuth) break;
-      }
-    }
-
-    // 2. Fallback to Express chunked upload ONLY on non-static/non-Worker origins when Storage failed
-    if (!cloudVideoUrl && !staticOrigin) {
-      try {
-        const controller = data.uploadController || new ChunkedUploadController();
-        const serverUpload = await controller.uploadBlob(uploadBlob, uploadFileName, {
+    try {
+      const controller = data.uploadController || new ChunkedUploadController();
+      const serverUpload = await controller.uploadBlob(
+        uploadBlob,
+        uploadFileName,
+        {
           onProgress: (pct) => data.onUploadProgress?.(pct),
           onStatusChange: (st) => data.onUploadStatusChange?.(st),
-        });
-        const origin = typeof window !== 'undefined' ? window.location?.origin || '' : '';
-        cloudVideoUrl =
-          serverUpload.videoUrl.startsWith('/') && origin.startsWith('https://')
-            ? `${origin}${serverUpload.videoUrl}`
-            : serverUpload.videoUrl;
-        serverMediaId = serverUpload.mediaId;
-        safeLog('Upload', 'info', 'video_server_chunk_uploaded', { vlogId });
-      } catch (chunkErr: any) {
-        if (
-          String(chunkErr?.message || '').toLowerCase().includes('cancelled') ||
-          data.uploadController?.isCancelled()
-        ) {
-          return { success: false, vlogId, error: 'Upload cancelled.' };
-        }
-        // Surface the authentic primary Storage error rather than masking it with Express 401/404
-        const primaryError = storageErr || chunkErr;
-        const primaryCode = String(primaryError?.code || '');
-        safeLog('Upload', 'error', 'video_upload_failed', { vlogId, code: primaryCode });
-        return {
-          success: false,
-          vlogId,
-          authRequired:
-            primaryCode === 'storage/unauthorized' || primaryCode === 'storage/unauthenticated',
-          error: formatUploadFailureMessage(primaryError),
-        };
+        },
+        (uploadBlob.type || 'video/mp4').split(';')[0].trim().toLowerCase()
+      );
+      cloudVideoUrl = serverUpload.mediaUrl;
+      serverMediaId = serverUpload.mediaId;
+      uploadedStoragePath = serverUpload.mediaId;
+      data.onUploadStatusChange?.('processing');
+      safeLog('Upload', 'info', 'video_r2_uploaded', { vlogId, mediaId: serverMediaId });
+    } catch (uploadErr: any) {
+      if (
+        String(uploadErr?.message || '').toLowerCase().includes('cancelled') ||
+        data.uploadController?.isCancelled()
+      ) {
+        return { success: false, vlogId, error: 'Upload cancelled.' };
       }
-    } else if (!cloudVideoUrl && storageErr) {
-      const code = String(storageErr?.code || '');
-      safeLog('Upload', 'error', 'video_storage_upload_failed', { vlogId, code });
+      safeLog('Upload', 'error', 'video_upload_failed', { vlogId });
       return {
         success: false,
         vlogId,
-        authRequired: code === 'storage/unauthorized' || code === 'storage/unauthenticated',
-        error: formatUploadFailureMessage(storageErr),
+        error: formatUploadFailureMessage(uploadErr),
       };
     }
 
@@ -1159,16 +917,8 @@ export async function submitVlog(data: {
     } catch {}
   }
   if (thumbnail && thumbnail.startsWith('data:image/')) {
-    if (!isStaticOrWorkerOrigin()) {
-      const serverThumb = await uploadThumbnailToServer(thumbnail).catch(() => null);
-      if (serverThumb) thumbnail = serverThumb;
-    }
-    if (thumbnail.startsWith('data:image/')) {
-      const storageThumb = await uploadThumbnailToCloudStorage(thumbnail, effectiveUid, vlogId).catch(
-        () => null
-      );
-      if (storageThumb) thumbnail = storageThumb;
-    }
+    const serverThumb = await uploadThumbnailToCloudStorage(thumbnail, effectiveUid, vlogId).catch(() => null);
+    if (serverThumb) thumbnail = serverThumb;
   }
   if (!thumbnail) {
     if (hasYouTube) {
@@ -1267,132 +1017,29 @@ export async function submitVlog(data: {
     createdAt: new Date().toISOString(),
   };
 
+  // Persist directly to Cloudflare D1 via POST /api/v1/vlogs (idempotent, server-verified ownership)
   let persistedRemote = false;
-  if (!isStaticOrWorkerOrigin()) {
-    const serverPost = await apiFetch<{ vlog: VlogItem }>('/api/v1/vlogs', {
-      method: 'POST',
-      requireAuth: true,
-      body: JSON.stringify(newVlog),
-    });
-    if (serverPost.ok && serverPost.data?.vlog) {
-      persistedRemote = true;
-    }
+  let lastApiErr: string | undefined;
+  const serverPost = await apiFetch<{ vlog: VlogItem; duplicate?: boolean }>('/api/v1/vlogs', {
+    method: 'POST',
+    requireAuth: true,
+    body: JSON.stringify(newVlog),
+  });
+  if (serverPost.ok && serverPost.data?.vlog) {
+    persistedRemote = true;
+    Object.assign(newVlog, serverPost.data.vlog);
+  } else {
+    lastApiErr = serverPost.error;
   }
 
-  const db = getFirestoreDB();
-  if (db) {
-    const docRef = doc(db, 'vlogs', vlogId);
-    const firestorePayload: Record<string, any> = {
-      id: newVlog.id,
-      uid: newVlog.uid,
-      creatorName: newVlog.creatorName,
-      creatorPhotoURL: newVlog.creatorPhotoURL || '',
-      title: newVlog.title,
-      description: newVlog.description,
-      category: newVlog.category,
-      hashtags: cleanHashtags,
-      videoType: newVlog.videoType,
-      thumbnail: newVlog.thumbnail,
-      status: newVlog.status,
-      visibility: newVlog.visibility,
-      commentPrivacy: newVlog.commentPrivacy,
-      processingStatus: 'ready',
-      reportCount: 0,
-      likeCount: 0,
-      commentCount: 0,
-      viewCount: 0,
-      isShort: Boolean(newVlog.isShort),
-      createdAt: newVlog.createdAt,
-      createdAtServer: serverTimestamp(),
-    };
-    if (cloudVideoUrl && cloudVideoUrl.startsWith('https://')) {
-      firestorePayload.videoUrl = cloudVideoUrl;
-    }
-    if (newVlog.mediaKind) {
-      firestorePayload.mediaKind = newVlog.mediaKind;
-    }
-    if (uploadedPhotoUrls && uploadedPhotoUrls.length > 0 && uploadedPhotoUrls.every((u) => u.startsWith('https://'))) {
-      firestorePayload.photoUrls = uploadedPhotoUrls;
-    }
-    if (uploadedAudioUrl && uploadedAudioUrl.startsWith('https://')) {
-      firestorePayload.audioUrl = uploadedAudioUrl;
-    }
-    if (newVlog.audioDuration) {
-      firestorePayload.audioDuration = newVlog.audioDuration;
-    }
-    if (typeof newVlog.videoVolume === 'number') {
-      firestorePayload.videoVolume = newVlog.videoVolume;
-    }
-    if (typeof newVlog.voiceVolume === 'number') {
-      firestorePayload.voiceVolume = newVlog.voiceVolume;
-    }
-    if (uploadedStoragePath) {
-      firestorePayload.storagePath = uploadedStoragePath;
-    }
-    if (newVlog.entertainmentCategory) {
-      firestorePayload.entertainmentCategory = newVlog.entertainmentCategory;
-    }
-    if (hasYouTube) firestorePayload.videoId = cleanVideoId;
-    if (newVlog.duration) firestorePayload.duration = newVlog.duration;
-    if (typeof newVlog.fileSizeMb === 'number') firestorePayload.fileSizeMb = newVlog.fileSizeMb;
-    if (newVlog.captionsText) firestorePayload.captionsText = newVlog.captionsText;
-
-    if (
-      firestorePayload.videoUrl ||
-      firestorePayload.videoId ||
-      firestorePayload.audioUrl ||
-      (Array.isArray(firestorePayload.photoUrls) && firestorePayload.photoUrls.length > 0)
-    ) {
-      let lastFsErr: any = null;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        try {
-          if (attempt === 1) {
-            await getFreshFirebaseIdToken(true);
-          }
-          await setDoc(docRef, firestorePayload);
-          persistedRemote = true;
-          lastFsErr = null;
-          break;
-        } catch (err: any) {
-          lastFsErr = err;
-          const code = String(err?.code || '');
-          const retryable =
-            attempt === 0 &&
-            (code === 'permission-denied' || code === 'unauthenticated') &&
-            Boolean(auth?.currentUser);
-          if (!retryable) break;
-        }
-      }
-
-      if (!persistedRemote && lastFsErr) {
-        if (isQuotaOrResourceExhausted(lastFsErr)) notifyServerBusy();
-        const errCode = String(lastFsErr?.code || '');
-        const isAuthPermErr = errCode === 'permission-denied' || errCode === 'unauthenticated';
-        if (isAuthPermErr && uploadedStoragePath) {
-          const storage = getFirebaseStorage();
-          if (storage) {
-            await deleteObject(storageRef(storage, uploadedStoragePath)).catch(() => {});
-          }
-          uploadedStoragePath = null;
-          cloudVideoUrl = undefined;
-        }
-        return {
-          success: false,
-          vlogId,
-          uploadedVideoUrl: cloudVideoUrl,
-          storagePath: uploadedStoragePath || undefined,
-          authRequired: isAuthPermErr,
-          error: formatUploadFailureMessage(lastFsErr),
-        };
-      }
-    }
-  } else if (!persistedRemote) {
+  if (!persistedRemote) {
     return {
       success: false,
       vlogId,
       uploadedVideoUrl: cloudVideoUrl,
       storagePath: uploadedStoragePath || undefined,
-      error: 'Database is not available. Please check your connection and tap Retry Upload.',
+      authRequired: serverPost.status === 401,
+      error: lastApiErr || 'Unable to save post to Cloudflare D1. Please check your connection and tap Retry Upload.',
     };
   }
 
@@ -1490,8 +1137,8 @@ export async function toggleVlogLike(
         localStorage.removeItem(FEED_CACHE_TIME_KEY);
       }
 
-      // Best-effort sync to Express server ONLY on Express server origins
-      if (!isStaticOrWorkerOrigin()) {
+      // Sync like toggle directly to Cloudflare D1 API
+      if (true) {
         void apiFetch(`/api/v1/vlogs/${encodeURIComponent(vlogId)}/like`, {
           method: 'POST',
           requireAuth: true,
@@ -1511,7 +1158,7 @@ export async function toggleVlogLike(
   // Fallback for Express-hosted vlogs, curated seed vlogs, and Watch catalog videos
   if (firestoreMissingOrUnavailable) {
     const mirrorMatch = getLocalMirrorVlogs().find((v) => v.id === vlogId);
-    if (!isStaticOrWorkerOrigin()) {
+    if (true) {
       const serverRes = await apiFetch<{ liked: boolean; likeCount: number }>(
         `/api/v1/vlogs/${encodeURIComponent(vlogId)}/like`,
         {
@@ -1596,7 +1243,7 @@ export async function fetchVlogLikeCounts(
   const isSignedIn = Boolean(uid && uid !== 'guest');
 
   const [serverRes] = await Promise.all([
-    !isStaticOrWorkerOrigin()
+    true
       ? apiFetch<{ likedIds: string[]; counts: Record<string, number> }>(
           `/api/v1/vlogs/likes?ids=${encodeURIComponent(cleanIds.join(','))}`
         )
@@ -1746,7 +1393,7 @@ export async function fetchApprovedVlogsPage(options?: {
 
   // Also merge Express backend public vlogs cleanly when hosted on Express
   if (!cursorCreatedAt) {
-    if (!isStaticOrWorkerOrigin()) {
+    if (true) {
       const serverFeed = await apiFetch<{ vlogs: VlogItem[] }>(`/api/v1/vlogs?limit=${pageSize}`);
       if (serverFeed.ok && Array.isArray(serverFeed.data?.vlogs)) {
         const existingIds = new Set(fetched.map((v) => v.id));
@@ -2539,8 +2186,8 @@ export async function addVlogComment(params: {
     reportCount: 0,
   };
 
-  // Fire optional backend comment sync on Express origins
-  if (!isStaticOrWorkerOrigin()) {
+  // Sync comment directly to Cloudflare D1 API (enqueues Queue notification)
+  if (true) {
     await apiFetch(`/api/v1/vlogs/${encodeURIComponent(vlogId)}/comments`, {
       method: 'POST',
       requireAuth: true,
@@ -2887,7 +2534,7 @@ export function toggleFollowCreator(
     } catch {}
   }
 
-  if (uid && uid !== 'guest' && !isStaticOrWorkerOrigin()) {
+  if (uid && uid !== 'guest') {
     void apiFetch(`/api/v1/channels/${encodeURIComponent(creatorKey)}/follow`, {
       method: 'POST',
       requireAuth: true,
@@ -2995,7 +2642,7 @@ export async function updateOwnerVlogDetails(params: {
     return { success: false, error: 'Only the creator who published this video can edit it.' };
   }
 
-  const remoteRes = !isStaticOrWorkerOrigin()
+  const remoteRes = true
     ? await apiFetch<{ vlog: VlogItem }>(`/api/v1/vlogs/${encodeURIComponent(vlogId)}`, {
         method: 'PATCH',
         requireAuth: true,
@@ -3075,7 +2722,7 @@ export async function deleteOwnerVlog(params: {
     return { success: false, error: 'Only the creator who published this video can delete it.' };
   }
 
-  const serverDel = !isStaticOrWorkerOrigin()
+  const serverDel = true
     ? await apiFetch(`/api/v1/vlogs/${encodeURIComponent(vlogId)}`, {
         method: 'DELETE',
         requireAuth: true,
@@ -3110,7 +2757,7 @@ export async function getCreatorChannelProfile(
   fallbackName?: string,
   fallbackPhoto?: string
 ): Promise<{ channel: CreatorChannelProfile; videos: VlogItem[] }> {
-  if (!isStaticOrWorkerOrigin()) {
+  if (true) {
     const res = await apiFetch<{ channel: CreatorChannelProfile; videos: VlogItem[] }>(
       `/api/v1/channels/${encodeURIComponent(creatorUid)}`
     );
@@ -3158,7 +2805,7 @@ export async function updateCreatorChannelProfile(
   const safety = checkVlogContentSafety(updates.channelName || '', updates.bio || '');
   if (!safety.isSafe) return { success: false, error: safety.flaggedReason };
 
-  const res = !isStaticOrWorkerOrigin()
+  const res = true
     ? await apiFetch<{ channel: CreatorChannelProfile }>(`/api/v1/channels/${encodeURIComponent(uid)}`, {
         method: 'PUT',
         requireAuth: true,
@@ -3197,7 +2844,7 @@ export async function fetchSocialNotifications(): Promise<{
   notifications: PlatformNotificationItem[];
   unreadCount: number;
 }> {
-  if (!isStaticOrWorkerOrigin()) {
+  if (true) {
     const res = await apiFetch<{ notifications: PlatformNotificationItem[]; unreadCount: number }>(
       '/api/v1/notifications',
       { requireAuth: true }
@@ -3208,7 +2855,6 @@ export async function fetchSocialNotifications(): Promise<{
 }
 
 export async function markSocialNotificationsRead(): Promise<void> {
-  if (isStaticOrWorkerOrigin()) return;
   await apiFetch('/api/v1/notifications/read', {
     method: 'POST',
     requireAuth: true,
@@ -3229,7 +2875,7 @@ export async function submitCopyrightComplaint(params: {
     return { success: false, error: 'Please describe the original copyrighted work (at least 10 characters).' };
   }
 
-  const res = !isStaticOrWorkerOrigin()
+  const res = true
     ? await apiFetch<{ claim: CopyrightComplaintRecord }>('/api/v1/safety/copyright', {
         method: 'POST',
         requireAuth: true,
@@ -3274,7 +2920,7 @@ export async function submitContentAppeal(params: {
     return { success: false, error: 'Please explain why this video complies with Community Guidelines (min 10 chars).' };
   }
 
-  const res = !isStaticOrWorkerOrigin()
+  const res = true
     ? await apiFetch<{ appeal: ContentAppealRecord }>('/api/v1/safety/appeal', {
         method: 'POST',
         requireAuth: true,
@@ -3326,7 +2972,7 @@ export function unblockCreator(creatorUid: string): string[] {
   try {
     localStorage.setItem(BLOCKED_CREATORS_KEY, JSON.stringify(next));
   } catch {}
-  if (!isStaticOrWorkerOrigin()) {
+  if (true) {
     void apiFetch(`/api/v1/safety/block/${encodeURIComponent(creatorUid)}`, {
       method: 'DELETE',
       requireAuth: true,
@@ -3433,7 +3079,7 @@ export async function toggleCommentLike(
   uid?: string | null
 ): Promise<{ liked: boolean; likeCount: number }> {
   const safeUid = uid || 'guest';
-  if (uid && uid !== 'guest' && !isStaticOrWorkerOrigin()) {
+  if (uid && uid !== 'guest') {
     const res = await apiFetch<{ liked: boolean; likeCount: number }>(
       `/api/v1/vlogs/${encodeURIComponent(vlogId)}/comments/${encodeURIComponent(commentId)}/like`,
       { method: 'POST', requireAuth: true }
@@ -3459,7 +3105,7 @@ export async function toggleCommentLike(
 }
 
 export async function incrementVlogShare(vlogId: string): Promise<number> {
-  if (!isStaticOrWorkerOrigin()) {
+  if (true) {
     const res = await apiFetch<{ shareCount: number }>(`/api/v1/vlogs/${encodeURIComponent(vlogId)}/share`, {
       method: 'POST',
     });
@@ -3489,7 +3135,7 @@ export interface PlatformAnnouncement {
 }
 
 export async function fetchPlatformAnnouncements(): Promise<PlatformAnnouncement[]> {
-  if (!isStaticOrWorkerOrigin()) {
+  if (true) {
     const res = await apiFetch<{ announcements: PlatformAnnouncement[] }>('/api/v1/announcements');
     if (res.ok && Array.isArray(res.data?.announcements)) {
       return res.data.announcements;
@@ -3510,7 +3156,7 @@ export async function adminPublishAnnouncement(params: {
   message: string;
   badge?: string;
 }): Promise<{ ok: boolean; announcement?: PlatformAnnouncement; error?: string }> {
-  const res = !isStaticOrWorkerOrigin()
+  const res = true
     ? await apiFetch<{ announcement: PlatformAnnouncement }>('/api/v1/admin/announcements', {
         method: 'POST',
         requireAuth: true,
@@ -3540,7 +3186,6 @@ export async function adminPublishAnnouncement(params: {
 }
 
 export async function adminToggleCreatorVerification(uid: string, verified: boolean): Promise<boolean> {
-  if (isStaticOrWorkerOrigin()) return false;
   const res = await apiFetch(`/api/v1/channels/${encodeURIComponent(uid)}/verify`, {
     method: 'POST',
     requireAuth: true,
@@ -3559,7 +3204,7 @@ export async function adminUpdateEntertainmentVlog(
     status?: 'approved' | 'pending' | 'rejected' | 'removed';
   }
 ): Promise<boolean> {
-  const res = !isStaticOrWorkerOrigin()
+  const res = true
     ? await apiFetch(`/api/v1/admin/vlogs/${encodeURIComponent(vlogId)}`, {
         method: 'PATCH',
         requireAuth: true,

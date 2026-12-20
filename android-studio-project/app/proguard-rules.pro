@@ -31,6 +31,8 @@
 -keep class com.joyearn.rewards.learning.NativeCameraActivity { *; }
 -keep class com.joyearn.rewards.learning.JoyEarnWebChromeClient { *; }
 -keep class com.joyearn.rewards.learning.JoyEarnWebChromeClient$* { *; }
+-keep class com.joyearn.rewards.learning.JoyEarnPushBridge { *; }
+-keep class com.joyearn.rewards.learning.JoyEarnNotificationHelper { *; }
 
 # Preserve CameraX & Camera2 implementation classes under R8
 -keep class androidx.camera.** { *; }

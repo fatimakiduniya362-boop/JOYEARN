@@ -124,6 +124,24 @@ export interface CarRaceState {
 
 const SEGMENT_LENGTH_METERS = 10;
 
+/**
+ * Shared track & car geometry constants (single source of truth for physics & renderer).
+ * Normalized lateral space maps directly onto painted road width via `row.halfW * ROAD_USABLE_HALF_WIDTH_RATIO`.
+ * Painted dashed lane dividers sit at -0.34 and +0.34, forming 3 clean lanes.
+ */
+export const ROAD_USABLE_HALF_WIDTH_RATIO = 0.85;
+export const CAR_LANES: readonly number[] = [-0.62, 0.0, 0.62];
+export const RIVAL_RENDER_WIDTH_NORM = 0.40;
+export const RIVAL_MAX_ABS_X = 0.78;
+export const PLAYER_MAX_ABS_X = 0.89;
+export const RIVAL_MIN_LATERAL_GAP = 0.46;
+export const PLAYER_RIVAL_MIN_LATERAL_GAP = 0.48;
+export const MIN_CAR_LONGITUDINAL_GAP_METERS = 14.0;
+export const HARD_CAR_LONGITUDINAL_GAP_METERS = 10.5;
+export const LANE_CHANGE_CLEAR_LONGITUDINAL_METERS = 22.0;
+export const LANE_CHANGE_CLEAR_LATERAL_GAP = 0.50;
+export const RIVAL_LOOKAHEAD_METERS = 30.0;
+
 export function getLevelConfig(level: number): RacingLevelConfig {
   const idx = Math.max(0, Math.min(CAR_RACING_LEVELS.length - 1, Math.floor(level)));
   return CAR_RACING_LEVELS[idx];
@@ -218,7 +236,8 @@ export function createInitialCarRaceState(levelIndex: number): CarRaceState {
 
   // Exact visual & leaderboard lineup matching reference image:
   // 1 TurboMax, 2 SpeedRider, 3 You (red), 4 RacerPro, 5 NitroKing, 6 FastLane
-  // Starting positions cleanly separate Blue right-ahead, Yellow left-ahead, and Red foreground
+  // Starting positions cleanly separated across 3 lanes with >= 14m longitudinal gap:
+  // 1 TurboMax, 2 SpeedRider, 3 You (red), 4 RacerPro, 5 NitroKing, 6 FastLane
   const rivals: RivalCar[] = [
     {
       id: 'turbomax',
@@ -227,8 +246,8 @@ export function createInitialCarRaceState(levelIndex: number): CarRaceState {
       accentColor: '#38bdf8',
       hasSpoiler: true,
       plateLabel: 'TURBO',
-      x: 0.44,
-      targetX: 0.44,
+      x: 0.62,
+      targetX: 0.62,
       distance: 112,
       speedKmh: 162 * p,
       baseSpeedKmh: 194 * p,
@@ -242,8 +261,8 @@ export function createInitialCarRaceState(levelIndex: number): CarRaceState {
       accentColor: '#111827',
       hasSpoiler: true,
       plateLabel: 'SPEED',
-      x: -0.58,
-      targetX: -0.52,
+      x: -0.62,
+      targetX: -0.62,
       distance: 84,
       speedKmh: 158 * p,
       baseSpeedKmh: 186 * p,
@@ -257,8 +276,8 @@ export function createInitialCarRaceState(levelIndex: number): CarRaceState {
       accentColor: '#d4a359',
       hasSpoiler: false,
       plateLabel: 'RACER',
-      x: -0.14,
-      targetX: -0.14,
+      x: -0.62,
+      targetX: -0.62,
       distance: 32,
       speedKmh: 152 * p,
       baseSpeedKmh: 180 * p,
@@ -272,8 +291,8 @@ export function createInitialCarRaceState(levelIndex: number): CarRaceState {
       accentColor: '#ecfdf5',
       hasSpoiler: true,
       plateLabel: 'NITRO',
-      x: 0.44,
-      targetX: 0.35,
+      x: 0.62,
+      targetX: 0.62,
       distance: 18,
       speedKmh: 140 * p,
       baseSpeedKmh: 173 * p,
@@ -287,9 +306,9 @@ export function createInitialCarRaceState(levelIndex: number): CarRaceState {
       accentColor: '#fff7ed',
       hasSpoiler: false,
       plateLabel: 'FAST',
-      x: -0.46,
-      targetX: -0.36,
-      distance: 10,
+      x: 0.0,
+      targetX: 0.0,
+      distance: 4,
       speedKmh: 136 * p,
       baseSpeedKmh: 168 * p,
       laneChangeTimer: 2.8,
@@ -308,7 +327,7 @@ export function createInitialCarRaceState(levelIndex: number): CarRaceState {
     segments,
     segmentLengthMeters: SEGMENT_LENGTH_METERS,
     player: {
-      x: 0.02,
+      x: 0.0,
       distance: playerDist,
       speedKmh: 142,
       steerInput: 0,
@@ -342,6 +361,66 @@ export function createInitialCarRaceState(levelIndex: number): CarRaceState {
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
+}
+
+interface TrafficActor {
+  distance: number;
+  x: number;
+  speedKmh: number;
+}
+
+function isLaneClear(
+  candidateX: number,
+  currentX: number,
+  selfDist: number,
+  others: TrafficActor[],
+  longitudinalClearance = LANE_CHANGE_CLEAR_LONGITUDINAL_METERS,
+  lateralClearance = LANE_CHANGE_CLEAR_LATERAL_GAP
+): boolean {
+  const minSweepX = Math.min(currentX, candidateX) - 0.08;
+  const maxSweepX = Math.max(currentX, candidateX) + 0.08;
+  for (let i = 0; i < others.length; i++) {
+    const other = others[i];
+    const absDz = Math.abs(other.distance - selfDist);
+    // Reject if target lane is occupied anywhere in safety envelope
+    if (absDz < longitudinalClearance && Math.abs(other.x - candidateX) < lateralClearance) {
+      return false;
+    }
+    // Reject if another car is right beside us inside the swept lateral transition path
+    if (absDz < HARD_CAR_LONGITUDINAL_GAP_METERS && other.x >= minSweepX && other.x <= maxSweepX) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function separatePairLaterally(
+  aX: number,
+  aMin: number,
+  aMax: number,
+  bX: number,
+  bMin: number,
+  bMax: number,
+  minGap: number,
+  aWeight = 0.5
+): [number, number, boolean] {
+  const dx = bX - aX;
+  const absDx = Math.abs(dx);
+  if (absDx >= minGap) return [aX, bX, true];
+
+  const need = minGap - absDx;
+  const dir = dx === 0 ? (aX >= 0 ? -1 : 1) : Math.sign(dx);
+  let nextA = clamp(aX - dir * need * aWeight, aMin, aMax);
+  let nextB = clamp(bX + dir * need * (1 - aWeight), bMin, bMax);
+
+  // If one car hits a guardrail, shift remaining separation onto the other car
+  const achieved = Math.abs(nextB - nextA);
+  if (achieved < minGap) {
+    const remain = minGap - achieved;
+    nextA = clamp(nextA - dir * remain, aMin, aMax);
+    nextB = clamp(nextB + dir * Math.max(0, minGap - Math.abs(nextB - nextA)), bMin, bMax);
+  }
+  return [nextA, nextB, Math.abs(nextB - nextA) >= minGap - 1e-4];
 }
 
 export function stepCarRaceState(
@@ -508,63 +587,277 @@ export function stepCarRaceState(
     }
   }
 
-  // 6. Rival AI racing simulation
-  for (let i = 0; i < next.rivals.length; i++) {
+  // 6. Rival AI racing simulation (processed front-to-back with spacing & safe lane changes)
+  const rivalOrder = next.rivals.map((_, idx) => idx);
+  rivalOrder.sort((a, b) => next.rivals[b].distance - next.rivals[a].distance);
+
+  for (let oi = 0; oi < rivalOrder.length; oi++) {
+    const i = rivalOrder[oi];
     const r = next.rivals[i];
     const rSample = sampleTrackAt(next.segments, r.distance);
     const curveSlowdown = Math.max(0.84, 1 - Math.abs(rSample.curve) * 0.11);
 
-    // Subtle rubber-banding keeps pack competitive without feeling unfair
+    // Collect all other vehicles (other rivals + player) for traffic awareness
+    const others: TrafficActor[] = [
+      { distance: pl.distance, x: pl.x, speedKmh: pl.speedKmh },
+    ];
+    for (let j = 0; j < next.rivals.length; j++) {
+      if (j === i) continue;
+      const other = next.rivals[j];
+      others.push({ distance: other.distance, x: other.x, speedKmh: other.speedKmh });
+    }
+
+    // Subtle rubber-banding keeps pack competitive without collapsing cars together
     const gap = pl.distance - r.distance;
     const catchupBoost = clamp(gap * 0.14, -14, 22);
-    const desiredKmh = r.baseSpeedKmh * curveSlowdown + catchupBoost;
-    r.speedKmh += (desiredKmh - r.speedKmh) * Math.min(1, dt * 2.2);
+    let desiredKmh = r.baseSpeedKmh * curveSlowdown + catchupBoost;
+
+    // Detect nearest blocker ahead in current lane (or target lane while merging)
+    let blocker: TrafficActor | null = null;
+    let blockerDz = Infinity;
+    for (let k = 0; k < others.length; k++) {
+      const o = others[k];
+      const dz = o.distance - r.distance;
+      if (dz <= 0 || dz > RIVAL_LOOKAHEAD_METERS) continue;
+      const sameCurrent = Math.abs(o.x - r.x) < RIVAL_MIN_LATERAL_GAP;
+      const sameTarget = Math.abs(o.x - r.targetX) < RIVAL_MIN_LATERAL_GAP;
+      if ((sameCurrent || sameTarget) && dz < blockerDz) {
+        blocker = o;
+        blockerDz = dz;
+      }
+    }
+
+    // Cancel an unsafe lane change if target lane became occupied
+    if (
+      Math.abs(r.targetX - r.x) > 0.08 &&
+      !isLaneClear(r.targetX, r.x, r.distance, others, HARD_CAR_LONGITUDINAL_GAP_METERS + 4, RIVAL_MIN_LATERAL_GAP)
+    ) {
+      let nearestLane = CAR_LANES[0];
+      let bestDist = Infinity;
+      for (const lane of CAR_LANES) {
+        const d = Math.abs(lane - r.x);
+        if (d < bestDist) {
+          bestDist = d;
+          nearestLane = lane;
+        }
+      }
+      r.targetX = nearestLane;
+    }
+
+    // Check if a faster player is directly behind in the same lane (yield smoothly if clear)
+    const playerClosingBehind =
+      pl.distance < r.distance &&
+      r.distance - pl.distance < 26 &&
+      Math.abs(pl.x - r.x) < PLAYER_RIVAL_MIN_LATERAL_GAP &&
+      pl.speedKmh > r.speedKmh + 8;
+
+    r.laneChangeTimer -= dt;
+    const needsOvertake =
+      blocker !== null &&
+      blockerDz < 24 &&
+      (r.speedKmh > blocker.speedKmh + 3 || desiredKmh > blocker.speedKmh + 4);
+
+    if (r.laneChangeTimer <= 0 || needsOvertake || playerClosingBehind) {
+      const safeLanes = CAR_LANES.filter(
+        (lane) =>
+          Math.abs(lane - r.x) > 0.12 &&
+          isLaneClear(lane, r.x, r.distance, others)
+      );
+      if (safeLanes.length > 0) {
+        // Choose closest unobstructed lane deterministically so transitions stay smooth
+        safeLanes.sort((a, b) => Math.abs(a - r.x) - Math.abs(b - r.x));
+        if (needsOvertake || playerClosingBehind) {
+          r.targetX = safeLanes[0];
+          r.laneChangeTimer = 1.4;
+        } else {
+          const pick = safeLanes[(Math.floor(next.elapsedSec * 2) + i) % safeLanes.length];
+          r.targetX = pick;
+          r.laneChangeTimer = 1.9 + ((i * 7 + Math.floor(next.elapsedSec)) % 4) * 0.45;
+        }
+      } else {
+        r.laneChangeTimer = needsOvertake ? 0.45 : 0.9;
+      }
+    }
+
+    // Following-distance speed control prevents rear-end stacking into blocker
+    if (blocker !== null) {
+      if (blockerDz <= MIN_CAR_LONGITUDINAL_GAP_METERS + 2.0) {
+        desiredKmh = Math.min(desiredKmh, Math.max(40, blocker.speedKmh - 6));
+      } else {
+        const blend = (blockerDz - (MIN_CAR_LONGITUDINAL_GAP_METERS + 2.0)) /
+          Math.max(1, RIVAL_LOOKAHEAD_METERS - (MIN_CAR_LONGITUDINAL_GAP_METERS + 2.0));
+        const safeCap = blocker.speedKmh + (desiredKmh - blocker.speedKmh) * clamp(blend, 0, 1);
+        desiredKmh = Math.min(desiredKmh, safeCap);
+      }
+    }
+
+    r.speedKmh += (desiredKmh - r.speedKmh) * Math.min(1, dt * (blocker && blockerDz < MIN_CAR_LONGITUDINAL_GAP_METERS + 4 ? 5.2 : 2.2));
+    r.speedKmh = Math.max(35, Math.min(265, r.speedKmh));
     r.distance += (r.speedKmh / 3.6) * dt;
     r.wheelPhase = (r.wheelPhase + (r.speedKmh / 3.6) * dt * 0.38) % (Math.PI * 2);
 
-    r.laneChangeTimer -= dt;
-    if (r.laneChangeTimer <= 0) {
-      r.laneChangeTimer = 1.6 + ((i * 7 + Math.floor(next.elapsedSec)) % 5) * 0.45;
-      const lanes = [-0.56, -0.2, 0.2, 0.56];
-      const nextLane = lanes[(Math.floor(next.elapsedSec * 3) + i) % lanes.length];
-      r.targetX = nextLane;
-    }
-    r.x += (r.targetX - r.x) * Math.min(1, dt * 1.8);
-    r.x = clamp(r.x, -0.78, 0.78);
-  }
-
-  // 7. Player vs Rival collision detection & response
-  for (let i = 0; i < next.rivals.length; i++) {
-    const r = next.rivals[i];
-    const dz = r.distance - pl.distance;
-    const dx = r.x - pl.x;
-    if (Math.abs(dz) < 7.5 && Math.abs(dx) < 0.33) {
-      const pushDir = dx === 0 ? (pl.x > 0 ? -1 : 1) : -Math.sign(dx);
-      pl.x = clamp(pl.x + pushDir * 0.08, -0.88, 0.88);
-      r.x = clamp(r.x - pushDir * 0.06, -0.82, 0.82);
-
-      if (pl.collisionCooldownSec <= 0) {
-        pl.collisionCooldownSec = 0.45;
-        pl.bumpShake = 0.85;
-        if (dz > 0 && pl.speedKmh > r.speedKmh) {
-          pl.speedKmh = Math.max(45, Math.min(pl.speedKmh * 0.8, r.speedKmh + 8));
-          r.speedKmh = Math.min(265, r.speedKmh + 14);
-        } else {
-          pl.speedKmh = Math.max(40, pl.speedKmh * 0.9);
-        }
-        for (let s = 0; s < 5 && next.particles.length < 56; s++) {
-          next.particles.push({
-            x: (pl.x + r.x) * 0.5,
-            y: 0.24,
-            vx: (Math.random() - 0.5) * 0.6,
-            vy: 0.3 + Math.random() * 0.6,
-            life: 0.3,
-            maxLife: 0.3,
-            size: 4,
-            kind: 'spark',
-          });
+    const desiredX = r.x + (r.targetX - r.x) * Math.min(1, dt * 2.1);
+    let safeNextX = clamp(desiredX, -RIVAL_MAX_ABS_X, RIVAL_MAX_ABS_X);
+    for (let k = 0; k < others.length; k++) {
+      const o = others[k];
+      if (Math.abs(o.distance - r.distance) < HARD_CAR_LONGITUDINAL_GAP_METERS) {
+        const minLat = k === 0 ? PLAYER_RIVAL_MIN_LATERAL_GAP : RIVAL_MIN_LATERAL_GAP;
+        if (Math.abs(safeNextX - o.x) < minLat && Math.abs(r.x - o.x) >= minLat - 0.02) {
+          // Hold safely at lane edge instead of steering sideways into an adjacent car
+          safeNextX = r.x;
+          break;
         }
       }
+    }
+    r.x = clamp(safeNextX, -RIVAL_MAX_ABS_X, RIVAL_MAX_ABS_X);
+  }
+
+  // 7. Deterministic multi-iteration separation solver (rival-vs-rival AND player-vs-rival)
+  let playerCollidedThisStep = false;
+  let playerCollisionDz = 0;
+  let playerCollisionRival: RivalCar | null = null;
+
+  for (let iter = 0; iter < 3; iter++) {
+    // 7a. Rival vs Rival separation (front-to-back order)
+    rivalOrder.sort((a, b) => next.rivals[b].distance - next.rivals[a].distance);
+    for (let aIdx = 0; aIdx < rivalOrder.length; aIdx++) {
+      const front = next.rivals[rivalOrder[aIdx]];
+      for (let bIdx = aIdx + 1; bIdx < rivalOrder.length; bIdx++) {
+        const back = next.rivals[rivalOrder[bIdx]];
+        const dz = front.distance - back.distance;
+        const absDx = Math.abs(back.x - front.x);
+        if (dz < HARD_CAR_LONGITUDINAL_GAP_METERS && absDx < RIVAL_MIN_LATERAL_GAP) {
+          const preferLateral = dz <= 3.5 || (RIVAL_MIN_LATERAL_GAP - absDx) < 0.16;
+          let resolved = false;
+          if (preferLateral) {
+            const [fx, bx, ok] = separatePairLaterally(
+              front.x, -RIVAL_MAX_ABS_X, RIVAL_MAX_ABS_X,
+              back.x, -RIVAL_MAX_ABS_X, RIVAL_MAX_ABS_X,
+              RIVAL_MIN_LATERAL_GAP,
+              0.5
+            );
+            if (ok) {
+              front.x = fx;
+              back.x = bx;
+              resolved = true;
+            }
+          }
+          if (!resolved) {
+            back.distance = front.distance - HARD_CAR_LONGITUDINAL_GAP_METERS;
+            back.speedKmh = Math.min(back.speedKmh, Math.max(35, front.speedKmh - 1));
+          }
+        }
+      }
+    }
+
+    // 7b. Player vs Rival solid collision & separation
+    for (let i = 0; i < next.rivals.length; i++) {
+      const r = next.rivals[i];
+      const dz = r.distance - pl.distance;
+      const absDz = Math.abs(dz);
+      const absDx = Math.abs(r.x - pl.x);
+      if (absDz < HARD_CAR_LONGITUDINAL_GAP_METERS && absDx < PLAYER_RIVAL_MIN_LATERAL_GAP) {
+        if (!playerCollidedThisStep) {
+          playerCollidedThisStep = true;
+          playerCollisionDz = dz;
+          playerCollisionRival = r;
+        }
+
+        const preferLateral = absDz <= 3.5 || absDx >= 0.30;
+        let resolved = false;
+        if (preferLateral) {
+          const [px, rx, ok] = separatePairLaterally(
+            pl.x, -PLAYER_MAX_ABS_X, PLAYER_MAX_ABS_X,
+            r.x, -RIVAL_MAX_ABS_X, RIVAL_MAX_ABS_X,
+            PLAYER_RIVAL_MIN_LATERAL_GAP,
+            0.55
+          );
+          if (ok) {
+            pl.x = px;
+            r.x = rx;
+            resolved = true;
+          }
+        }
+        if (!resolved) {
+          if (dz >= 0) {
+            // Player ran into rival ahead — cap player behind rival bumper
+            pl.distance = Math.max(0, r.distance - HARD_CAR_LONGITUDINAL_GAP_METERS);
+          } else {
+            // Rival caught player from behind — keep rival behind player bumper
+            r.distance = pl.distance - HARD_CAR_LONGITUDINAL_GAP_METERS;
+            r.speedKmh = Math.min(r.speedKmh, Math.max(35, pl.speedKmh));
+          }
+        }
+      }
+    }
+  }
+
+  // 7c. Guaranteed final all-vehicle non-overlap invariant (strict front-to-back longitudinal fallback)
+  pl.x = clamp(Number.isFinite(pl.x) ? pl.x : 0, -PLAYER_MAX_ABS_X, PLAYER_MAX_ABS_X);
+  for (let i = 0; i < next.rivals.length; i++) {
+    next.rivals[i].x = clamp(Number.isFinite(next.rivals[i].x) ? next.rivals[i].x : 0, -RIVAL_MAX_ABS_X, RIVAL_MAX_ABS_X);
+  }
+  const allActors: Array<{ isPlayer: boolean; rivalIdx: number }> = [
+    { isPlayer: true, rivalIdx: -1 },
+    ...next.rivals.map((_, idx) => ({ isPlayer: false, rivalIdx: idx })),
+  ];
+  const getDist = (a: { isPlayer: boolean; rivalIdx: number }) =>
+    a.isPlayer ? pl.distance : next.rivals[a.rivalIdx].distance;
+  const getX = (a: { isPlayer: boolean; rivalIdx: number }) =>
+    a.isPlayer ? pl.x : next.rivals[a.rivalIdx].x;
+  allActors.sort((a, b) => getDist(b) - getDist(a));
+
+  for (let aIdx = 0; aIdx < allActors.length; aIdx++) {
+    const front = allActors[aIdx];
+    for (let bIdx = aIdx + 1; bIdx < allActors.length; bIdx++) {
+      const back = allActors[bIdx];
+      const fDist = getDist(front);
+      const bDist = getDist(back);
+      const minLat = front.isPlayer || back.isPlayer ? PLAYER_RIVAL_MIN_LATERAL_GAP : RIVAL_MIN_LATERAL_GAP;
+      if (fDist - bDist < HARD_CAR_LONGITUDINAL_GAP_METERS && Math.abs(getX(back) - getX(front)) < minLat) {
+        const targetBackDist = fDist - HARD_CAR_LONGITUDINAL_GAP_METERS;
+        if (targetBackDist >= 0) {
+          if (back.isPlayer) {
+            pl.distance = targetBackDist;
+          } else {
+            const br = next.rivals[back.rivalIdx];
+            br.distance = targetBackDist;
+            const frontSpeed = front.isPlayer ? pl.speedKmh : next.rivals[front.rivalIdx].speedKmh;
+            br.speedKmh = Math.min(br.speedKmh, Math.max(35, frontSpeed));
+          }
+        } else {
+          const targetFrontDist = bDist + HARD_CAR_LONGITUDINAL_GAP_METERS;
+          if (front.isPlayer) {
+            pl.distance = targetFrontDist;
+          } else {
+            next.rivals[front.rivalIdx].distance = targetFrontDist;
+          }
+        }
+      }
+    }
+  }
+
+  // 7d. Impact response & spark particles (rate-limited by cooldown)
+  if (playerCollidedThisStep && playerCollisionRival && pl.collisionCooldownSec <= 0) {
+    pl.collisionCooldownSec = 0.45;
+    pl.bumpShake = 0.85;
+    if (playerCollisionDz > 0 && pl.speedKmh > playerCollisionRival.speedKmh) {
+      pl.speedKmh = Math.max(45, Math.min(pl.speedKmh * 0.82, playerCollisionRival.speedKmh + 6));
+      playerCollisionRival.speedKmh = Math.min(265, playerCollisionRival.speedKmh + 12);
+    } else {
+      pl.speedKmh = Math.max(40, pl.speedKmh * 0.92);
+    }
+    for (let s = 0; s < 5 && next.particles.length < 56; s++) {
+      next.particles.push({
+        x: (pl.x + playerCollisionRival.x) * 0.5,
+        y: 0.24,
+        vx: (Math.random() - 0.5) * 0.6,
+        vy: 0.3 + Math.random() * 0.6,
+        life: 0.3,
+        maxLife: 0.3,
+        size: 4,
+        kind: 'spark',
+      });
     }
   }
 

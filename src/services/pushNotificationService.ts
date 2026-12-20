@@ -256,7 +256,7 @@ export async function registerWebPushServiceWorkerSafe(): Promise<boolean> {
     return false;
   }
   try {
-    const reg = await navigator.serviceWorker.register('/firebase-messaging-sw.js', { scope: '/' });
+    const reg = await navigator.serviceWorker.register('/joyearn-push-sw.js', { scope: '/' });
     return Boolean(reg);
   } catch {
     return false;

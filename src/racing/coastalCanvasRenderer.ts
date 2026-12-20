@@ -10,6 +10,8 @@
 
 import {
   CarRaceState,
+  RIVAL_RENDER_WIDTH_NORM,
+  ROAD_USABLE_HALF_WIDTH_RATIO,
   RaceControlInput,
   RivalCar,
   sampleTrackAt,
@@ -303,7 +305,7 @@ function drawRivalCar(
 ) {
   const w = 134 * scale;
   const h = 58 * scale;
-  if (w < 8) return;
+  if (w < 7) return;
 
   ctx.save();
   ctx.translate(sx, sy);
@@ -998,7 +1000,9 @@ export function renderCoastalRaceFrame(
   // =========================================================================
   const totalSlices = 60;
   const maxViewDist = 205;
-  const baseDist = pl.distance;
+  // Offset the camera behind the player car so the foreground red car sits at its true road distance
+  const PLAYER_CAMERA_OFFSET_METERS = 28;
+  const baseDist = pl.distance - PLAYER_CAMERA_OFFSET_METERS;
   const isPortrait = width < height;
 
   interface ProjectedRow {
@@ -1197,43 +1201,58 @@ export function renderCoastalRaceFrame(
     lapLen * 3,
   ];
 
-  // Collect drawables sorted back-to-front
+  // Collect drawables sorted back-to-front by CONTINUOUS distance (prevents same-slice stacking!)
   type DrawItem =
-    | { kind: 'gantry'; sliceIdx: number; row: ProjectedRow; relDist: number }
-    | { kind: 'rival'; sliceIdx: number; row: ProjectedRow; rival: RivalCar };
+    | { kind: 'gantry'; relDist: number; row: ProjectedRow }
+    | { kind: 'rival'; relDist: number; row: ProjectedRow; rival: RivalCar };
 
   const drawables: DrawItem[] = [];
 
-  const findRowIdxForRel = (rel: number) => {
-    let bestIdx = rows.length - 1;
-    let bestDiff = Infinity;
-    for (let i = 0; i < rows.length; i++) {
-      const diff = Math.abs((rows[i].dist - baseDist) - rel);
-      if (diff < bestDiff) {
-        bestDiff = diff;
-        bestIdx = i;
+  const projectRelToRow = (rel: number): ProjectedRow => {
+    const targetDist = baseDist + rel;
+    if (rel <= rows[0].dist - baseDist) {
+      return rows[0];
+    }
+    const last = rows[rows.length - 1];
+    if (rel >= last.dist - baseDist) {
+      return last;
+    }
+    for (let i = 0; i < rows.length - 1; i++) {
+      const a = rows[i];
+      const b = rows[i + 1];
+      if (targetDist >= a.dist && targetDist <= b.dist) {
+        const span = Math.max(0.0001, b.dist - a.dist);
+        const t = (targetDist - a.dist) / span;
+        return {
+          y: a.y + (b.y - a.y) * t,
+          cx: a.cx + (b.cx - a.cx) * t,
+          halfW: a.halfW + (b.halfW - a.halfW) * t,
+          segIdx: t < 0.5 ? a.segIdx : b.segIdx,
+          dist: targetDist,
+          scale: a.scale + (b.scale - a.scale) * t,
+          hasChevron: a.hasChevron || b.hasChevron,
+          depthNorm: a.depthNorm + (b.depthNorm - a.depthNorm) * t,
+        };
       }
     }
-    return bestIdx;
+    return last;
   };
 
   for (const gDist of gantryPositions) {
     const rel = gDist - baseDist;
     if (rel > 20 && rel < maxViewDist - 10) {
-      const sliceIdx = findRowIdxForRel(rel);
-      drawables.push({ kind: 'gantry', sliceIdx, row: rows[sliceIdx], relDist: rel });
+      drawables.push({ kind: 'gantry', relDist: rel, row: projectRelToRow(rel) });
     }
   }
 
   for (const rival of state.rivals) {
     const rel = rival.distance - baseDist;
-    if (rel > 1.5 && rel < maxViewDist - 8) {
-      const sliceIdx = findRowIdxForRel(rel);
-      drawables.push({ kind: 'rival', sliceIdx, row: rows[sliceIdx], rival });
+    if (rel > 2.0 && rel < maxViewDist - 6) {
+      drawables.push({ kind: 'rival', relDist: rel, row: projectRelToRow(rel), rival });
     }
   }
 
-  drawables.sort((a, b) => b.sliceIdx - a.sliceIdx);
+  drawables.sort((a, b) => b.relDist - a.relDist);
 
   for (const item of drawables) {
     const { row } = item;
@@ -1300,9 +1319,12 @@ export function renderCoastalRaceFrame(
       ctx.restore();
     } else {
       const rival = item.rival;
-      const rx = row.cx + rival.x * row.halfW * 0.85;
+      const rx = row.cx + rival.x * row.halfW * ROAD_USABLE_HALF_WIDTH_RATIO;
       const rSample = sampleTrackAt(state.segments, rival.distance);
-      drawRivalCar(ctx, rival, rx, row.y, Math.max(0.22, row.scale * 1.05), rSample.curve);
+      // Scale rival proportionally to road lane width so mobile/horizon cars never overflow into adjacent lanes
+      const laneFitScale = (row.halfW * ROAD_USABLE_HALF_WIDTH_RATIO * RIVAL_RENDER_WIDTH_NORM) / 134;
+      const rivalScale = Math.min(row.scale * 1.05, laneFitScale);
+      drawRivalCar(ctx, rival, rx, row.y, rivalScale, rSample.curve);
     }
   }
 
@@ -1330,10 +1352,17 @@ export function renderCoastalRaceFrame(
   }
 
   const isPortraitLayout = width < height;
-  const carCenterX = width * 0.5 + pl.x * width * (width < 520 ? 0.065 : 0.095);
-  const carBaseY = height * 0.855;
   const minCarScale = width < 480 ? Math.max(0.52, width / 560) : isPortraitLayout ? 0.60 : 0.68;
   const carScale = Math.min(width / 1020, height / 620) * 1.12;
+  const effectivePlayerScale = Math.max(minCarScale, carScale);
+  const playerHalfW = (290 * effectivePlayerScale) * 0.5;
+  const playerRow = projectRelToRow(PLAYER_CAMERA_OFFSET_METERS);
+  const roadAlignedPlayerX = playerRow.cx + pl.x * playerRow.halfW * ROAD_USABLE_HALF_WIDTH_RATIO;
+  const carCenterX = Math.max(
+    playerHalfW * 0.55,
+    Math.min(width - playerHalfW * 0.55, roadAlignedPlayerX)
+  );
+  const carBaseY = height * 0.855;
 
   for (const p of state.particles) {
     const alpha = Math.max(0, p.life / p.maxLife);
@@ -1360,7 +1389,7 @@ export function renderCoastalRaceFrame(
   // =========================================================================
   // 6. FOREGROUND PLAYER RED "JoyEarn" GT SUPERCAR
   // =========================================================================
-  drawPlayerJoyEarnCar(ctx, carCenterX, carBaseY, Math.max(minCarScale, carScale), state, input);
+  drawPlayerJoyEarnCar(ctx, carCenterX, carBaseY, effectivePlayerScale, state, input);
 
   ctx.restore();
 }

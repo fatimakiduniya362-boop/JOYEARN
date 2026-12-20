@@ -1,36 +1,19 @@
 import { darkModeService } from './services/darkModeService';
 import { crashlytics } from './services/crashlytics';
-import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react';
 import { MotionConfig, AnimatePresence, motion } from 'motion/react';
 import { X } from 'lucide-react';
 
 import { ThemeKey, VideoContent, QuizItem, SponsoredTask, TransactionRecord, ReferralUser, WithdrawalRequest } from './types';
 import { THEMES, INITIAL_VIDEOS, INITIAL_QUIZZES, INITIAL_TASKS, INITIAL_TRANSACTIONS, INITIAL_REFERRALS } from './data/mockData';
 import { getTodayUnlockedVideos } from './utils/dailyRotation';
-import { ALL_QUIZZES } from './data/quizDatabase';
 import { EntertainmentHomeFeed } from './components/EntertainmentHomeFeed';
-import { JoyEarnTradingView } from './components/JoyEarnTradingView';
-import { GalleryUploadModal } from './components/GalleryUploadModal';
-import { ProfilePage } from './components/ProfilePage';
-import { CreatorChannelModal } from './components/CreatorChannelModal';
-import { DailyTasksCard } from './components/DailyTasksCard';
 import { MandatoryTaskId } from './utils/dailyTasksConfig';
 import { isDailyQuizCompletedToday } from './services/dailyQuizService';
+import { JOYEARN_OWNER_EMAIL as ADMIN_EMAIL } from '../shared/adPlatformValidation';
 
-// Modals & Android Components
-import { MiniGames } from './components/MiniGames';
-import { KidsZone } from './components/KidsZone';
-import { VirtualGarden } from './components/VirtualGarden';
-import { WalletPage } from './components/WalletPage';
-import { LearnPage } from './components/LearnPage';
-import { GamesPage } from './components/GamesPage';
-import { TasksPage } from './components/TasksPage';
-import { InviteModal } from './components/InviteModal';
-import { OfflineModal } from './components/OfflineModal';
-import { DailyChestModal } from './components/DailyChestModal';
-import { ThemeSelectorModal } from './components/ThemeSelectorModal';
+// Lightweight always-needed shell & notification components
 import { NotificationManager } from './components/NotificationManager';
-import { NotificationCenterModal } from './components/NotificationCenterModal';
 import {
   consumeNativePendingDeepLink,
   fetchServerNotifications,
@@ -41,22 +24,41 @@ import {
 } from './services/pushNotificationService';
 import { AndroidBottomNav } from './components/AndroidBottomNav';
 import { AppUser } from './types';
-import { LuckyWheelModal } from './components/LuckyWheelModal';
-import { GoogleAuthModal } from './components/GoogleAuthModal';
-import { SettingsModal } from './components/SettingsModal';
-import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
-import { AppRateModal } from './components/AppRateModal';
-import { AndroidOAuthBridgePage } from './components/AndroidOAuthBridgePage';
 import { ConfettiEffect } from './components/ConfettiEffect';
-import { PersonalDashboardModal } from './components/PersonalDashboardModal';
-import { StreakLeaderboardModal } from './components/StreakLeaderboardModal';
-import { AdminWithdrawalModal, ADMIN_EMAIL } from './components/AdminWithdrawalModal';
-import { SponsorSection } from './components/SponsorSection';
 import { appSettingsService, FullAppSettings } from './services/appSettingsService';
-import { DailyGoalsCalendarModal } from './components/DailyGoalsCalendarModal';
-import { SponsorAdvertiseModal } from './components/SponsorAdvertiseModal';
-import { AdvertiserPortalModal } from './components/AdvertiserPortalModal';
 import { syncFrequencyConfigFromServer } from './services/adEngineService';
+
+// Lazy-loaded heavy tabs, modals, games & owner tools (split out of initial startup bundle)
+const JoyEarnTradingView = lazy(() => import('./components/JoyEarnTradingView').then((m) => ({ default: m.JoyEarnTradingView })));
+const GalleryUploadModal = lazy(() => import('./components/GalleryUploadModal').then((m) => ({ default: m.GalleryUploadModal })));
+const ProfilePage = lazy(() => import('./components/ProfilePage').then((m) => ({ default: m.ProfilePage })));
+const CreatorChannelModal = lazy(() => import('./components/CreatorChannelModal').then((m) => ({ default: m.CreatorChannelModal })));
+const DailyTasksCard = lazy(() => import('./components/DailyTasksCard').then((m) => ({ default: m.DailyTasksCard })));
+const MiniGames = lazy(() => import('./components/MiniGames').then((m) => ({ default: m.MiniGames })));
+const KidsZone = lazy(() => import('./components/KidsZone').then((m) => ({ default: m.KidsZone })));
+const VirtualGarden = lazy(() => import('./components/VirtualGarden').then((m) => ({ default: m.VirtualGarden })));
+const WalletPage = lazy(() => import('./components/WalletPage').then((m) => ({ default: m.WalletPage })));
+const LearnPage = lazy(() => import('./components/LearnPage').then((m) => ({ default: m.LearnPage })));
+const GamesPage = lazy(() => import('./components/GamesPage').then((m) => ({ default: m.GamesPage })));
+const TasksPage = lazy(() => import('./components/TasksPage').then((m) => ({ default: m.TasksPage })));
+const InviteModal = lazy(() => import('./components/InviteModal').then((m) => ({ default: m.InviteModal })));
+const OfflineModal = lazy(() => import('./components/OfflineModal').then((m) => ({ default: m.OfflineModal })));
+const DailyChestModal = lazy(() => import('./components/DailyChestModal').then((m) => ({ default: m.DailyChestModal })));
+const ThemeSelectorModal = lazy(() => import('./components/ThemeSelectorModal').then((m) => ({ default: m.ThemeSelectorModal })));
+const NotificationCenterModal = lazy(() => import('./components/NotificationCenterModal').then((m) => ({ default: m.NotificationCenterModal })));
+const LuckyWheelModal = lazy(() => import('./components/LuckyWheelModal').then((m) => ({ default: m.LuckyWheelModal })));
+const GoogleAuthModal = lazy(() => import('./components/GoogleAuthModal').then((m) => ({ default: m.GoogleAuthModal })));
+const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
+const PrivacyPolicyModal = lazy(() => import('./components/PrivacyPolicyModal').then((m) => ({ default: m.PrivacyPolicyModal })));
+const AppRateModal = lazy(() => import('./components/AppRateModal').then((m) => ({ default: m.AppRateModal })));
+const AndroidOAuthBridgePage = lazy(() => import('./components/AndroidOAuthBridgePage').then((m) => ({ default: m.AndroidOAuthBridgePage })));
+const PersonalDashboardModal = lazy(() => import('./components/PersonalDashboardModal').then((m) => ({ default: m.PersonalDashboardModal })));
+const StreakLeaderboardModal = lazy(() => import('./components/StreakLeaderboardModal').then((m) => ({ default: m.StreakLeaderboardModal })));
+const AdminWithdrawalModal = lazy(() => import('./components/AdminWithdrawalModal').then((m) => ({ default: m.AdminWithdrawalModal })));
+const SponsorSection = lazy(() => import('./components/SponsorSection').then((m) => ({ default: m.SponsorSection })));
+const DailyGoalsCalendarModal = lazy(() => import('./components/DailyGoalsCalendarModal').then((m) => ({ default: m.DailyGoalsCalendarModal })));
+const SponsorAdvertiseModal = lazy(() => import('./components/SponsorAdvertiseModal').then((m) => ({ default: m.SponsorAdvertiseModal })));
+const AdvertiserPortalModal = lazy(() => import('./components/AdvertiserPortalModal').then((m) => ({ default: m.AdvertiserPortalModal })));
 import {
   syncUserDataToCloud,
   deleteUserDataFromFirestore,
@@ -92,15 +94,15 @@ import {
   watchCurrentSessionRevocation,
   markCurrentSessionSignedOut,
 } from './services/accountSecurityService';
-import { LiveStreamModal } from './components/LiveStreamModal';
-import { CommunityChatModal } from './components/CommunityChatModal';
-import { ShopMarketModal } from './components/ShopMarketModal';
-import { CreatorAgencyModal } from './components/CreatorAgencyModal';
-import { VlogsSection } from './components/VlogsSection';
-import { AdMobInterstitialModal } from './components/AdMobInterstitialModal';
+const LiveStreamModal = lazy(() => import('./components/LiveStreamModal').then((m) => ({ default: m.LiveStreamModal })));
+const CommunityChatModal = lazy(() => import('./components/CommunityChatModal').then((m) => ({ default: m.CommunityChatModal })));
+const ShopMarketModal = lazy(() => import('./components/ShopMarketModal').then((m) => ({ default: m.ShopMarketModal })));
+const CreatorAgencyModal = lazy(() => import('./components/CreatorAgencyModal').then((m) => ({ default: m.CreatorAgencyModal })));
+const VlogsSection = lazy(() => import('./components/VlogsSection').then((m) => ({ default: m.VlogsSection })));
+const AdMobInterstitialModal = lazy(() => import('./components/AdMobInterstitialModal').then((m) => ({ default: m.AdMobInterstitialModal })));
 import { AdBannerSlot } from './components/AdBannerSlot';
 import { adMobManager } from './services/adMobService';
-import { LudoGame } from './components/LudoGame';
+const LudoGame = lazy(() => import('./components/LudoGame').then((m) => ({ default: m.LudoGame })));
 import { useImmersiveMode } from './hooks/useImmersiveMode';
 import { soundService } from './services/soundService';
 import { hapticService } from './services/haptics';
@@ -125,31 +127,32 @@ import {
   applyAccessibilityPreferencesToDocument,
   getLocalUserSocialSettings,
 } from './services/userSocialSettingsService';
-import { EngagementHubCard, EngagementModalTab } from './components/EngagementHubCard';
-import { EngagementModals } from './components/EngagementModals';
-import { UpdateNotificationModal } from './components/UpdateNotificationModal';
+import type { EngagementModalTab } from './components/EngagementHubCard';
+const EngagementHubCard = lazy(() => import('./components/EngagementHubCard').then((m) => ({ default: m.EngagementHubCard })));
+const EngagementModals = lazy(() => import('./components/EngagementModals').then((m) => ({ default: m.EngagementModals })));
+const UpdateNotificationModal = lazy(() => import('./components/UpdateNotificationModal').then((m) => ({ default: m.UpdateNotificationModal })));
 import {
   AppUpdateEvaluation,
   checkForAppUpdate,
   dismissOptionalUpdateVersion,
   subscribeAppUpdateChanges,
 } from './services/appUpdateService';
-import { CameraStudioModal } from './components/CameraStudioModal';
+const CameraStudioModal = lazy(() => import('./components/CameraStudioModal').then((m) => ({ default: m.CameraStudioModal })));
 import { VoicePlaybackBar } from './components/VoicePlaybackBar';
 import { submitVlog, VlogCategory } from './services/vlogService';
-import { DailyMissionsCard } from './components/DailyMissionsCard';
-import { DailyMissionsModal } from './components/DailyMissionsModal';
+const DailyMissionsCard = lazy(() => import('./components/DailyMissionsCard').then((m) => ({ default: m.DailyMissionsCard })));
+const DailyMissionsModal = lazy(() => import('./components/DailyMissionsModal').then((m) => ({ default: m.DailyMissionsModal })));
 import { DailyMissionId } from './services/dailyMissionsService';
 import { connectivityService, ConnectivitySnapshot } from './services/connectivityService';
 import { OPTIONAL_NOTIFICATIONS_TEMPORARILY_PAUSED } from './services/notificationPreferencesService';
-import { BlockBlastGameModal } from './components/BlockBlastGameModal';
-import { MessyRoomGameModal } from './components/MessyRoomGameModal';
-import { CannonBlastGameModal } from './components/CannonBlastGameModal';
-import { TreasureMazeGameModal } from './components/TreasureMazeGameModal';
-import { CarRacingGameModal } from './components/CarRacingGameModal';
+const BlockBlastGameModal = lazy(() => import('./components/BlockBlastGameModal').then((m) => ({ default: m.BlockBlastGameModal })));
+const MessyRoomGameModal = lazy(() => import('./components/MessyRoomGameModal').then((m) => ({ default: m.MessyRoomGameModal })));
+const CannonBlastGameModal = lazy(() => import('./components/CannonBlastGameModal').then((m) => ({ default: m.CannonBlastGameModal })));
+const TreasureMazeGameModal = lazy(() => import('./components/TreasureMazeGameModal').then((m) => ({ default: m.TreasureMazeGameModal })));
+const CarRacingGameModal = lazy(() => import('./components/CarRacingGameModal').then((m) => ({ default: m.CarRacingGameModal })));
 import { useMotionPreferences } from './utils/motionPreferences';
 import { RewardCelebrationOverlay, RewardCelebrationPayload } from './components/RewardCelebrationOverlay';
-import { EarningDashboardsSection } from './components/EarningDashboardsSection';
+const EarningDashboardsSection = lazy(() => import('./components/EarningDashboardsSection').then((m) => ({ default: m.EarningDashboardsSection })));
 import { fetchWeeklyLeaderboard, WeeklyLeaderboardEntry } from './services/engagementService';
 import {
   buildJoyEarnActivityTasks,
@@ -230,16 +233,34 @@ export default function App() {
   // Global motion preference (OS prefers-reduced-motion + user toggle + hidden tab pause)
   const { reducedMotion } = useMotionPreferences();
 
-  // Register AdMob verification persistence, preload native formats, and non-destructive data version marker safely in useEffect
+  // Helper to run non-critical startup tasks after first paint without blocking Home feed render
+  const scheduleIdleTask = useCallback((task: () => void, timeoutMs = 1500) => {
+    if (typeof window === 'undefined') return () => {};
+    const w = window as any;
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(task, { timeout: timeoutMs });
+      return () => {
+        if (typeof w.cancelIdleCallback === 'function') w.cancelIdleCallback(id);
+      };
+    }
+    const timer = window.setTimeout(task, Math.min(timeoutMs, 600));
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  // Register AdMob verification persistence, defer native preload & non-destructive version marker until after first paint
   useEffect(() => {
     adMobManager.registerVerificationPersistence(recordAdRewardVerificationInFirestore);
-    adMobManager.initializeAdMob();
-    adMobManager.syncNativeDiagnostics();
-    adMobManager.preloadAllFormats();
     const initialCached = getLastSavedProfile();
     if (initialCached?.uid) {
       adMobManager.setActiveUserUid(initialCached.uid);
     }
+
+    const cancelIdleAdInit = scheduleIdleTask(() => {
+      const status = adMobManager.initializeAdMob();
+      if (status === 'native_bridge_ready') {
+        adMobManager.preloadAllFormats();
+      }
+    }, 1200);
 
     const CURRENT_DATA_VERSION_KEY = 'joyearn_data_version';
     const TARGET_DATA_VERSION = 'v4.1.0_preserve_balances';
@@ -265,8 +286,11 @@ export default function App() {
       }
     }, 2800);
 
-    return () => clearTimeout(launchAppOpenTimer);
-  }, []);
+    return () => {
+      cancelIdleAdInit();
+      clearTimeout(launchAppOpenTimer);
+    };
+  }, [scheduleIdleTask]);
 
   // User state
   const [userName, setUserName] = useState(() => localStorage.getItem('joyearn_userName') || 'Guest');
@@ -1302,13 +1326,8 @@ export default function App() {
       return INITIAL_VIDEOS;
     }
   });
-  const [quizzes] = useState<QuizItem[]>(() => {
-    try {
-      return ALL_QUIZZES.length > 0 ? ALL_QUIZZES : INITIAL_QUIZZES;
-    } catch {
-      return INITIAL_QUIZZES;
-    }
-  });
+  const [quizzes, setQuizzes] = useState<QuizItem[]>(INITIAL_QUIZZES);
+  const fullQuizLoadedRef = useRef(false);
   const [tasks, setTasks] = useState<SponsoredTask[]>(() => {
     try {
       const savedIdsRaw = localStorage.getItem(`joyearn_completed_community_tasks_${initialUid || 'local'}`);
@@ -1442,10 +1461,13 @@ export default function App() {
         }
       } catch {}
     }
-    fetchWeeklyLeaderboard(false)
-      .then((res) => setWeeklyLeaderboardRaw(res.entries || []))
-      .catch(() => {});
-  }, [currentUser?.uid]);
+    const cancelLeaderboard = scheduleIdleTask(() => {
+      fetchWeeklyLeaderboard(false)
+        .then((res) => setWeeklyLeaderboardRaw(res.entries || []))
+        .catch(() => {});
+    }, 1800);
+    return cancelLeaderboard;
+  }, [currentUser?.uid, scheduleIdleTask]);
 
   const handlePublishCameraVlog = async (
     vlog: {
@@ -1676,8 +1698,10 @@ export default function App() {
   const [showAdvertiserPortalModal, setShowAdvertiserPortalModal] = useState(false);
 
   useEffect(() => {
-    void syncFrequencyConfigFromServer();
-  }, []);
+    return scheduleIdleTask(() => {
+      void syncFrequencyConfigFromServer();
+    }, 1500);
+  }, [scheduleIdleTask]);
 
   useEffect(() => {
     const handleOpenAdModal = () => setShowAdvertiseModal(true);
@@ -1747,7 +1771,9 @@ export default function App() {
     const unsub = subscribeServerUnreadCount((count) => {
       setServerUnreadCount(count);
     });
-    void registerWebPushServiceWorkerSafe();
+    const cancelPushSw = scheduleIdleTask(() => {
+      void registerWebPushServiceWorkerSafe();
+    }, 2200);
 
     const applyDeepLink = (payload: PushDeepLinkPayload | null | undefined) => {
       if (!payload || typeof payload !== 'object') return;
@@ -1824,6 +1850,7 @@ export default function App() {
     }
 
     return () => {
+      cancelPushSw();
       unsub();
       if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('message', onSwMessage);
@@ -1832,7 +1859,21 @@ export default function App() {
         (window as any).__joyearnOnPushDeepLink = prevHandler;
       }
     };
-  }, []);
+  }, [scheduleIdleTask]);
+
+  useEffect(() => {
+    if (activeModal !== 'learn' || fullQuizLoadedRef.current) return;
+    fullQuizLoadedRef.current = true;
+    import('./data/quizDatabase')
+      .then((mod) => {
+        if (Array.isArray(mod.ALL_QUIZZES) && mod.ALL_QUIZZES.length > 0) {
+          setQuizzes(mod.ALL_QUIZZES);
+        }
+      })
+      .catch(() => {
+        fullQuizLoadedRef.current = false;
+      });
+  }, [activeModal]);
 
   useEffect(() => {
     const activeUid = currentUser?.uid || guestSessionUid;
@@ -2614,8 +2655,19 @@ export default function App() {
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('joyearn_oauth') === 'android';
 
+  const lazyScreenFallback = (
+    <div className="min-h-[60vh] w-full flex flex-col items-center justify-center p-6">
+      <div className="w-7 h-7 border-2 border-pink-500 border-t-transparent rounded-full animate-spin" />
+      <p className="mt-3 text-xs font-semibold text-slate-500 dark:text-slate-400">Loading...</p>
+    </div>
+  );
+
   if (isAndroidOAuthBridge) {
-    return <AndroidOAuthBridgePage />;
+    return (
+      <Suspense fallback={lazyScreenFallback}>
+        <AndroidOAuthBridgePage />
+      </Suspense>
+    );
   }
 
   // AUTHENTICATION SPLASH: While authReady is false, show a full-screen splash with the JoyEarn logo and a spinner, never the login screen
@@ -2770,6 +2822,7 @@ export default function App() {
         )}
 
         {/* DEDICATED VIDEOS & COMMUNITY VLOGS PAGE (Two Tabs: "Videos" & "Vlogs") */}
+        <Suspense fallback={lazyScreenFallback}>
         {activeTab === 'vlogs' && (
           <div className="pb-24">
             <VlogsSection
@@ -3431,18 +3484,24 @@ export default function App() {
           />
         )}
 
+        </Suspense>
+
         {/* Dedicated In-App Notification Center & Settings */}
-        <NotificationCenterModal
-          isOpen={activeModal === 'notifications'}
-          onClose={handleNotifClose}
-          onNavigatePost={() => {
-            handleSelectTab('home');
-            setVlogsRefreshTrigger((n) => n + 1);
-          }}
-          onNavigateTab={(tab) => handleSelectTab(tab)}
-          onUnreadCountChange={setServerUnreadCount}
-          seniorMode={effectiveUrdu}
-        />
+        {activeModal === 'notifications' && (
+          <Suspense fallback={null}>
+            <NotificationCenterModal
+              isOpen={true}
+              onClose={handleNotifClose}
+              onNavigatePost={() => {
+                handleSelectTab('home');
+                setVlogsRefreshTrigger((n) => n + 1);
+              }}
+              onNavigateTab={(tab) => handleSelectTab(tab)}
+              onUnreadCountChange={setServerUnreadCount}
+              seniorMode={effectiveUrdu}
+            />
+          </Suspense>
+        )}
 
         {/* Local Notification System & In-App Update Alerts (preserved mounted) */}
         <NotificationManager
@@ -3497,54 +3556,66 @@ export default function App() {
       )}
 
       {/* Vlogs In-App Video Camera Modal (Strict Camera Only) */}
-      <CameraStudioModal
-        isOpen={isCameraStudioOpen}
-        onClose={() => setIsCameraStudioOpen(false)}
-        seniorMode={effectiveUrdu}
-        onEarnPoints={handleEarnPoints}
-        currentUser={currentUser}
-        initialMode="video"
-        onPublishVlog={handlePublishCameraVlog}
-      />
+      {isCameraStudioOpen && (
+        <Suspense fallback={null}>
+          <CameraStudioModal
+            isOpen={true}
+            onClose={() => setIsCameraStudioOpen(false)}
+            seniorMode={effectiveUrdu}
+            onEarnPoints={handleEarnPoints}
+            currentUser={currentUser}
+            initialMode="video"
+            onPublishVlog={handlePublishCameraVlog}
+          />
+        </Suspense>
+      )}
 
       {/* Gallery Photo & Video Upload Modal (Strict Gallery Upload Only) */}
-      <GalleryUploadModal
-        isOpen={isGalleryUploadOpen}
-        onClose={() => {
-          setIsGalleryUploadOpen(false);
-          setPendingReelsGalleryFile(null);
-        }}
-        initialFile={pendingReelsGalleryFile}
-        currentUser={currentUser}
-        onPublished={(uploaded) => {
-          setVlogsRefreshTrigger((n) => n + 1);
-          const rewardPts = Math.max(20, appSettings.points?.vlogPublishPoints || 50);
-          void handleAwardTaskPoints(
-            rewardPts,
-            `Uploaded Gallery Video: ${uploaded.title}`,
-            'vlog_publish',
-            `task_vlog_${uploaded.id}`
-          );
-        }}
-      />
+      {isGalleryUploadOpen && (
+        <Suspense fallback={null}>
+          <GalleryUploadModal
+            isOpen={true}
+            onClose={() => {
+              setIsGalleryUploadOpen(false);
+              setPendingReelsGalleryFile(null);
+            }}
+            initialFile={pendingReelsGalleryFile}
+            currentUser={currentUser}
+            onPublished={(uploaded) => {
+              setVlogsRefreshTrigger((n) => n + 1);
+              const rewardPts = Math.max(20, appSettings.points?.vlogPublishPoints || 50);
+              void handleAwardTaskPoints(
+                rewardPts,
+                `Uploaded Gallery Video: ${uploaded.title}`,
+                'vlog_publish',
+                `task_vlog_${uploaded.id}`
+              );
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Creator Channel & Follow Profile Modal */}
-      <CreatorChannelModal
-        isOpen={activeCreatorProfile !== null}
-        creatorUid={activeCreatorProfile?.uid || ''}
-        creatorNameFallback={activeCreatorProfile?.name}
-        creatorAvatarFallback={activeCreatorProfile?.photo}
-        currentUser={currentUser}
-        onClose={() => setActiveCreatorProfile(null)}
-        onSelectVlog={() => {
-          setActiveCreatorProfile(null);
-          handleSelectTab('vlogs', 'videos');
-        }}
-        onFollowChanged={() => setVlogsRefreshTrigger((n) => n + 1)}
-        onBlockedCreator={() => setVlogsRefreshTrigger((n) => n + 1)}
-        seniorMode={effectiveUrdu}
-        reducedMotion={reducedMotion}
-      />
+      {activeCreatorProfile !== null && (
+        <Suspense fallback={null}>
+          <CreatorChannelModal
+            isOpen={true}
+            creatorUid={activeCreatorProfile.uid}
+            creatorNameFallback={activeCreatorProfile.name}
+            creatorAvatarFallback={activeCreatorProfile.photo}
+            currentUser={currentUser}
+            onClose={() => setActiveCreatorProfile(null)}
+            onSelectVlog={() => {
+              setActiveCreatorProfile(null);
+              handleSelectTab('vlogs', 'videos');
+            }}
+            onFollowChanged={() => setVlogsRefreshTrigger((n) => n + 1)}
+            onBlockedCreator={() => setVlogsRefreshTrigger((n) => n + 1)}
+            seniorMode={effectiveUrdu}
+            reducedMotion={reducedMotion}
+          />
+        </Suspense>
+      )}
 
       {/* Slide-Up Earnings & Daily Goals Dashboard Sheet (Opened from Entertainment Home Hub) */}
       <AnimatePresence>
@@ -3580,6 +3651,7 @@ export default function App() {
               </button>
             </div>
             <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-slate-900">
+              <Suspense fallback={<div className="py-8 text-center text-xs font-semibold text-slate-400">Loading stats...</div>}>
               <DailyTasksCard
                 completedTaskIds={completedDailyTaskIds}
                 onTaskAction={(actionKey) => {
@@ -3671,6 +3743,7 @@ export default function App() {
                   }}
                 />
               )}
+              </Suspense>
               <AdBannerSlot
                 placement="home"
                 variant="adaptive_banner"
@@ -3685,111 +3758,145 @@ export default function App() {
       </AnimatePresence>
 
       {/* Daily Fun Missions (Quiz Battle, Picture Puzzle, Brain Challenge) Modal */}
-      <DailyMissionsModal
-        isOpen={activeDailyMission !== null}
-        missionId={activeDailyMission}
-        onClose={() => setActiveDailyMission(null)}
-        uid={currentUser?.uid || 'local'}
-        displayName={currentUser?.displayName || userName}
-        onEarnPoints={handleEarnPoints}
-        onMissionUpdated={() => setMissionsRefreshKey((k) => k + 1)}
-        userEmail={currentUser?.email}
-        hasAdFree={hasAdFree}
-      />
+      {activeDailyMission !== null && (
+        <Suspense fallback={null}>
+          <DailyMissionsModal
+            isOpen={true}
+            missionId={activeDailyMission}
+            onClose={() => setActiveDailyMission(null)}
+            uid={currentUser?.uid || 'local'}
+            displayName={currentUser?.displayName || userName}
+            onEarnPoints={handleEarnPoints}
+            onMissionUpdated={() => setMissionsRefreshKey((k) => k + 1)}
+            userEmail={currentUser?.email}
+            hasAdFree={hasAdFree}
+          />
+        </Suspense>
+      )}
 
       {/* Standalone Streak Leaderboard Modal */}
-      <StreakLeaderboardModal
-        isOpen={showStreakLeaderboard}
-        onClose={() => setShowStreakLeaderboard(false)}
-        userStreak={streakDays}
-        userName={userName}
-        userPoints={points}
-        seniorMode={effectiveUrdu}
-      />
+      {showStreakLeaderboard && (
+        <Suspense fallback={null}>
+          <StreakLeaderboardModal
+            isOpen={true}
+            onClose={() => setShowStreakLeaderboard(false)}
+            userStreak={streakDays}
+            userName={userName}
+            userPoints={points}
+            seniorMode={effectiveUrdu}
+          />
+        </Suspense>
+      )}
 
       {/* 7-Day Daily Goals Calendar View Modal */}
-      <DailyGoalsCalendarModal
-        isOpen={showDailyGoalsCalendarModal || activeModal === 'dailyGoalsCalendar'}
-        onClose={() => {
-          setShowDailyGoalsCalendarModal(false);
-          if (activeModal === 'dailyGoalsCalendar') setActiveModal(null);
-        }}
-        streakDays={streakDays}
-        todayActivitiesCount={dailyGoalCount}
-        seniorMode={effectiveUrdu}
-      />
+      {(showDailyGoalsCalendarModal || activeModal === 'dailyGoalsCalendar') && (
+        <Suspense fallback={null}>
+          <DailyGoalsCalendarModal
+            isOpen={true}
+            onClose={() => {
+              setShowDailyGoalsCalendarModal(false);
+              if (activeModal === 'dailyGoalsCalendar') setActiveModal(null);
+            }}
+            streakDays={streakDays}
+            todayActivitiesCount={dailyGoalCount}
+            seniorMode={effectiveUrdu}
+          />
+        </Suspense>
+      )}
 
       {/* Hidden Admin Withdrawal Portal (Opened only by ADMIN_EMAIL) */}
-      <AdminWithdrawalModal
-        isOpen={showAdminModal}
-        onClose={() => setShowAdminModal(false)}
-        currentUserEmail={currentUser?.email}
-        seniorMode={effectiveUrdu}
-      />
+      {showAdminModal && (
+        <Suspense fallback={null}>
+          <AdminWithdrawalModal
+            isOpen={true}
+            onClose={() => setShowAdminModal(false)}
+            currentUserEmail={currentUser?.email}
+            seniorMode={effectiveUrdu}
+          />
+        </Suspense>
+      )}
 
       {/* App Update Prompt Modal (Optional vs Critical) */}
-      {appUpdateEval && (
-        <UpdateNotificationModal
-          isOpen={isUpdateModalOpen}
-          evaluation={appUpdateEval}
-          seniorMode={effectiveUrdu}
-          onDismissOptional={(version) => {
-            dismissOptionalUpdateVersion(version);
-            setAppUpdateEval((prev) =>
-              prev ? { ...prev, isDismissedForCurrentVersion: true, shouldPromptModal: false } : prev
-            );
-            setIsUpdateModalOpen(false);
-          }}
-          onClose={() => {
-            if (!appUpdateEval.isMandatory) {
+      {appUpdateEval && isUpdateModalOpen && (
+        <Suspense fallback={null}>
+          <UpdateNotificationModal
+            isOpen={true}
+            evaluation={appUpdateEval}
+            seniorMode={effectiveUrdu}
+            onDismissOptional={(version) => {
+              dismissOptionalUpdateVersion(version);
+              setAppUpdateEval((prev) =>
+                prev ? { ...prev, isDismissedForCurrentVersion: true, shouldPromptModal: false } : prev
+              );
               setIsUpdateModalOpen(false);
-            }
-          }}
-        />
+            }}
+            onClose={() => {
+              if (!appUpdateEval.isMandatory) {
+                setIsUpdateModalOpen(false);
+              }
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Sponsor Advertise With Us Modal */}
-      <SponsorAdvertiseModal
-        isOpen={showAdvertiseModal}
-        onClose={() => setShowAdvertiseModal(false)}
-        currentUser={currentUser}
-        seniorMode={effectiveUrdu}
-        onOpenAdvertiserPortal={() => {
-          setShowAdvertiseModal(false);
-          setShowAdvertiserPortalModal(true);
-        }}
-      />
+      {showAdvertiseModal && (
+        <Suspense fallback={null}>
+          <SponsorAdvertiseModal
+            isOpen={true}
+            onClose={() => setShowAdvertiseModal(false)}
+            currentUser={currentUser}
+            seniorMode={effectiveUrdu}
+            onOpenAdvertiserPortal={() => {
+              setShowAdvertiseModal(false);
+              setShowAdvertiserPortalModal(true);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Self-Serve Advertiser & Direct Sponsorship Portal Modal */}
-      <AdvertiserPortalModal
-        isOpen={showAdvertiserPortalModal}
-        onClose={() => setShowAdvertiserPortalModal(false)}
-        userUid={currentUser?.uid || 'guest'}
-        userEmail={currentUser?.email}
-        userName={currentUser?.displayName || userName}
-      />
+      {showAdvertiserPortalModal && (
+        <Suspense fallback={null}>
+          <AdvertiserPortalModal
+            isOpen={true}
+            onClose={() => setShowAdvertiserPortalModal(false)}
+            userUid={currentUser?.uid || 'guest'}
+            userEmail={currentUser?.email}
+            userName={currentUser?.displayName || userName}
+          />
+        </Suspense>
+      )}
 
       {/* Policy-Safe Interstitial on Returning to Home from Features (Suppressed in Owner Ad-Free Mode) */}
-      <AdMobInterstitialModal
-        isOpen={showFeatureExitInterstitial && !isOwnerLoggedIn && !hasAdFree}
-        onClose={() => setShowFeatureExitInterstitial(false)}
-        seniorMode={effectiveUrdu}
-        userEmail={currentUser?.email}
-      />
+      {showFeatureExitInterstitial && !isOwnerLoggedIn && !hasAdFree && (
+        <Suspense fallback={null}>
+          <AdMobInterstitialModal
+            isOpen={true}
+            onClose={() => setShowFeatureExitInterstitial(false)}
+            seniorMode={effectiveUrdu}
+            userEmail={currentUser?.email}
+          />
+        </Suspense>
+      )}
 
       {/* Engagement Hub Modals (Levels/Shield, Knowledge Album, 30-Day Courses, Weekly Challenge, Event Quizzes) */}
-      <EngagementModals
-        activeModal={engagementModal}
-        onClose={() => setEngagementModal(null)}
-        uid={currentUser?.uid || 'local'}
-        userName={userName}
-        totalPoints={totalJoyPointsEarned}
-        streakDays={streakDays}
-        quizzesCompletedCount={completedQuizIds.length}
-        onEarnPoints={handleEarnPoints}
-        onTriggerConfetti={handleTriggerConfetti}
-        seniorMode={effectiveUrdu}
-      />
+      {engagementModal !== null && (
+        <Suspense fallback={null}>
+          <EngagementModals
+            activeModal={engagementModal}
+            onClose={() => setEngagementModal(null)}
+            uid={currentUser?.uid || 'local'}
+            userName={userName}
+            totalPoints={totalJoyPointsEarned}
+            streakDays={streakDays}
+            quizzesCompletedCount={completedQuizIds.length}
+            onEarnPoints={handleEarnPoints}
+            onTriggerConfetti={handleTriggerConfetti}
+            seniorMode={effectiveUrdu}
+          />
+        </Suspense>
+      )}
 
       {/* Lightweight Canvas Confetti Effect */}
       <ConfettiEffect

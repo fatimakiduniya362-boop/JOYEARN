@@ -41,6 +41,12 @@ import {
 } from './shared/taskMarketplaceApi';
 import type { TaskMarketplaceState } from './shared/taskMarketplaceTypes';
 import { getTradingMarketSnapshot } from './shared/tradingMarketApi';
+import {
+  dispatchCloudflareSocialApi,
+  processNotificationQueueBatch,
+  type CloudflareSocialEnv,
+  type CfNotificationJob,
+} from './shared/cloudflareSocialApi';
 
 const FIREBASE_PROJECT_ID = 'gen-lang-client-0919717194';
 const FIREBASE_JWK_URL =
@@ -57,7 +63,7 @@ export interface WorkerAssetsBinding {
   fetch(request: Request): Promise<Response>;
 }
 
-export interface WorkerEnv {
+export interface WorkerEnv extends CloudflareSocialEnv {
   ASSETS?: WorkerAssetsBinding;
   ADMOB_SSV_KV?: WorkerKvNamespace;
   FIREBASE_SERVICE_ACCOUNT_JSON?: string;
@@ -127,8 +133,10 @@ function buildSsvCorsHeaders(request: Request): Record<string, string> {
   }
   return {
     'Access-Control-Allow-Origin': origin.trim(),
+    'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With, X-Upload-Offset',
+    'Access-Control-Expose-Headers': 'Accept-Ranges, Content-Range, Content-Length',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
@@ -703,6 +711,18 @@ export async function handleAdMobWorkerRequest(
     return jsonResponse(snapshot as unknown as Record<string, unknown>, 200, corsHeaders);
   }
 
+  // 3f. Cloudflare-native Auth, Private R2 Media Uploads/Streaming, Social Feed, Profile, Notifications & Push
+  const cfSocialResponse = await dispatchCloudflareSocialApi({
+    request,
+    url,
+    env,
+    corsHeaders,
+    waitUntil: _ctx?.waitUntil ? _ctx.waitUntil.bind(_ctx) : undefined,
+  });
+  if (cfSocialResponse) {
+    return cfSocialResponse;
+  }
+
   // Keep API responses strictly separated from frontend SPA HTML fallback
   if (url.pathname.startsWith('/api/')) {
     return jsonResponse({ error: 'API route not found.' }, 404, corsHeaders);
@@ -750,4 +770,10 @@ export async function handleAdMobWorkerRequest(
 
 export default {
   fetch: handleAdMobWorkerRequest,
+  async queue(
+    batch: { messages: Array<{ body: CfNotificationJob; ack(): void; retry(): void }> },
+    env: WorkerEnv
+  ): Promise<void> {
+    await processNotificationQueueBatch(batch, env);
+  },
 };

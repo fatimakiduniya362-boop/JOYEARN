@@ -45,7 +45,7 @@ import { soundService } from '../services/soundService';
 import { VideoEditorModal } from './VideoEditorModal';
 import { adMobManager } from '../services/adMobService';
 import { ChunkedUploadController } from '../services/platformApiService';
-import { ensureAuthenticatedFirebaseUser, waitForAuthReady } from '../services/googleAuth';
+import { ensureGuestOrAuthenticatedSession } from '../services/googleAuth';
 import {
   deleteStudioDraft,
   extractHashtagsFromText,
@@ -405,7 +405,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
   useEffect(() => {
     let cancelled = false;
     if (isOpen) {
-      void waitForAuthReady();
+      void ensureGuestOrAuthenticatedSession();
       setAcceptedTerms(hasAcceptedUgcTerms());
       setShowMoreOptions(false);
     }
@@ -506,15 +506,15 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
     mode === 'video' ? Boolean(selectedBlob) : mode === 'photos' ? photos.length > 0 : Boolean(audioBlob);
 
   const handleSaveDraft = async () => {
-    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'save drafts');
-    if (!authCheck.ok || !authCheck.user) {
-      setErrorMsg(authCheck.error || 'Unable to verify guest session to save drafts right now.');
+    const guestSession = await ensureGuestOrAuthenticatedSession();
+    if (!guestSession.ok || !guestSession.uid) {
+      setErrorMsg(guestSession.error || 'Unable to verify guest session to save drafts right now.');
       return;
     }
     soundService.playClick();
     const saved = await saveStudioDraft({
       id: activeDraftId,
-      uid: authCheck.user.uid,
+      uid: guestSession.uid,
       title: title.trim() || 'Untitled Studio Draft',
       description: description.trim(),
       hashtags: parsedHashtags,
@@ -600,15 +600,15 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
     adMobManager.setWorkflowBusy('upload', true);
 
     try {
-      const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'publish posts');
-      if (!authCheck.ok || !authCheck.user) {
-        setErrorMsg(authCheck.error || 'Unable to verify guest session right now.');
+      const guestSession = await ensureGuestOrAuthenticatedSession();
+      if (!guestSession.ok || !guestSession.uid) {
+        setErrorMsg(guestSession.error || 'Unable to verify guest session right now.');
         setIsUploading(false);
         setUploadStatus('error');
         publishLockRef.current = false;
         return;
       }
-      const verifiedUser = authCheck.user;
+      const verifiedUid = guestSession.uid;
       if (!retryVlogIdRef.current) {
         retryVlogIdRef.current = `vlog_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       }
@@ -620,9 +620,9 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
         mode === 'audio' ? 'audio' : mode === 'photos' ? (photos.length > 1 ? 'carousel' : 'photo') : 'video';
 
       const res = await submitVlog({
-        uid: verifiedUser.uid,
-        creatorName: currentUser?.displayName || verifiedUser.displayName || 'Guest',
-        creatorPhotoURL: currentUser?.photoURL || verifiedUser.photoURL || '',
+        uid: verifiedUid,
+        creatorName: currentUser?.displayName || guestSession.user?.displayName || 'Guest',
+        creatorPhotoURL: currentUser?.photoURL || guestSession.user?.photoURL || '',
         title: cleanTitle,
         description: description.trim() || cleanTitle,
         category: entertainmentCategory ? mapEntertainmentCategoryToVlogCategory(entertainmentCategory) : category,
@@ -630,7 +630,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
         hashtags: parsedHashtags,
         captionsText: captionsText.trim() || undefined,
         vlogId: vlogIdForAttempt,
-        idempotencyKey: `pub_${verifiedUser.uid}_${vlogIdForAttempt}`,
+        idempotencyKey: `pub_${verifiedUid}_${vlogIdForAttempt}`,
         existingUploadedVideoUrl: cachedUpload?.videoUrl,
         existingStoragePath: cachedUpload?.storagePath,
         mediaKind,
@@ -678,7 +678,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
       }
 
       if (activeDraftId) {
-        void deleteStudioDraft(verifiedUser.uid, activeDraftId).catch(() => {});
+        void deleteStudioDraft(verifiedUid, activeDraftId).catch(() => {});
       }
       retryVlogIdRef.current = undefined;
       uploadedMediaCacheRef.current = null;

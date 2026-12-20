@@ -34,13 +34,12 @@ import {
   writeLocalProfilePrefs,
 } from '../services/guestProfileService';
 import {
-  ensureAuthenticatedFirebaseUser,
   ensureGuestOrAuthenticatedSession,
   isLegacyLocalProfileUid,
 } from '../services/googleAuth';
-import { isStaticOrWorkerOrigin } from '../services/platformApiService';
 import { validateSelectedMediaFile } from '../services/cameraPermissionService';
 import { soundService } from '../services/soundService';
+import { AdBannerSlot } from './AdBannerSlot';
 
 export type ProfileContentTab = 'reels' | 'videos' | 'photos' | 'audio';
 
@@ -294,22 +293,17 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
     try {
       let uploadUid: string | null = null;
-      const authCheck = await ensureAuthenticatedFirebaseUser(effectiveUid, 'upload profile photo');
-      if (authCheck.ok && authCheck.user) {
-        uploadUid = authCheck.user.uid;
-      } else if (!isStaticOrWorkerOrigin()) {
-        const guestRes = await ensureGuestOrAuthenticatedSession();
-        if (guestRes.ok && guestRes.uid) {
-          uploadUid = guestRes.uid;
-        }
+      const guestRes = await ensureGuestOrAuthenticatedSession();
+      if (guestRes.ok && guestRes.uid) {
+        uploadUid = guestRes.uid;
       }
 
       if (!uploadUid) {
         setStatusMsg({
           type: 'error',
           text:
-            authCheck.error ||
-            'Cloud photo upload requires an active verified session (enable Anonymous sign-in in Firebase Console).',
+            guestRes.error ||
+            'Unable to connect to the Cloudflare session service. Please check your connection and try again.',
         });
         return;
       }
@@ -807,6 +801,15 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           </div>
         )}
       </section>
+
+      <div className="px-2 pt-3 pb-2">
+        <AdBannerSlot
+          placement="profile"
+          variant="adaptive_banner"
+          userEmail={currentUser?.email}
+          seniorMode={seniorMode}
+        />
+      </div>
 
       {/* Edit Profile Modal */}
       {isEditingProfile && (

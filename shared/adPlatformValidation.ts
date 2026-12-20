@@ -14,16 +14,142 @@ export const JOYEARN_PACKAGE_NAME = 'com.joyearn.rewards.learning';
 export const JOYEARN_FIREBASE_PROJECT_ID = 'gen-lang-client-0919717194';
 export const JOYEARN_WORKER_URL = 'https://joyearn.fatimakiduniya362.workers.dev';
 
+/**
+ * Actual AdMob dashboard metadata reported by owner (romeelajutt23@gmail.com).
+ * Package ID `com.joyearn.rewards.learning` is NOT modified in code without explicit authorization.
+ */
+export const DUPLICATE_OR_LEGACY_ADMOB_APP_IDS = [
+  'ca-app-pub-8422377062060454~8374158812', // duplicate: "joyearn" (no store linked, 0 ad units)
+  'ca-app-pub-8422377062060454~3121832137', // duplicate: "joyearn learner" (no store linked, 0 ad units)
+] as const;
+
+export const CANONICAL_ADMOB_DASHBOARD_INFO = {
+  MAIN_APP_NAME: 'JOY EARN LEARNER',
+  MAIN_APP_ID: 'ca-app-pub-8422377062060454~6528217967',
+  DASHBOARD_PUBLISHER_ID: 'pub-8422377062060454',
+  DASHBOARD_PLAY_LISTING: 'joyearn.learner.app',
+  CODEBASE_PACKAGE_ID: JOYEARN_PACKAGE_NAME,
+  PACKAGE_ID_MISMATCH: true,
+  APP_ADS_TXT_CURRENT_PUBLISHER_ID: 'pub-6394573678638730',
+  APP_ADS_TXT_PUBLISHER_MISMATCH: true,
+  PAYMENT_SETUP_STATUS: 'incomplete' as const,
+  APP_VERIFICATION_STATUS: 'not_verified' as const,
+  APPROVAL_STATUS: 'requires_review' as const,
+  AD_SERVING_STATUS: 'limited' as const,
+  ACTIVE_AD_UNITS_COUNT: 0,
+  DUPLICATE_APP_IDS: DUPLICATE_OR_LEGACY_ADMOB_APP_IDS,
+} as const;
+
+/**
+ * Centralized AdMob production configuration.
+ * - Canonical main Application ID is set to `ca-app-pub-8422377062060454~6528217967`.
+ * - All 6 Ad Unit IDs remain intentionally empty until created inside the main app in AdMob Console.
+ * - `APP_ADS_TXT` is preserved unchanged pending owner verification of publisher ownership
+ *   (`pub-6394573678638730` vs dashboard `pub-8422377062060454`).
+ */
+export const ADMOB_REQUIRED_ENV_KEYS = {
+  APP_ID: 'VITE_ADMOB_APP_ID',
+  BANNER: 'VITE_ADMOB_BANNER_UNIT_ID',
+  NATIVE: 'VITE_ADMOB_NATIVE_UNIT_ID',
+  INTERSTITIAL: 'VITE_ADMOB_INTERSTITIAL_UNIT_ID',
+  REWARDED: 'VITE_ADMOB_REWARDED_UNIT_ID',
+  REWARDED_INTERSTITIAL: 'VITE_ADMOB_REWARDED_INTERSTITIAL_UNIT_ID',
+  APP_OPEN: 'VITE_ADMOB_APP_OPEN_UNIT_ID',
+} as const;
+
 export const PRODUCTION_ADMOB_IDS = {
-  APP_ID: 'ca-app-pub-6394573678638730~2311915982',
-  BANNER: 'ca-app-pub-6394573678638730/2583378727',
-  NATIVE: 'ca-app-pub-6394573678638730/2994442261',
-  INTERSTITIAL: 'ca-app-pub-6394573678638730/7406340892',
-  REWARDED: 'ca-app-pub-6394573678638730/6751734774',
-  REWARDED_INTERSTITIAL: 'ca-app-pub-6394573678638730/5474759236',
-  APP_OPEN: 'ca-app-pub-6394573678638730/6348857202',
+  APP_ID: 'ca-app-pub-8422377062060454~6528217967',
+  BANNER: '',
+  NATIVE: '',
+  INTERSTITIAL: '',
+  REWARDED: '',
+  REWARDED_INTERSTITIAL: '',
+  APP_OPEN: '',
   APP_ADS_TXT: 'google.com, pub-6394573678638730, DIRECT, f08c47fec0942fa0',
 } as const;
+
+export const ADMOB_GOOGLE_TEST_PUBLISHER_TOKEN = '3940256099942544';
+
+export function isDuplicateAdMobAppId(value?: string | null): boolean {
+  const trimmed = String(value || '').trim();
+  return (DUPLICATE_OR_LEGACY_ADMOB_APP_IDS as readonly string[]).includes(trimmed);
+}
+
+export function isValidProductionAdMobAppId(value?: string | null): boolean {
+  const trimmed = String(value || '').trim();
+  return (
+    /^ca-app-pub-\d{16}~\d{10}$/.test(trimmed) &&
+    !trimmed.includes(ADMOB_GOOGLE_TEST_PUBLISHER_TOKEN) &&
+    !isDuplicateAdMobAppId(trimmed)
+  );
+}
+
+export function isValidProductionAdMobUnitId(value?: string | null): boolean {
+  const trimmed = String(value || '').trim();
+  return (
+    /^ca-app-pub-\d{16}\/\d{10}$/.test(trimmed) &&
+    !trimmed.includes(ADMOB_GOOGLE_TEST_PUBLISHER_TOKEN)
+  );
+}
+
+export function isPermanentAdMobErrorCode(errorCode?: string | number | null): boolean {
+  const normalized = String(errorCode ?? '').trim().toUpperCase();
+  if (!normalized) return false;
+  return (
+    normalized === '1' || // ERROR_CODE_INVALID_REQUEST
+    normalized === '8' || // ERROR_CODE_APP_ID_MISSING
+    normalized === '10' || // ERROR_CODE_REQUEST_ID_MISMATCH
+    normalized === '11' || // ERROR_CODE_INVALID_AD_STRING
+    normalized === 'UNCONFIGURED_UNIT_ID' ||
+    normalized === 'ADS_DISABLED' ||
+    normalized === 'INVALID_REQUEST' ||
+    normalized === 'APP_ID_MISSING' ||
+    normalized === 'DUPLICATE_APP_ID' ||
+    normalized === 'INVALID_UNIT_FORMAT' ||
+    normalized === 'ACCOUNT_LIMITED' ||
+    normalized === 'PAYMENT_INCOMPLETE'
+  );
+}
+
+export function validateProductionAdMobConfig(config: {
+  ADMOB_APP_ID?: string | null;
+  BANNER_HOME_UNIT_ID?: string | null;
+  NATIVE_UNIT_ID?: string | null;
+  INTERSTITIAL_UNIT_ID?: string | null;
+  REWARDED_UNIT_ID?: string | null;
+  REWARDED_INTERSTITIAL_UNIT_ID?: string | null;
+  APP_OPEN_UNIT_ID?: string | null;
+}): { configured: boolean; missingOrInvalid: string[]; duplicates: string[] } {
+  const missingOrInvalid: string[] = [];
+  if (!isValidProductionAdMobAppId(config.ADMOB_APP_ID)) {
+    missingOrInvalid.push('ADMOB_APP_ID');
+  }
+  const unitEntries: Array<[string, string | null | undefined]> = [
+    ['ADMOB_BANNER_UNIT_ID', config.BANNER_HOME_UNIT_ID],
+    ['ADMOB_NATIVE_UNIT_ID', config.NATIVE_UNIT_ID],
+    ['ADMOB_INTERSTITIAL_UNIT_ID', config.INTERSTITIAL_UNIT_ID],
+    ['ADMOB_REWARDED_UNIT_ID', config.REWARDED_UNIT_ID],
+    ['ADMOB_REWARDED_INTERSTITIAL_UNIT_ID', config.REWARDED_INTERSTITIAL_UNIT_ID],
+    ['ADMOB_APP_OPEN_UNIT_ID', config.APP_OPEN_UNIT_ID],
+  ];
+  const seen = new Map<string, string>();
+  const duplicates: string[] = [];
+  for (const [key, val] of unitEntries) {
+    const trimmed = String(val || '').trim();
+    if (!isValidProductionAdMobUnitId(trimmed)) {
+      missingOrInvalid.push(key);
+    } else if (seen.has(trimmed)) {
+      duplicates.push(`${key} == ${seen.get(trimmed)}`);
+    } else {
+      seen.set(trimmed, key);
+    }
+  }
+  return {
+    configured: missingOrInvalid.length === 0 && duplicates.length === 0,
+    missingOrInvalid,
+    duplicates,
+  };
+}
 
 export const SPONSOR_AD_CATEGORIES = [
   'Education & Learning',

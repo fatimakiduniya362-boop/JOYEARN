@@ -604,7 +604,9 @@ export const CarRacingGameModal: React.FC<CarRacingGameModalProps> = ({
       {/* TOP-LEFT: Pause Button + POS/LAP Panel + 6-Row Live Leaderboard */}
       <div
         className={`pointer-events-none absolute z-20 flex flex-col ${
-          isCompactViewport ? 'top-2 left-2.5 gap-1.5' : 'top-2.5 left-2.5 sm:top-4 sm:left-4 gap-2 sm:gap-3'
+          isCompactViewport
+            ? 'top-[max(env(safe-area-inset-top),8px)] left-[max(env(safe-area-inset-left),10px)] gap-1.5'
+            : 'top-[max(env(safe-area-inset-top),10px)] left-[max(env(safe-area-inset-left),10px)] sm:top-4 sm:left-4 gap-2 sm:gap-3'
         }`}
       >
         <div className={`flex items-start ${isCompactViewport ? 'gap-2' : 'gap-2 sm:gap-2.5'}`}>
@@ -655,7 +657,7 @@ export const CarRacingGameModal: React.FC<CarRacingGameModalProps> = ({
 
         {/* 6-Row Live Leaderboard (TurboMax, SpeedRider, You, RacerPro, NitroKing, FastLane) */}
         <div
-          className={`flex flex-col gap-[2px] ${isCompactViewport ? 'w-[146px]' : 'w-[152px] sm:w-[205px]'}`}
+          className={`flex flex-col gap-[2px] ${isCompactViewport ? 'w-[140px] max-[360px]:w-[128px]' : 'w-[152px] max-[360px]:w-[132px] sm:w-[205px]'}`}
           data-testid="racing-leaderboard"
         >
           {raceState.leaderboard.map((entry) => (
@@ -687,7 +689,9 @@ export const CarRacingGameModal: React.FC<CarRacingGameModalProps> = ({
       {/* TOP-RIGHT: Rainbow Arc Speedometer + Nitro +20 / Drift +50 Status Strips */}
       <div
         className={`pointer-events-none absolute z-20 flex flex-col items-end ${
-          isCompactViewport ? 'top-1.5 right-2.5 gap-1.5' : 'top-2 right-2.5 sm:top-3 sm:right-4 gap-3 sm:gap-5'
+          isCompactViewport
+            ? 'top-[max(env(safe-area-inset-top),6px)] right-[max(env(safe-area-inset-right),10px)] gap-1.5'
+            : 'top-[max(env(safe-area-inset-top),8px)] right-[max(env(safe-area-inset-right),10px)] sm:top-3 sm:right-4 gap-3 sm:gap-5'
         }`}
       >
         <ArcSpeedometer speedKmh={raceState.player.speedKmh} compact={isCompactViewport} />
@@ -695,8 +699,8 @@ export const CarRacingGameModal: React.FC<CarRacingGameModalProps> = ({
         <div className="flex flex-col items-end gap-1">
           {/* Nitro +20 Status Banner */}
           <div
-            className={`flex items-center justify-end gap-2 px-3 py-1 bg-gradient-to-l from-[#0b1024]/85 via-[#131a36]/75 to-transparent transition-opacity duration-200 ${
-              isCompactViewport ? 'min-w-[128px]' : 'min-w-[136px] sm:px-4 sm:py-1.5 sm:min-w-[178px]'
+            className={`flex items-center justify-end gap-2 px-2.5 min-[360px]:px-3 py-1 bg-gradient-to-l from-[#0b1024]/85 via-[#131a36]/75 to-transparent transition-opacity duration-200 ${
+              isCompactViewport ? 'min-w-[116px] min-[360px]:min-w-[128px]' : 'min-w-[112px] min-[360px]:min-w-[136px] sm:px-4 sm:py-1.5 sm:min-w-[178px]'
             } ${
               raceState.player.isNitroActive || raceState.nitroFlashSec > 0 ? 'opacity-100' : 'opacity-85'
             }`}
@@ -704,15 +708,15 @@ export const CarRacingGameModal: React.FC<CarRacingGameModalProps> = ({
             <svg viewBox="0 0 24 24" className={`${isCompactViewport ? 'w-3.5 h-3.5' : 'w-4 h-4 sm:w-5 sm:h-5'} text-[#38bdf8] drop-shadow-[0_0_6px_rgba(56,189,248,0.95)]`} fill="currentColor">
               <path d="M13 2L4 14h6l-1 8 10-12h-6l0-8z" />
             </svg>
-            <span className={`font-black italic text-[#facc15] tracking-tight drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)] ${isCompactViewport ? 'text-xs' : 'text-sm sm:text-lg'}`}>
+            <span className={`font-black italic text-[#facc15] tracking-tight drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)] ${isCompactViewport ? 'text-xs' : 'text-xs min-[360px]:text-sm sm:text-lg'}`}>
               Nitro +{raceState.lastNitroGain}
             </span>
           </div>
 
           {/* Drift +50 Status Banner */}
           <div
-            className={`flex items-center justify-end gap-2 px-3 py-1 bg-gradient-to-l from-[#0b1024]/85 via-[#131a36]/75 to-transparent transition-opacity duration-200 ${
-              isCompactViewport ? 'min-w-[128px]' : 'min-w-[136px] sm:px-4 sm:py-1.5 sm:min-w-[178px]'
+            className={`flex items-center justify-end gap-2 px-2.5 min-[360px]:px-3 py-1 bg-gradient-to-l from-[#0b1024]/85 via-[#131a36]/75 to-transparent transition-opacity duration-200 ${
+              isCompactViewport ? 'min-w-[116px] min-[360px]:min-w-[128px]' : 'min-w-[112px] min-[360px]:min-w-[136px] sm:px-4 sm:py-1.5 sm:min-w-[178px]'
             } ${
               raceState.player.isDrifting || raceState.driftFlashSec > 0 ? 'opacity-100' : 'opacity-85'
             }`}
@@ -745,8 +749,8 @@ export const CarRacingGameModal: React.FC<CarRacingGameModalProps> = ({
         data-testid="racing-steering-wheel"
         className={`absolute z-20 rounded-full touch-none cursor-grab active:cursor-grabbing flex items-center justify-center ${
           isCompactViewport
-            ? 'bottom-2.5 left-3 w-[88px] h-[88px]'
-            : 'bottom-3 left-3 sm:bottom-5 sm:left-5 w-[92px] h-[92px] sm:w-[138px] sm:h-[138px]'
+            ? 'bottom-[max(env(safe-area-inset-bottom),10px)] left-[max(env(safe-area-inset-left),12px)] w-[88px] h-[88px]'
+            : 'bottom-[max(env(safe-area-inset-bottom),12px)] left-[max(env(safe-area-inset-left),12px)] sm:bottom-5 sm:left-5 w-[92px] h-[92px] sm:w-[138px] sm:h-[138px]'
         }`}
       >
         <svg
@@ -790,7 +794,9 @@ export const CarRacingGameModal: React.FC<CarRacingGameModalProps> = ({
       {/* BOTTOM-RIGHT: Glowing Cyan Nitro Button + Metallic Brake & Accelerator Pedals */}
       <div
         className={`absolute z-20 flex flex-col items-end ${
-          isCompactViewport ? 'bottom-2.5 right-3 gap-1.5' : 'bottom-3 right-3 sm:bottom-5 sm:right-5 gap-2 sm:gap-3'
+          isCompactViewport
+            ? 'bottom-[max(env(safe-area-inset-bottom),10px)] right-[max(env(safe-area-inset-right),12px)] gap-1.5'
+            : 'bottom-[max(env(safe-area-inset-bottom),12px)] right-[max(env(safe-area-inset-right),12px)] sm:bottom-5 sm:right-5 gap-2 sm:gap-3'
         }`}
       >
         {/* Nitro Bottle Circular Button */}

@@ -1,1 +1,340 @@
-if(!self.define){let e,s={};const n=(n,i)=>(n=new URL(n+".js",i).href,s[n]||new Promise(s=>{if("document"in self){const e=document.createElement("script");e.src=n,e.onload=s,document.head.appendChild(e)}else e=n,importScripts(n),s()}).then(()=>{let e=s[n];if(!e)throw new Error(`Module ${n} didn’t register its module`);return e}));self.define=(i,r)=>{const l=e||("document"in self?document.currentScript.src:"")||location.href;if(s[l])return;let a={};const o=e=>n(e,l),t={module:{uri:l},exports:a,require:o};s[l]=Promise.all(i.map(e=>t[e]||o(e))).then(e=>(r(...e),a))}}define(["./workbox-9c191d2f"],function(e){"use strict";self.skipWaiting(),e.clientsClaim(),e.precacheAndRoute([{url:"registerSW.js",revision:"1872c500de691dce40960bb85481de07"},{url:"index.html",revision:"7bae17ae746d54513f803b8f8f33c6b6"},{url:"firebase-messaging-sw.js",revision:"4e263d7513703f928ac0029f486f81c2"},{url:"assets/vendor-ui-C7MAakqn.js",revision:null},{url:"assets/vendor-react-B0kqa06o.js",revision:null},{url:"assets/vendor-physics-Bx5vPg8d.js",revision:null},{url:"assets/vendor-charts-CScC37mm.js",revision:null},{url:"assets/rolldown-runtime-DQp2zzRu.js",revision:null},{url:"assets/index-CM6lkjDM.js",revision:null},{url:"assets/index-BPjrDW0O.css",revision:null},{url:"assets/feature-studio-CvegZjea.js",revision:null},{url:"assets/feature-owner-CXjTc-7B.js",revision:null},{url:"assets/feature-games-CJbVHOtY.js",revision:null},{url:"assets/data-videos-BEvew2iN.js",revision:null},{url:"assets/data-content-DBzyQ2Zs.js",revision:null},{url:"app-ads.txt",revision:"ea779a053c85213ad33f442c8f4b961f"},{url:"apple-touch-icon.png",revision:"1fb41634cae501500add4b1118fd2036"},{url:"icon.svg",revision:"2fabfd383853b84e66390975af0374bb"},{url:"pwa-192x192.png",revision:"dd971702511532962c48d2a897284537"},{url:"pwa-512x512.png",revision:"91e3dc9b12ac7a908a5b20442d33107a"},{url:"pwa-maskable-512x512.png",revision:"21bef87ca5ebec653eb2e517e69df264"},{url:".well-known/assetlinks.json",revision:"98aa9b43ebe4fa5954c33d7583459cca"},{url:"manifest.webmanifest",revision:"f647a1a38f55430734283fa629c03c5e"}],{}),e.cleanupOutdatedCaches(),e.registerRoute(new e.NavigationRoute(e.createHandlerBoundToURL("index.html"),{denylist:[/^\/api\//,/^\/__\//,/^\/app-ads\.txt$/,/^\/\.well-known\//,/[?&]connectivity_ping=/]}))});
+/**
+ * Copyright 2018 Google Inc. All Rights Reserved.
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// If the loader is already loaded, just stop.
+if (!self.define) {
+  let registry = {};
+
+  // Used for `eval` and `importScripts` where we can't get script URL by other means.
+  // In both cases, it's safe to use a global var because those functions are synchronous.
+  let nextDefineUri;
+
+  const singleRequire = (uri, parentUri) => {
+    uri = new URL(uri + ".js", parentUri).href;
+    return registry[uri] || (
+      
+        new Promise(resolve => {
+          if ("document" in self) {
+            const script = document.createElement("script");
+            script.src = uri;
+            script.onload = resolve;
+            document.head.appendChild(script);
+          } else {
+            nextDefineUri = uri;
+            importScripts(uri);
+            resolve();
+          }
+        })
+      
+      .then(() => {
+        let promise = registry[uri];
+        if (!promise) {
+          throw new Error(`Module ${uri} didn’t register its module`);
+        }
+        return promise;
+      })
+    );
+  };
+
+  self.define = (depsNames, factory) => {
+    const uri = nextDefineUri || ("document" in self ? document.currentScript.src : "") || location.href;
+    if (registry[uri]) {
+      // Module is already loading or loaded.
+      return;
+    }
+    let exports = {};
+    const require = depUri => singleRequire(depUri, uri);
+    const specialDeps = {
+      module: { uri },
+      exports,
+      require
+    };
+    registry[uri] = Promise.all(depsNames.map(
+      depName => specialDeps[depName] || require(depName)
+    )).then(deps => {
+      factory(...deps);
+      return exports;
+    });
+  };
+}
+define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
+
+  self.skipWaiting();
+  workbox.clientsClaim();
+  /**
+   * The precacheAndRoute() method efficiently caches and responds to
+   * requests for URLs in the manifest.
+   * See https://goo.gl/S9QRab
+   */
+  workbox.precacheAndRoute([{
+    "url": "registerSW.js",
+    "revision": "1872c500de691dce40960bb85481de07"
+  }, {
+    "url": "joyearn-push-sw.js",
+    "revision": "d49bcf005b5d4aad0e78cb7ecf1b1d9d"
+  }, {
+    "url": "index.html",
+    "revision": "fa8a50a5ab4f63accd3a857c7fd8638f"
+  }, {
+    "url": "assets/vlogStudioService-DkysWAc9.js",
+    "revision": null
+  }, {
+    "url": "assets/videoAdminService-CIva91X1.js",
+    "revision": null
+  }, {
+    "url": "assets/vendor-vision-Dotnvi3f.js",
+    "revision": null
+  }, {
+    "url": "assets/vendor-ui-D1IbvQAv.js",
+    "revision": null
+  }, {
+    "url": "assets/vendor-react-BXfTwIk0.js",
+    "revision": null
+  }, {
+    "url": "assets/vendor-physics-B8orhif-.js",
+    "revision": null
+  }, {
+    "url": "assets/vendor-firebase-C5m4k3fW.js",
+    "revision": null
+  }, {
+    "url": "assets/use-reduced-motion-BJGvHPl0.js",
+    "revision": null
+  }, {
+    "url": "assets/sponsorAdsService-DvkgpEJa.js",
+    "revision": null
+  }, {
+    "url": "assets/safeLogger-KDx1yNuo.js",
+    "revision": null
+  }, {
+    "url": "assets/rolldown-runtime-Dwys_PaA.js",
+    "revision": null
+  }, {
+    "url": "assets/platformApiService-C9aSChVu.js",
+    "revision": null
+  }, {
+    "url": "assets/index-DUm6qnHK.css",
+    "revision": null
+  }, {
+    "url": "assets/index-BzEAPAIN.js",
+    "revision": null
+  }, {
+    "url": "assets/haptics-DXJCfeha.js",
+    "revision": null
+  }, {
+    "url": "assets/googleAuth-Bb9yFhR_.js",
+    "revision": null
+  }, {
+    "url": "assets/firestoreService-C96MNXea.js",
+    "revision": null
+  }, {
+    "url": "assets/dataSaverService-Ckc1oycg.js",
+    "revision": null
+  }, {
+    "url": "assets/data-videos-C3sdd7T8.js",
+    "revision": null
+  }, {
+    "url": "assets/data-content-ClYEIksk.js",
+    "revision": null
+  }, {
+    "url": "assets/dailyMissionsService-DHLrzTfP.js",
+    "revision": null
+  }, {
+    "url": "assets/adPlatformValidation-DtR_F0un.js",
+    "revision": null
+  }, {
+    "url": "assets/WalletPage-BtuqRjdq.js",
+    "revision": null
+  }, {
+    "url": "assets/VlogsSection-D0lPk0k1.js",
+    "revision": null
+  }, {
+    "url": "assets/VirtualGarden-D8SiGetg.js",
+    "revision": null
+  }, {
+    "url": "assets/VirtualCurrencyDisclaimer-CSYRC1R8.js",
+    "revision": null
+  }, {
+    "url": "assets/UpdateNotificationModal-CnSxwmcu.js",
+    "revision": null
+  }, {
+    "url": "assets/TreasureMazeGameModal-Bz8nlP78.js",
+    "revision": null
+  }, {
+    "url": "assets/ThemeSelectorModal-Kvlxc8oA.js",
+    "revision": null
+  }, {
+    "url": "assets/TasksPage-DY4EzFbD.js",
+    "revision": null
+  }, {
+    "url": "assets/StreakLeaderboardModal-OEKZsgqp.js",
+    "revision": null
+  }, {
+    "url": "assets/SponsorSection-FSaN6sMx.js",
+    "revision": null
+  }, {
+    "url": "assets/SponsorAdvertiseModal-D5vxY8qV.js",
+    "revision": null
+  }, {
+    "url": "assets/ShopMarketModal-DE1oDCw8.js",
+    "revision": null
+  }, {
+    "url": "assets/SettingsModal-pj1ZyVvY.js",
+    "revision": null
+  }, {
+    "url": "assets/ProfilePage-mPhKn-4S.js",
+    "revision": null
+  }, {
+    "url": "assets/PrivacyPolicyModal-Brmoc9wu.js",
+    "revision": null
+  }, {
+    "url": "assets/PersonalDashboardModal-BCASMAlz.js",
+    "revision": null
+  }, {
+    "url": "assets/OfflineModal-BxvxkJJS.js",
+    "revision": null
+  }, {
+    "url": "assets/NotificationCenterModal-D-LYcDOD.js",
+    "revision": null
+  }, {
+    "url": "assets/MiniGames-B5CAVLaD.js",
+    "revision": null
+  }, {
+    "url": "assets/MessyRoomGameModal-DiN1urTA.js",
+    "revision": null
+  }, {
+    "url": "assets/LudoGame-ZvvSTntP.js",
+    "revision": null
+  }, {
+    "url": "assets/LuckyWheelModal-KQkiDQzT.js",
+    "revision": null
+  }, {
+    "url": "assets/LiveStreamModal-CoVpYX6Y.js",
+    "revision": null
+  }, {
+    "url": "assets/LearnPage-D3Zp2IDx.js",
+    "revision": null
+  }, {
+    "url": "assets/KidsZone-mHT6L5xF.js",
+    "revision": null
+  }, {
+    "url": "assets/JoyEarnTradingView-DfR20X0t.js",
+    "revision": null
+  }, {
+    "url": "assets/InviteModal-DXGWNKW4.js",
+    "revision": null
+  }, {
+    "url": "assets/GoogleAuthModal-D4tBLkOP.js",
+    "revision": null
+  }, {
+    "url": "assets/GamesPage-DZ_0flrQ.js",
+    "revision": null
+  }, {
+    "url": "assets/GalleryUploadModal--6thljTr.js",
+    "revision": null
+  }, {
+    "url": "assets/EngagementModals-DJt6wfeB.js",
+    "revision": null
+  }, {
+    "url": "assets/EngagementHubCard-BcFcVJag.js",
+    "revision": null
+  }, {
+    "url": "assets/EarningDashboardsSection-BCfnay3l.js",
+    "revision": null
+  }, {
+    "url": "assets/DailyTasksCard-BR41hUse.js",
+    "revision": null
+  }, {
+    "url": "assets/DailyMissionsModal-BCXog1cj.js",
+    "revision": null
+  }, {
+    "url": "assets/DailyMissionsCard-BnMhnI0m.js",
+    "revision": null
+  }, {
+    "url": "assets/DailyGoalsCalendarModal-ZEXBnsHY.js",
+    "revision": null
+  }, {
+    "url": "assets/DailyChestModal-HE8fQeAp.js",
+    "revision": null
+  }, {
+    "url": "assets/CreatorChannelModal-B_MoBW_K.js",
+    "revision": null
+  }, {
+    "url": "assets/CreatorAgencyModal-pAILewOY.js",
+    "revision": null
+  }, {
+    "url": "assets/CommunitySafetyModal-B8c3jE5E.js",
+    "revision": null
+  }, {
+    "url": "assets/CommunityChatModal-DNMmZstN.js",
+    "revision": null
+  }, {
+    "url": "assets/CarRacingGameModal-BkD7mcWD.js",
+    "revision": null
+  }, {
+    "url": "assets/CannonBlastGameModal-CPkqwP2H.js",
+    "revision": null
+  }, {
+    "url": "assets/CameraStudioModal-DvVU0LS8.js",
+    "revision": null
+  }, {
+    "url": "assets/BlockBlastGameModal-BntePhJJ.js",
+    "revision": null
+  }, {
+    "url": "assets/AppRateModal-BjCBAIOR.js",
+    "revision": null
+  }, {
+    "url": "assets/AndroidOAuthBridgePage-BHpOdcdi.js",
+    "revision": null
+  }, {
+    "url": "assets/AdvertiserPortalModal-BNw66HDf.js",
+    "revision": null
+  }, {
+    "url": "assets/AdminWithdrawalModal-kcSoeEeT.js",
+    "revision": null
+  }, {
+    "url": "assets/AdMobRewardedModal-vSE0eB6R.js",
+    "revision": null
+  }, {
+    "url": "assets/AdMobInterstitialModal-7mwK_cW-.js",
+    "revision": null
+  }, {
+    "url": "app-ads.txt",
+    "revision": "ea779a053c85213ad33f442c8f4b961f"
+  }, {
+    "url": "apple-touch-icon.png",
+    "revision": "1fb41634cae501500add4b1118fd2036"
+  }, {
+    "url": "icon.svg",
+    "revision": "2fabfd383853b84e66390975af0374bb"
+  }, {
+    "url": "pwa-192x192.png",
+    "revision": "dd971702511532962c48d2a897284537"
+  }, {
+    "url": "pwa-512x512.png",
+    "revision": "91e3dc9b12ac7a908a5b20442d33107a"
+  }, {
+    "url": "pwa-maskable-512x512.png",
+    "revision": "21bef87ca5ebec653eb2e517e69df264"
+  }, {
+    "url": ".well-known/assetlinks.json",
+    "revision": "98aa9b43ebe4fa5954c33d7583459cca"
+  }, {
+    "url": "manifest.webmanifest",
+    "revision": "f647a1a38f55430734283fa629c03c5e"
+  }], {});
+  workbox.cleanupOutdatedCaches();
+  workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html"), {
+    denylist: [/^\/api\//, /^\/__\//, /^\/app-ads\.txt$/, /^\/\.well-known\//, /[?&]connectivity_ping=/]
+  }));
+
+}));

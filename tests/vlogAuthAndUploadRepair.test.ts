@@ -142,19 +142,19 @@ async function runRepairVerificationSuite() {
   // TEST 4: Honest upload error mapping (no misleading "Please sign in" on quota/network)
   // -------------------------------------------------------------------------
   {
-    const networkMsg = formatUploadFailureMessage({ code: 'storage/retry-limit-exceeded' });
+    const networkMsg = formatUploadFailureMessage({ message: 'Network request failed' });
     assert.ok(networkMsg.toLowerCase().includes('network'));
     assert.equal(networkMsg.includes('Please sign in to perform this action'), false);
 
-    const quotaMsg = formatUploadFailureMessage({ code: 'storage/quota-exceeded' });
-    assert.ok(quotaMsg.toLowerCase().includes('busy'));
-    assert.equal(quotaMsg.includes('Please sign in'), false);
+    const unconfiguredMsg = formatUploadFailureMessage({ message: '503 R2 bucket not configured' });
+    assert.ok(unconfiguredMsg.toLowerCase().includes('r2') || unconfiguredMsg.toLowerCase().includes('cloudflare'));
+    assert.equal(unconfiguredMsg.includes('Please sign in'), false);
 
-    const cancelMsg = formatUploadFailureMessage({ code: 'storage/canceled' });
+    const cancelMsg = formatUploadFailureMessage({ code: 'canceled' });
     assert.equal(cancelMsg, 'Upload cancelled.');
 
-    const authMsg = formatUploadFailureMessage({ code: 'storage/unauthorized' });
-    assert.ok(authMsg.toLowerCase().includes('sign in'));
+    const authMsg = formatUploadFailureMessage({ message: '401 Unauthorized' });
+    assert.ok(authMsg.toLowerCase().includes('session'));
     console.log('PASS: Test 4 Upload error classification avoids misleading sign-in errors');
   }
 
@@ -228,7 +228,7 @@ async function runRepairVerificationSuite() {
     assert.ok(authModalSrc.includes('hasVerifiedFirebaseSession'), 'GoogleAuthModal must verify real Firebase session');
 
     const gallerySrc = fs.readFileSync(path.join(root, 'src/components/GalleryUploadModal.tsx'), 'utf8');
-    assert.ok(gallerySrc.includes('ensureAuthenticatedFirebaseUser'), 'GalleryUploadModal must await auth readiness');
+    assert.ok(gallerySrc.includes('ensureGuestOrAuthenticatedSession'), 'GalleryUploadModal must await Cloudflare guest session readiness');
     assert.ok(gallerySrc.includes('loadDraftVideoBlob'), 'GalleryUploadModal must restore draft video blob');
     assert.ok(gallerySrc.includes('retryVlogIdRef'), 'GalleryUploadModal must reuse vlogId for idempotent retry');
 
@@ -257,7 +257,8 @@ async function runRepairVerificationSuite() {
     assert.ok(googleAuthSrc.includes('authStateReady'), 'googleAuth awaits Firebase authStateReady');
     assert.ok(googleAuthSrc.includes('getFreshFirebaseIdToken'), 'googleAuth supports token refresh');
     assert.ok(googleAuthSrc.includes('ensureGuestOrAuthenticatedSession'), 'googleAuth supports server-verified guest session flow');
-    assert.ok(googleAuthSrc.includes('signInAnonymously'), 'googleAuth uses real Firebase Anonymous Auth for login-free guest UIDs');
+    assert.ok(googleAuthSrc.includes('/api/v1/auth/guest'), 'googleAuth uses Cloudflare HMAC guest sessions for login-free UIDs');
+    assert.equal(googleAuthSrc.includes('signInAnonymously('), false, 'Firebase signInAnonymously must not be called');
 
     console.log('PASS: Test 6 Auth UI, Studio upload flows, storage.rules & firestore.rules verified');
   }

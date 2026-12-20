@@ -29,6 +29,11 @@ import {
   waitForAuthReady,
   getFreshFirebaseIdToken,
 } from './googleAuth';
+import {
+  apiFetch,
+  getPlatformApiSessionToken,
+  getPlatformApiSessionUid,
+} from './platformApiService';
 import { getLocalDateKey } from './learningStreakService';
 import {
   MIN_WITHDRAW_USD,
@@ -836,8 +841,162 @@ async function executeCommitAtomicPointsTransaction(params: {
     };
   }
 
-  // Authenticated user with verified Firebase Auth session + token:
-  // Execute atomic Firestore transaction with one token-refresh retry if needed (never on service-level unavailable).
+  // Cloudflare-first atomic wallet transaction (eliminates Firestore permission-denied RPCs)
+  const cfToken = getPlatformApiSessionToken();
+  const cfUid = getPlatformApiSessionUid();
+  if (cfToken && (!cfUid || cfUid === uid)) {
+    const cfRes = await apiFetch<{
+      status?: 'committed' | 'duplicate' | 'rejected';
+      txId?: string;
+      points?: number;
+      totalEarned?: number;
+      todayPoints?: number;
+      streakDays?: number;
+      taskPoints?: number;
+      activityXp?: number;
+      dailyRewardPoints?: number;
+      referralPoints?: number;
+      eligiblePoints?: number;
+      totalEligiblePointsEarned?: number;
+      convertedDollarBalance?: number;
+      approvedBalanceUSD?: number;
+      entry?: PointsLedgerEntry;
+      reason?: string;
+      error?: string;
+    }>('/api/v1/wallet/transactions', {
+      method: 'POST',
+      requireAuth: true,
+      timeoutMs: 12_000,
+      body: JSON.stringify({
+        txId: cleanTxId,
+        pointsDelta: walletDelta,
+        reason: reason.slice(0, 200),
+        activityRef: activityRef.slice(0, 100),
+        category,
+        sdkVerified: Boolean(sdkVerified),
+        todayKey,
+        streakDays,
+      }),
+    });
+
+    if (cfRes.ok && cfRes.data && (cfRes.data.status === 'committed' || cfRes.data.status === 'duplicate')) {
+      const txStatus: 'committed' | 'duplicate' = cfRes.data.status;
+      const d = cfRes.data;
+      const confirmedBalance = Math.max(0, Number(d.points ?? vault.points));
+      const confirmedTotal = Math.max(confirmedBalance, Number(d.totalEarned ?? vault.totalEarned));
+      const confirmedToday = Math.max(0, Number(d.todayPoints ?? vault.todayPoints));
+      const confirmedStreak = Math.max(vault.streakDays, Number(d.streakDays ?? vault.streakDays));
+      const confirmedApprovedUsd = Math.max(vault.approvedBalanceUSD || 0, Number(d.approvedBalanceUSD ?? 0));
+      const verifiedEntry: PointsLedgerEntry = d.entry
+        ? { ...d.entry, uid, status: 'verified' }
+        : { ...localEntry, balanceAfter: confirmedBalance, status: 'verified' };
+
+      saveLocalPointsVault(uid, {
+        ...vault,
+        uid,
+        points: confirmedBalance,
+        todayPoints: confirmedToday,
+        todayDateKey: todayKey,
+        totalEarned: confirmedTotal,
+        streakDays: confirmedStreak,
+        approvedBalanceUSD: confirmedApprovedUsd,
+        eligiblePoints: Math.max(vault.eligiblePoints, Number(d.eligiblePoints ?? 0)),
+        totalEligiblePointsEarned: Math.max(vault.totalEligiblePointsEarned, Number(d.totalEligiblePointsEarned ?? 0)),
+        convertedDollarBalance: Math.max(vault.convertedDollarBalance, Number(d.convertedDollarBalance ?? 0)),
+        taskPoints: Math.max(vault.taskPoints || 0, Number(d.taskPoints ?? 0)),
+        activityXp: Math.max(vault.activityXp, Number(d.activityXp ?? 0)),
+        dailyRewardPoints: Math.max(vault.dailyRewardPoints, Number(d.dailyRewardPoints ?? 0)),
+        referralPoints: Math.max(vault.referralPoints, Number(d.referralPoints ?? 0)),
+        lastVerifiedAt: nowIso,
+        pendingTxs: remainingPendingOthers,
+        verifiedTxs: [verifiedEntry, ...vault.verifiedTxs.filter((t) => t.txId !== cleanTxId)].slice(0, 200),
+      });
+
+      return {
+        status: txStatus,
+        txId: cleanTxId,
+        balance: confirmedBalance,
+        totalEarned: confirmedTotal,
+        category,
+        eligiblePoints: Math.max(vault.eligiblePoints, Number(d.eligiblePoints ?? 0)),
+        totalEligiblePointsEarned: Math.max(vault.totalEligiblePointsEarned, Number(d.totalEligiblePointsEarned ?? 0)),
+        convertedDollarBalance: Math.max(vault.convertedDollarBalance, Number(d.convertedDollarBalance ?? 0)),
+        approvedBalanceUSD: confirmedApprovedUsd,
+        taskPoints: Math.max(vault.taskPoints || 0, Number(d.taskPoints ?? 0)),
+        activityXp: Math.max(vault.activityXp, Number(d.activityXp ?? 0)),
+        dailyRewardPoints: Math.max(vault.dailyRewardPoints, Number(d.dailyRewardPoints ?? 0)),
+        referralPoints: Math.max(vault.referralPoints, Number(d.referralPoints ?? 0)),
+        entry: verifiedEntry,
+      };
+    }
+
+    if (cfRes.status === 400 || cfRes.status === 409) {
+      return {
+        status: 'rejected',
+        txId: cleanTxId,
+        balance: vault.points,
+        totalEarned: vault.totalEarned,
+        approvedBalanceUSD: vault.approvedBalanceUSD,
+        reason: cfRes.data?.reason || cfRes.error || 'Wallet transaction rejected by server.',
+      };
+    }
+
+    // Hold reward safely in pendingTxs when Cloudflare D1 API is offline/unreachable (never hit Firestore!)
+    const pendingEntryCf: PointsLedgerEntry = {
+      ...localEntry,
+      balanceAfter: vault.points,
+      status: 'pending_sync',
+    };
+    if (!(isOfflineReplay && alreadyInPendingLocal)) {
+      saveLocalPointsVault(uid, {
+        ...vault,
+        pendingTxs: [pendingEntryCf, ...remainingPendingOthers].slice(0, 100),
+      });
+      queueWriteLocally({
+        type: 'atomicPointsTx',
+        payload: {
+          uid,
+          txId: cleanTxId,
+          pointsDelta: walletDelta,
+          reason: reason.slice(0, 200),
+          activityRef: activityRef.slice(0, 100),
+          category,
+          sdkVerified: Boolean(sdkVerified),
+          adStatus,
+          adFormat,
+          email,
+          displayName,
+          streakDays,
+        },
+        timestamp: Date.now(),
+        lastErrorCode: cfRes.status ? `http-${cfRes.status}` : 'offline',
+        nextRetryAt: Date.now() + 15_000,
+      });
+    }
+    return {
+      status: 'queued_offline',
+      txId: cleanTxId,
+      balance: vault.points,
+      totalEarned: vault.totalEarned,
+      category,
+      eligiblePoints: vault.eligiblePoints,
+      totalEligiblePointsEarned: vault.totalEligiblePointsEarned,
+      convertedDollarBalance: vault.convertedDollarBalance,
+      approvedBalanceUSD: vault.approvedBalanceUSD,
+      dollarsConvertedNow: 0,
+      taskPoints: vault.taskPoints || 0,
+      activityXp: vault.activityXp,
+      dailyRewardPoints: vault.dailyRewardPoints,
+      referralPoints: vault.referralPoints,
+      entry: vault.pendingTxs.find((t) => t.txId === cleanTxId) || pendingEntryCf,
+      reason: cfRes.error || 'Cloudflare wallet verification temporarily unavailable — reward held safely in pending queue.',
+      errorClassification: cfRes.status === 401 ? 'unauthenticated' : 'offline',
+      errorCode: cfRes.status ? `http-${cfRes.status}` : 'unavailable',
+      requiresReauth: cfRes.status === 401,
+    };
+  }
+
+  // Legacy Firebase Auth fallback (only when no Cloudflare session token is active)
   const db = getFirestoreDB();
   let firestorePermissionDenied = false;
   let firestoreServiceUnavailable = isFirestoreServiceUnavailableBlocked();
@@ -1419,7 +1578,10 @@ export async function commitVerifiedRewardedAdPoint(params: {
     verifiedTxs: [auditEntry, ...vault.verifiedTxs.filter((t) => t.txId !== cleanTxId)].slice(0, 200),
   });
 
-  if (isAuthenticatedUid(params.uid) && !isFirestoreServiceUnavailableBlocked()) {
+  const activeCfToken = getPlatformApiSessionToken();
+  const activeCfUid = getPlatformApiSessionUid();
+  const hasMatchingCfSession = Boolean(activeCfToken && (!activeCfUid || activeCfUid === params.uid));
+  if (!hasMatchingCfSession && isAuthenticatedUid(params.uid) && !isFirestoreServiceUnavailableBlocked()) {
     const adSession = await verifyFirebaseSessionForUid(params.uid);
     const db = adSession.ok ? getFirestoreDB() : null;
     if (db) {
@@ -1617,6 +1779,97 @@ export async function loadVerifiedUserBalance(
 async function executeLoadVerifiedUserBalance(uid: string): Promise<VerifiedBalanceLoadResult> {
   const vault = readLocalPointsVault(uid);
   const todayKey = getLocalDateKey();
+
+  // Cloudflare-first wallet balance & ledger load (zero Firestore RPC errors)
+  const cfToken = getPlatformApiSessionToken();
+  const cfUid = getPlatformApiSessionUid();
+  if (cfToken && (!cfUid || cfUid === uid)) {
+    const cfRes = await apiFetch<{
+      ok?: boolean;
+      exists?: boolean;
+      points?: number;
+      totalEarned?: number;
+      todayPoints?: number;
+      streakDays?: number;
+      taskPoints?: number;
+      activityXp?: number;
+      dailyRewardPoints?: number;
+      referralPoints?: number;
+      eligiblePoints?: number;
+      totalEligiblePointsEarned?: number;
+      convertedDollarBalance?: number;
+      approvedBalanceUSD?: number;
+      transactions?: PointsLedgerEntry[];
+    }>(`/api/v1/wallet/balance?todayKey=${encodeURIComponent(todayKey)}`, {
+      method: 'GET',
+      requireAuth: true,
+      timeoutMs: 12_000,
+    });
+
+    if (cfRes.ok && cfRes.data) {
+      lastVerifiedBalanceLoadAtMap.set(uid, Date.now());
+      const d = cfRes.data;
+      const serverLedger = Array.isArray(d.transactions) ? d.transactions : [];
+      const serverTxIds = new Set(serverLedger.map((t) => t.txId));
+      const stillPending = vault.pendingTxs.filter((t) => !serverTxIds.has(t.txId));
+
+      // Preserve existing local/migrated balance when server account has not been initialized yet
+      const confirmedPoints = d.exists ? Math.max(0, Number(d.points ?? 0)) : vault.points;
+      const confirmedTotal = d.exists ? Math.max(confirmedPoints, Number(d.totalEarned ?? 0)) : Math.max(vault.totalEarned, confirmedPoints);
+      const confirmedToday = d.exists
+        ? Math.max(Number(d.todayPoints ?? 0), vault.todayDateKey === todayKey ? vault.todayPoints : 0)
+        : vault.todayPoints;
+      const confirmedStreak = Math.max(vault.streakDays, Number(d.streakDays ?? 0));
+      const confirmedApprovedUsd = Math.max(vault.approvedBalanceUSD || 0, Number(d.approvedBalanceUSD ?? 0));
+      const mergedLedger = serverLedger.length > 0 ? serverLedger : vault.verifiedTxs;
+
+      saveLocalPointsVault(uid, {
+        ...vault,
+        uid,
+        points: confirmedPoints,
+        todayPoints: confirmedToday,
+        todayDateKey: todayKey,
+        totalEarned: confirmedTotal,
+        streakDays: confirmedStreak,
+        approvedBalanceUSD: confirmedApprovedUsd,
+        eligiblePoints: Math.max(vault.eligiblePoints, Number(d.eligiblePoints ?? 0)),
+        totalEligiblePointsEarned: Math.max(vault.totalEligiblePointsEarned, Number(d.totalEligiblePointsEarned ?? 0)),
+        convertedDollarBalance: Math.max(vault.convertedDollarBalance, Number(d.convertedDollarBalance ?? 0)),
+        taskPoints: Math.max(vault.taskPoints || 0, Number(d.taskPoints ?? 0)),
+        activityXp: Math.max(vault.activityXp, Number(d.activityXp ?? 0)),
+        dailyRewardPoints: Math.max(vault.dailyRewardPoints, Number(d.dailyRewardPoints ?? 0)),
+        referralPoints: Math.max(vault.referralPoints, Number(d.referralPoints ?? 0)),
+        lastVerifiedAt: new Date().toISOString(),
+        pendingTxs: stillPending,
+        verifiedTxs: mergedLedger,
+      });
+
+      return {
+        syncStatus: d.exists ? 'verified' : 'new_account',
+        points: confirmedPoints,
+        todayPoints: confirmedToday,
+        totalEarned: confirmedTotal,
+        streakDays: confirmedStreak,
+        approvedBalanceUSD: confirmedApprovedUsd,
+        pendingSyncCount: stillPending.length,
+        transactions: [...stillPending, ...mergedLedger].slice(0, 150),
+      };
+    }
+
+    return {
+      syncStatus: 'cached_unverified',
+      points: vault.points,
+      todayPoints: vault.todayPoints,
+      totalEarned: Math.max(vault.totalEarned, vault.points),
+      streakDays: vault.streakDays,
+      approvedBalanceUSD: vault.approvedBalanceUSD,
+      pendingSyncCount: vault.pendingTxs.length,
+      transactions: [...vault.pendingTxs, ...vault.verifiedTxs].slice(0, 150),
+      errorReason: cfRes.error || 'Showing last confirmed balance while reconnecting to Cloudflare wallet service.',
+      errorClassification: cfRes.status === 401 ? 'unauthenticated' : 'offline',
+      errorCode: cfRes.status ? `http-${cfRes.status}` : 'unavailable',
+    };
+  }
 
   const sessionCheck = await verifyFirebaseSessionForUid(uid);
   if (!sessionCheck.ok) {

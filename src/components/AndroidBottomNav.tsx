@@ -196,7 +196,7 @@ export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
   return (
     <nav
       aria-label="Primary Navigation"
-      className={`w-full backdrop-blur-xl border-t px-2 pt-1 pb-[max(env(safe-area-inset-bottom),6px)] grid grid-cols-5 z-30 transition-colors ${
+      className={`w-full backdrop-blur-xl border-t px-1 min-[360px]:px-2 pt-1 pb-[max(env(safe-area-inset-bottom),6px)] grid grid-cols-5 z-30 transition-colors ${
         darkMode
           ? 'bg-black/95 border-white/10 text-white'
           : 'bg-white/95 dark:bg-slate-950/95 border-slate-200/80 dark:border-white/10'

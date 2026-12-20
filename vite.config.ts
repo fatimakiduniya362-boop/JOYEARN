@@ -115,7 +115,11 @@ export default defineConfig(() => {
       rollupOptions: {
         output: {
           manualChunks(id: string) {
-            if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/')) {
+            if (
+              id.includes('node_modules/react/') ||
+              id.includes('node_modules/react-dom/') ||
+              id.includes('node_modules/scheduler/')
+            ) {
               return 'vendor-react';
             }
             if (id.includes('node_modules/firebase/') || id.includes('node_modules/@firebase/')) {
@@ -127,9 +131,6 @@ export default defineConfig(() => {
             if (id.includes('node_modules/@google/genai/')) {
               return 'vendor-genai';
             }
-            if (id.includes('node_modules/recharts/') || id.includes('node_modules/d3-')) {
-              return 'vendor-charts';
-            }
             if (id.includes('node_modules/matter-js/')) {
               return 'vendor-physics';
             }
@@ -140,15 +141,6 @@ export default defineConfig(() => {
               if (id.includes('quiz')) return 'data-quizzes';
               if (id.includes('videos')) return 'data-videos';
               return 'data-content';
-            }
-            if (id.includes('src/components/AdminWithdrawalModal') || id.includes('src/components/OwnerSponsor')) {
-              return 'feature-owner';
-            }
-            if (id.includes('src/components/CameraStudioModal') || id.includes('src/components/VideoEditorModal')) {
-              return 'feature-studio';
-            }
-            if (id.includes('src/components/GamesPage') || id.includes('src/components/CarRacing') || id.includes('src/components/BlockBlast')) {
-              return 'feature-games';
             }
           },
         },

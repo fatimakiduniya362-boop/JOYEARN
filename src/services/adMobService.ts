@@ -33,6 +33,13 @@ import {
   DynamicAdsConfig,
 } from '../config/adsConfig';
 
+import {
+  PRODUCTION_ADMOB_IDS,
+  isDuplicateAdMobAppId,
+  isPermanentAdMobErrorCode,
+  isValidProductionAdMobUnitId,
+  validateProductionAdMobConfig,
+} from '../../shared/adPlatformValidation';
 import { safeLog } from '../utils/safeLogger';
 
 export const ADS_ENABLED = STATIC_ADS_ENABLED;
@@ -82,13 +89,13 @@ const TEST_IDS = {
 } as const;
 
 const PROD_IDS = {
-  ADMOB_APP_ID: 'ca-app-pub-6394573678638730~2311915982',
-  BANNER_HOME_UNIT_ID: 'ca-app-pub-6394573678638730/2583378727',
-  NATIVE_UNIT_ID: 'ca-app-pub-6394573678638730/2994442261',
-  INTERSTITIAL_UNIT_ID: 'ca-app-pub-6394573678638730/7406340892',
-  REWARDED_UNIT_ID: 'ca-app-pub-6394573678638730/6751734774',
-  REWARDED_INTERSTITIAL_UNIT_ID: 'ca-app-pub-6394573678638730/5474759236',
-  APP_OPEN_UNIT_ID: 'ca-app-pub-6394573678638730/6348857202',
+  ADMOB_APP_ID: PRODUCTION_ADMOB_IDS.APP_ID,
+  BANNER_HOME_UNIT_ID: PRODUCTION_ADMOB_IDS.BANNER,
+  NATIVE_UNIT_ID: PRODUCTION_ADMOB_IDS.NATIVE,
+  INTERSTITIAL_UNIT_ID: PRODUCTION_ADMOB_IDS.INTERSTITIAL,
+  REWARDED_UNIT_ID: PRODUCTION_ADMOB_IDS.REWARDED,
+  REWARDED_INTERSTITIAL_UNIT_ID: PRODUCTION_ADMOB_IDS.REWARDED_INTERSTITIAL,
+  APP_OPEN_UNIT_ID: PRODUCTION_ADMOB_IDS.APP_OPEN,
 } as const;
 
 export function resolveDefaultAdMobIds(isProdBuild: boolean) {
@@ -115,19 +122,59 @@ export function normalizeAdMobPublisherId(raw?: string | null): string {
 }
 
 export const ADMOB_CONFIG = {
-  ADMOB_APP_ID: env.VITE_ADMOB_APP_ID || DEFAULT_IDS.ADMOB_APP_ID,
+  ADMOB_APP_ID: String(env.VITE_ADMOB_APP_ID || DEFAULT_IDS.ADMOB_APP_ID || '').trim(),
   PUBLISHER_ID: normalizeAdMobPublisherId(env.VITE_ADMOB_PUBLISHER_ID),
-  BANNER_HOME_UNIT_ID: env.VITE_ADMOB_BANNER_UNIT_ID || DEFAULT_IDS.BANNER_HOME_UNIT_ID,
-  INTERSTITIAL_UNIT_ID: env.VITE_ADMOB_INTERSTITIAL_UNIT_ID || DEFAULT_IDS.INTERSTITIAL_UNIT_ID,
-  REWARDED_UNIT_ID: env.VITE_ADMOB_REWARDED_UNIT_ID || DEFAULT_IDS.REWARDED_UNIT_ID,
-  REWARDED_INTERSTITIAL_UNIT_ID:
-    env.VITE_ADMOB_REWARDED_INTERSTITIAL_UNIT_ID || DEFAULT_IDS.REWARDED_INTERSTITIAL_UNIT_ID,
-  APP_OPEN_UNIT_ID: env.VITE_ADMOB_APP_OPEN_UNIT_ID || DEFAULT_IDS.APP_OPEN_UNIT_ID,
-  NATIVE_UNIT_ID: env.VITE_ADMOB_NATIVE_UNIT_ID || DEFAULT_IDS.NATIVE_UNIT_ID,
-  INTERSTITIAL_QUIZ_UNIT_ID: env.VITE_ADMOB_INTERSTITIAL_UNIT_ID || DEFAULT_IDS.INTERSTITIAL_UNIT_ID,
-  REWARDED_BENEFIT_UNIT_ID: env.VITE_ADMOB_REWARDED_UNIT_ID || DEFAULT_IDS.REWARDED_UNIT_ID,
-  REWARDED_POINTS_UNIT_ID: env.VITE_ADMOB_REWARDED_UNIT_ID || DEFAULT_IDS.REWARDED_UNIT_ID,
+  BANNER_HOME_UNIT_ID: String(env.VITE_ADMOB_BANNER_UNIT_ID || DEFAULT_IDS.BANNER_HOME_UNIT_ID || '').trim(),
+  INTERSTITIAL_UNIT_ID: String(env.VITE_ADMOB_INTERSTITIAL_UNIT_ID || DEFAULT_IDS.INTERSTITIAL_UNIT_ID || '').trim(),
+  REWARDED_UNIT_ID: String(env.VITE_ADMOB_REWARDED_UNIT_ID || DEFAULT_IDS.REWARDED_UNIT_ID || '').trim(),
+  REWARDED_INTERSTITIAL_UNIT_ID: String(
+    env.VITE_ADMOB_REWARDED_INTERSTITIAL_UNIT_ID || DEFAULT_IDS.REWARDED_INTERSTITIAL_UNIT_ID || ''
+  ).trim(),
+  APP_OPEN_UNIT_ID: String(env.VITE_ADMOB_APP_OPEN_UNIT_ID || DEFAULT_IDS.APP_OPEN_UNIT_ID || '').trim(),
+  NATIVE_UNIT_ID: String(env.VITE_ADMOB_NATIVE_UNIT_ID || DEFAULT_IDS.NATIVE_UNIT_ID || '').trim(),
+  INTERSTITIAL_QUIZ_UNIT_ID: String(env.VITE_ADMOB_INTERSTITIAL_UNIT_ID || DEFAULT_IDS.INTERSTITIAL_UNIT_ID || '').trim(),
+  REWARDED_BENEFIT_UNIT_ID: String(env.VITE_ADMOB_REWARDED_UNIT_ID || DEFAULT_IDS.REWARDED_UNIT_ID || '').trim(),
+  REWARDED_POINTS_UNIT_ID: String(env.VITE_ADMOB_REWARDED_UNIT_ID || DEFAULT_IDS.REWARDED_UNIT_ID || '').trim(),
 };
+
+/**
+ * Returns true only when all 7 production AdMob IDs are valid, distinct, and non-test.
+ */
+export function isProductionAdMobConfigured(
+  overrideConfig?: Partial<typeof ADMOB_CONFIG>
+): boolean {
+  const result = validateProductionAdMobConfig({
+    ADMOB_APP_ID: overrideConfig?.ADMOB_APP_ID ?? ADMOB_CONFIG.ADMOB_APP_ID,
+    BANNER_HOME_UNIT_ID: overrideConfig?.BANNER_HOME_UNIT_ID ?? ADMOB_CONFIG.BANNER_HOME_UNIT_ID,
+    NATIVE_UNIT_ID: overrideConfig?.NATIVE_UNIT_ID ?? ADMOB_CONFIG.NATIVE_UNIT_ID,
+    INTERSTITIAL_UNIT_ID: overrideConfig?.INTERSTITIAL_UNIT_ID ?? ADMOB_CONFIG.INTERSTITIAL_UNIT_ID,
+    REWARDED_UNIT_ID: overrideConfig?.REWARDED_UNIT_ID ?? ADMOB_CONFIG.REWARDED_UNIT_ID,
+    REWARDED_INTERSTITIAL_UNIT_ID:
+      overrideConfig?.REWARDED_INTERSTITIAL_UNIT_ID ?? ADMOB_CONFIG.REWARDED_INTERSTITIAL_UNIT_ID,
+    APP_OPEN_UNIT_ID: overrideConfig?.APP_OPEN_UNIT_ID ?? ADMOB_CONFIG.APP_OPEN_UNIT_ID,
+  });
+  return result.configured;
+}
+
+export function isAdMobFormatUnitConfigured(
+  format: AdFormat,
+  isProdBuild: boolean = Boolean(env.PROD)
+): boolean {
+  const unitId =
+    format === 'banner'
+      ? ADMOB_CONFIG.BANNER_HOME_UNIT_ID
+      : format === 'native'
+      ? ADMOB_CONFIG.NATIVE_UNIT_ID
+      : format === 'interstitial'
+      ? ADMOB_CONFIG.INTERSTITIAL_UNIT_ID
+      : format === 'rewarded'
+      ? ADMOB_CONFIG.REWARDED_UNIT_ID
+      : format === 'rewarded_interstitial'
+      ? ADMOB_CONFIG.REWARDED_INTERSTITIAL_UNIT_ID
+      : ADMOB_CONFIG.APP_OPEN_UNIT_ID;
+  if (!unitId) return false;
+  return isProdBuild ? isValidProductionAdMobUnitId(unitId) : true;
+}
 
 export const ALL_AD_FORMATS: AdFormat[] = [
   'banner',
@@ -932,6 +979,11 @@ class AdMobManager {
       return this.sdkStatus;
     }
 
+    // Strict idempotency guard: avoid duplicate SDK initialization and redundant native diagnostic syncs
+    if (this.initialized && this.sdkStatus !== 'uninitialized' && this.sdkStatus !== 'offline') {
+      return this.sdkStatus;
+    }
+
     const androidBridge = this.getNativeAndroidBridge();
     if (androidBridge) {
       this.initialized = true;
@@ -942,6 +994,18 @@ class AdMobManager {
 
     const capAdMob = this.getCapacitorAdMob();
     if (capAdMob) {
+      if (isDuplicateAdMobAppId(ADMOB_CONFIG.ADMOB_APP_ID)) {
+        this.recordAdError('interstitial', 'LOAD_ERROR', 'Duplicate AdMob App ID rejected', {
+          errorCode: 'DUPLICATE_APP_ID',
+          errorDomain: 'joyearn.config',
+        });
+        this.sdkStatus = 'web_preview_no_native_sdk';
+        return this.sdkStatus;
+      }
+      if (Boolean(env.PROD) && !isProductionAdMobConfigured()) {
+        this.sdkStatus = 'web_preview_no_native_sdk';
+        return this.sdkStatus;
+      }
       try {
         if (typeof capAdMob.initialize === 'function' && !this.initialized) {
           capAdMob.initialize({
@@ -958,7 +1022,7 @@ class AdMobManager {
     }
 
     const w = window as any;
-    if (Array.isArray(w.adsbygoogle) && ADMOB_CONFIG.PUBLISHER_ID) {
+    if (Array.isArray(w.adsbygoogle) && ADMOB_CONFIG.PUBLISHER_ID && (!Boolean(env.PROD) || isProductionAdMobConfigured())) {
       this.initialized = true;
       this.sdkStatus = 'web_adsense_ready';
       return this.sdkStatus;
@@ -1162,6 +1226,9 @@ class AdMobManager {
     const config = this.getConfig();
     if (!config.adsEnabled) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    // Never trigger Capacitor/Web production preloads before valid owner-supplied IDs exist
+    const androidBridgeCheck = this.getNativeAndroidBridge();
+    if (!androidBridgeCheck && Boolean(env.PROD) && !isProductionAdMobConfigured()) return;
 
     this.invalidateExpiredSlots();
     this.recoverExhaustedSlots();
@@ -1370,6 +1437,38 @@ class AdMobManager {
     const errorDomain = errorMeta?.errorDomain || 'com.google.android.gms.ads';
     this.recordAdError(format, kind, message, { errorCode, errorDomain, timestamp });
     const prev = this.slotHealth[format];
+
+    // Permanent configuration/account errors MUST NOT retry infinitely or reset via cooldown.
+    if (isPermanentAdMobErrorCode(errorCode)) {
+      const existing = this.retryTimers[format];
+      if (existing) {
+        clearTimeout(existing);
+        delete this.retryTimers[format];
+      }
+      this.slotHealth[format] = {
+        ...prev,
+        state: 'failed',
+        loadedAt: null,
+        expiresAt: null,
+        retryAttempts: MAX_RETRY_ATTEMPTS,
+        nextRetryAt: null,
+        exhaustedAt: null,
+        lastErrorCode: errorCode,
+        lastErrorMessage: message,
+        lastErrorDomain: errorDomain,
+        lastErrorTimestamp: timestamp,
+        lastErrorAt: timestamp,
+        loadStatus: `permanent_error_${errorCode}`,
+        showStatus: kind === 'SHOW_ERROR' ? `show_failed_${errorCode}` : prev.showStatus,
+      };
+      safeLog('Ads', 'warn', `Stopped retries for permanent AdMob error on ${format}`, {
+        format,
+        errorCode,
+        errorDomain,
+      });
+      return null;
+    }
+
     const nextAttempt = prev.retryAttempts + 1;
 
     if (nextAttempt > MAX_RETRY_ATTEMPTS) {
@@ -1646,6 +1745,15 @@ class AdMobManager {
         errorDomain: 'joyearn.ads',
       };
     }
+    if (!this.getNativeAndroidBridge() && Boolean(env.PROD) && !isAdMobFormatUnitConfigured('interstitial', true)) {
+      return {
+        shown: false,
+        nativeHandled: false,
+        error: 'Production interstitial AdMob unit ID not configured yet',
+        errorCode: 'UNCONFIGURED_UNIT_ID',
+        errorDomain: 'joyearn.config',
+      };
+    }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       this.recordAdError('interstitial', 'LOAD_ERROR', 'Device offline', {
         errorCode: 'OFFLINE',
@@ -1822,6 +1930,15 @@ class AdMobManager {
         errorDomain: 'joyearn.config',
         errorMessage: 'Ads are currently disabled in configuration.',
         message: 'Ads are currently disabled in configuration.',
+      };
+    }
+    if (!this.getNativeAndroidBridge() && Boolean(env.PROD) && !isAdMobFormatUnitConfigured(format, true)) {
+      return {
+        status: 'unavailable',
+        errorCode: 'UNCONFIGURED_UNIT_ID',
+        errorDomain: 'joyearn.config',
+        errorMessage: 'Production rewarded AdMob unit ID not configured yet.',
+        message: 'Production rewarded ads are paused until new AdMob unit IDs are configured.',
       };
     }
 
@@ -2141,6 +2258,9 @@ class AdMobManager {
   public async showNativeAppOpen(userEmail?: string | null): Promise<{ shown: boolean; reason: string }> {
     if (!this.canShowAppOpenAd(userEmail)) {
       return { shown: false, reason: 'cooldown_or_exempt' };
+    }
+    if (!this.getNativeAndroidBridge() && Boolean(env.PROD) && !isAdMobFormatUnitConfigured('app_open', true)) {
+      return { shown: false, reason: 'unconfigured_unit_id' };
     }
     if (this.activeShowFormats.has('app_open')) {
       return { shown: false, reason: 'already_in_progress' };

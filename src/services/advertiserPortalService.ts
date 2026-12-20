@@ -32,9 +32,9 @@ import {
   validateSponsorMediaFile,
 } from '../../shared/adPlatformValidation';
 import { adMobManager, PRODUCTION_APP_ADS_URL } from './adMobService';
-import { buildPlatformApiUrl } from './platformApiService';
+import { buildPlatformApiUrl, uploadSingleMediaToCloudflare } from './platformApiService';
 import { auth } from './googleAuth';
-import { getFirestoreDB, getFirebaseStorage } from './firestoreService';
+import { getFirestoreDB } from './firestoreService';
 import {
   collection,
   doc,
@@ -45,7 +45,6 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { getCachedDirectCampaigns, getLocalTelemetryEvents, saveCachedDirectCampaigns } from './adEngineService';
 
 const ADVERTISER_LOCAL_KEY = 'joyearn_advertiser_accounts_v1';
@@ -77,16 +76,13 @@ export async function uploadSponsorCreativeMedia(
     (check.mediaType === 'video' ? 'mp4' : 'png');
   const fileName = `creative_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${safeExt}`;
 
-  // 1. Primary: Firebase Storage (`sponsor_media/{uid}/{fileName}`)
-  const storage = getFirebaseStorage();
-  if (storage && uid && uid !== 'guest') {
+  // 1. Primary: Private Cloudflare R2 via Workers API
+  if (uid && uid !== 'guest') {
     try {
-      const storageRef = ref(storage, `sponsor_media/${uid}/${fileName}`);
-      await uploadBytes(storageRef, file, { contentType: file.type });
-      const downloadUrl = await getDownloadURL(storageRef);
-      return { ok: true, url: downloadUrl, mediaType: check.mediaType };
+      const uploaded = await uploadSingleMediaToCloudflare(file, fileName, file.type);
+      return { ok: true, url: uploaded.mediaUrl, mediaType: check.mediaType };
     } catch (err: any) {
-      console.warn('Firebase Storage sponsor upload fallback to server/inline:', err?.message);
+      console.warn('Cloudflare R2 sponsor upload fallback:', err?.message);
     }
   }
 
@@ -1402,16 +1398,31 @@ export function buildOwnerReadinessChecklist(params: {
     {
       id: 'chk_admob_ids',
       category: 'AdMob',
-      title: 'AdMob Production Unit IDs & App ID Locked',
-      status: diag.duplicateUnitWarnings.length === 0 ? 'ready' : 'attention',
-      detail: `App ID ${PRODUCTION_ADMOB_IDS.APP_ID} + all 6 unit IDs configured cleanly with zero duplicates.`,
+      title: 'Canonical App ID Set — 0/6 Ad Units & Payment/Package Action Pending',
+      status:
+        PRODUCTION_ADMOB_IDS.APP_ID &&
+        PRODUCTION_ADMOB_IDS.BANNER &&
+        PRODUCTION_ADMOB_IDS.NATIVE &&
+        PRODUCTION_ADMOB_IDS.INTERSTITIAL &&
+        PRODUCTION_ADMOB_IDS.REWARDED &&
+        PRODUCTION_ADMOB_IDS.REWARDED_INTERSTITIAL &&
+        PRODUCTION_ADMOB_IDS.APP_OPEN &&
+        diag.duplicateUnitWarnings.length === 0
+          ? 'ready'
+          : 'external_action',
+      detail:
+        'Main App ID ca-app-pub-8422377062060454~6528217967 configured (duplicate entries ~8374158812 and ~3121832137 blocked). 0/6 production ad units created; payment profile incomplete; app unverified/requires review; package mismatch (com.joyearn.rewards.learning vs joyearn.learner.app).',
+      actionHint:
+        'Complete AdMob payment profile, verify Play package mapping, create 6 ad units under ~6528217967, and supply them via VITE_ADMOB_* & local.properties.',
     },
     {
       id: 'chk_native',
       category: 'Native',
       title: 'AdMob Native Advanced & Feed Native Engine',
-      status: 'ready',
-      detail: `Native unit ${PRODUCTION_ADMOB_IDS.NATIVE} + Direct Feed Native fallback engine active (${telemetryCount} telemetry events recorded locally).`,
+      status: PRODUCTION_ADMOB_IDS.NATIVE ? 'ready' : 'external_action',
+      detail: PRODUCTION_ADMOB_IDS.NATIVE
+        ? `Native unit configured + Direct Feed Native fallback engine active (${telemetryCount} telemetry events recorded locally).`
+        : `Direct Feed Native fallback engine active (${telemetryCount} telemetry events recorded locally). Create Native AdMob unit under ~6528217967 to enable live AdMob Native.`,
     },
     {
       id: 'chk_mediation',

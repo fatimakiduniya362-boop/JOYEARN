@@ -82,15 +82,14 @@ async function runSocialAdvertisingPlatformTests() {
   {
     assert.equal(JOYEARN_OWNER_EMAIL, 'joyearnlearner@gmail.com');
     const prodIds = resolveDefaultAdMobIds(true);
-    assert.equal(prodIds.ADMOB_APP_ID, 'ca-app-pub-6394573678638730~2311915982');
-    assert.equal(prodIds.BANNER_HOME_UNIT_ID, 'ca-app-pub-6394573678638730/2583378727');
-    assert.equal(prodIds.NATIVE_UNIT_ID, 'ca-app-pub-6394573678638730/2994442261');
-    assert.equal(prodIds.INTERSTITIAL_UNIT_ID, 'ca-app-pub-6394573678638730/7406340892');
-    assert.equal(prodIds.REWARDED_UNIT_ID, 'ca-app-pub-6394573678638730/6751734774');
-    assert.equal(prodIds.REWARDED_INTERSTITIAL_UNIT_ID, 'ca-app-pub-6394573678638730/5474759236');
-    assert.equal(prodIds.APP_OPEN_UNIT_ID, 'ca-app-pub-6394573678638730/6348857202');
-    assert.equal(PRODUCTION_ADMOB_IDS.APP_ID, prodIds.ADMOB_APP_ID);
-    assert.ok(ADMOB_CONFIG.ADMOB_APP_ID.startsWith('ca-app-pub-'));
+    assert.equal(prodIds.ADMOB_APP_ID, 'ca-app-pub-8422377062060454~6528217967');
+    assert.equal(prodIds.BANNER_HOME_UNIT_ID, '');
+    assert.equal(prodIds.NATIVE_UNIT_ID, '');
+    assert.equal(prodIds.INTERSTITIAL_UNIT_ID, '');
+    assert.equal(prodIds.REWARDED_UNIT_ID, '');
+    assert.equal(prodIds.REWARDED_INTERSTITIAL_UNIT_ID, '');
+    assert.equal(prodIds.APP_OPEN_UNIT_ID, '');
+    assert.equal(PRODUCTION_ADMOB_IDS.APP_ID, 'ca-app-pub-8422377062060454~6528217967');
     assert.equal(DEFAULT_ADS_CONFIG.ADS_ENABLED, true);
 
     const appAdsContent = fs.readFileSync(path.join(process.cwd(), 'public', 'app-ads.txt'), 'utf8');
@@ -104,7 +103,7 @@ async function runSocialAdvertisingPlatformTests() {
     assert.ok(pkgBuild.includes('versionCode 3'));
     assert.ok(pkgBuild.includes('1.2.1'));
 
-    console.log('✓ 1. Locked production IDs, 6 AdMob units, and app-ads.txt preserved');
+    console.log('✓ 1. Old production IDs cleared (gated for new owner IDs) and app-ads.txt preserved');
   }
 
   // 2. Owner Identity Validation & Safety Filters
@@ -783,7 +782,7 @@ async function runSocialAdvertisingPlatformTests() {
     });
     assert.ok(checklist.length >= 7);
     assert.equal(checklist.some((c) => c.id === 'chk_cloudflare' && c.status === 'ready'), true);
-    assert.equal(checklist.some((c) => c.id === 'chk_admob_ids' && c.status === 'ready'), true);
+    assert.equal(checklist.some((c) => c.id === 'chk_admob_ids' && c.status === 'external_action'), true);
 
     const summary = summarizeTelemetryEvents([
       {

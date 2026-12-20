@@ -64,6 +64,7 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.JoyEarn.Fullscreen">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -104,6 +105,7 @@
             android:name=".JoyEarnWebViewActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.JoyEarn.Fullscreen" />
 
         <meta-data
@@ -120,17 +122,7 @@
             android:name="com.google.android.gms.ads.DELAY_APP_MEASUREMENT_INIT"
             android:value="true" />
 
-        <!-- Firebase Cloud Messaging (FCM) default channel and service -->
-        <meta-data
-            android:name="com.google.firebase.messaging.default_notification_channel_id"
-            android:value="joyearn_social" />
-        <service
-            android:name=".JoyEarnFirebaseMessagingService"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="com.google.firebase.MESSAGING_EVENT" />
-            </intent-filter>
-        </service>
+        <!-- Notifications are handled via provider-agnostic JoyEarnNotificationHelper (Cloudflare Queues backend). -->
     </application>
 
 </manifest>

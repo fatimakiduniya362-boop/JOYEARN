@@ -37,7 +37,7 @@ public class JoyEarnPushBridge {
         this.activity = activity;
         this.host = host;
         activeWebViewRef = new WeakReference<>(webView);
-        JoyEarnFirebaseMessagingService.ensureNotificationChannels(activity.getApplicationContext());
+        JoyEarnNotificationHelper.ensureNotificationChannels(activity.getApplicationContext());
     }
 
     public static void notifyActiveWebViewTokenChanged(@NonNull String token) {
@@ -66,13 +66,13 @@ public class JoyEarnPushBridge {
     @JavascriptInterface
     @Nullable
     public String getFcmToken() {
-        return JoyEarnFirebaseMessagingService.getSavedFcmToken(activity.getApplicationContext());
+        return JoyEarnNotificationHelper.getSavedPushToken(activity.getApplicationContext());
     }
 
     @JavascriptInterface
     @Nullable
     public String consumePendingDeepLink() {
-        return JoyEarnFirebaseMessagingService.consumePendingDeepLink(activity.getApplicationContext());
+        return JoyEarnNotificationHelper.consumePendingDeepLink(activity.getApplicationContext());
     }
 
     @JavascriptInterface

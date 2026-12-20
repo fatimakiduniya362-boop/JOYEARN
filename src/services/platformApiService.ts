@@ -1,21 +1,70 @@
-import type { UploadTask } from 'firebase/storage';
 import { auth, getFreshFirebaseIdToken, waitForAuthReady } from './googleAuth';
+
+const CF_GUEST_TOKEN_STORAGE_KEY = 'joyearn_cf_guest_token';
+const CF_GUEST_UID_STORAGE_KEY = 'joyearn_cf_guest_uid';
 
 let inMemoryApiSessionToken: string | null = null;
 let inMemorySessionUid: string | null = null;
 
+function readStoredGuestSession(): { token: string; uid: string } | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const token = localStorage.getItem(CF_GUEST_TOKEN_STORAGE_KEY)?.trim() || '';
+    const uid = localStorage.getItem(CF_GUEST_UID_STORAGE_KEY)?.trim() || '';
+    if (token && uid) return { token, uid };
+  } catch {}
+  return null;
+}
+
 export function clearPlatformApiSession(): void {
   inMemoryApiSessionToken = null;
   inMemorySessionUid = null;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(CF_GUEST_TOKEN_STORAGE_KEY);
+      localStorage.removeItem(CF_GUEST_UID_STORAGE_KEY);
+    }
+  } catch {}
 }
 
 export function setPlatformApiSessionToken(token: string | null, uid: string | null): void {
-  inMemoryApiSessionToken = token && token.trim() ? token.trim() : null;
-  inMemorySessionUid = uid && uid.trim() ? uid.trim() : null;
+  const cleanToken = token && token.trim() ? token.trim() : null;
+  const cleanUid = uid && uid.trim() ? uid.trim() : null;
+  inMemoryApiSessionToken = cleanToken;
+  inMemorySessionUid = cleanUid;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      if (cleanToken && cleanUid) {
+        localStorage.setItem(CF_GUEST_TOKEN_STORAGE_KEY, cleanToken);
+        localStorage.setItem(CF_GUEST_UID_STORAGE_KEY, cleanUid);
+      } else {
+        localStorage.removeItem(CF_GUEST_TOKEN_STORAGE_KEY);
+        localStorage.removeItem(CF_GUEST_UID_STORAGE_KEY);
+      }
+    }
+  } catch {}
+}
+
+export function getPlatformApiSessionToken(): string | null {
+  if (inMemoryApiSessionToken) return inMemoryApiSessionToken;
+  const stored = readStoredGuestSession();
+  if (stored) {
+    inMemoryApiSessionToken = stored.token;
+    inMemorySessionUid = stored.uid;
+    return stored.token;
+  }
+  return null;
 }
 
 export function getPlatformApiSessionUid(): string | null {
-  return inMemoryApiSessionToken ? inMemorySessionUid : null;
+  if (inMemoryApiSessionToken && inMemorySessionUid) return inMemorySessionUid;
+  const stored = readStoredGuestSession();
+  if (stored) {
+    inMemoryApiSessionToken = stored.token;
+    inMemorySessionUid = stored.uid;
+    return stored.uid;
+  }
+  return null;
 }
 
 export function isStaticOrWorkerOrigin(): boolean {
@@ -51,24 +100,33 @@ export function buildPlatformApiUrl(path: string): string {
   return normalizedPath;
 }
 
+/**
+ * Resolves the active Authorization header for Cloudflare Workers & Express APIs.
+ * Prefers the server-issued HMAC-SHA256 guest/user session token (zero Firebase dependency).
+ * Falls back to a legacy Firebase ID token ONLY if no Cloudflare session token is present
+ * and an existing Firebase account is already active (e.g., legacy AdMob SSV lookup).
+ */
 export async function getAuthBearerHeader(forceRefresh = false): Promise<Record<string, string>> {
-  const user = await waitForAuthReady().catch(() => auth?.currentUser ?? null);
-  if (!user) {
-    if (inMemoryApiSessionToken) {
-      return { Authorization: `Bearer ${inMemoryApiSessionToken}` };
-    }
-    return {};
+  const cfToken = getPlatformApiSessionToken();
+  if (cfToken && !forceRefresh) {
+    return { Authorization: `Bearer ${cfToken}` };
   }
-  if (!forceRefresh && inMemoryApiSessionToken && inMemorySessionUid === user.uid) {
-    return { Authorization: `Bearer ${inMemoryApiSessionToken}` };
-  }
+
+  // Only inspect Firebase Auth as a secondary fallback when no Cloudflare token exists
   try {
-    const idToken = await getFreshFirebaseIdToken(forceRefresh);
-    if (idToken) {
-      return { Authorization: `Bearer ${idToken}` };
+    const user = await waitForAuthReady(800).catch(() => auth?.currentUser ?? null);
+    if (user) {
+      const idToken = await getFreshFirebaseIdToken(forceRefresh);
+      if (idToken) {
+        return { Authorization: `Bearer ${idToken}` };
+      }
     }
   } catch {
-    // Fallback below if token unavailable offline
+    // Cloudflare-native path never fails because Firebase is unavailable
+  }
+
+  if (cfToken) {
+    return { Authorization: `Bearer ${cfToken}` };
   }
   return {};
 }
@@ -118,9 +176,10 @@ export async function apiFetch<T = any>(
     return { ok: false, status: 0, error: 'Backend server unavailable in non-browser environment.' };
   }
 
+  const resolvedUrl = url.startsWith('/') ? buildPlatformApiUrl(url) : url;
   const method = String(options.method || 'GET').toUpperCase();
   const isIdempotentGet = method === 'GET' && !options.signal;
-  const dedupeKey = isIdempotentGet ? `${options.requireAuth ? 'auth:' : 'pub:'}${url}` : null;
+  const dedupeKey = isIdempotentGet ? `${options.requireAuth ? 'auth:' : 'pub:'}${resolvedUrl}` : null;
 
   if (dedupeKey) {
     const existing = inFlightGetRequests.get(dedupeKey);
@@ -129,7 +188,7 @@ export async function apiFetch<T = any>(
     }
   }
 
-  const timeoutMs = Math.max(1500, Math.min(60_000, options.timeoutMs ?? DEFAULT_API_TIMEOUT_MS));
+  const timeoutMs = Math.max(1500, Math.min(90_000, options.timeoutMs ?? DEFAULT_API_TIMEOUT_MS));
 
   const execute = async (): Promise<{ ok: boolean; status: number; data?: T; error?: string; authRequired?: boolean }> => {
     try {
@@ -139,12 +198,12 @@ export async function apiFetch<T = any>(
           ok: false,
           status: 401,
           authRequired: true,
-          error: 'Please sign in to perform this action.',
+          error: 'Unable to establish guest session. Please check your connection and try again.',
         };
       }
 
       const buildHeaders = (bearer: Record<string, string>): Record<string, string> => ({
-        ...(options.body && !(options.body instanceof ArrayBuffer) && !ArrayBuffer.isView(options.body)
+        ...(options.body && !(options.body instanceof ArrayBuffer) && !ArrayBuffer.isView(options.body) && !(options.body instanceof Blob)
           ? { 'Content-Type': 'application/json' }
           : {}),
         ...bearer,
@@ -157,7 +216,15 @@ export async function apiFetch<T = any>(
 
       for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         try {
-          resp = await fetchWithTimeout(url, { ...options, headers: buildHeaders(authHeaders) }, timeoutMs);
+          resp = await fetchWithTimeout(
+            resolvedUrl,
+            {
+              ...options,
+              credentials: options.credentials ?? 'include',
+              headers: buildHeaders(authHeaders),
+            },
+            timeoutMs
+          );
           if (resp.status >= 502 && resp.status <= 504 && attempt + 1 < maxAttempts) {
             await new Promise((r) => setTimeout(r, 350));
             continue;
@@ -179,12 +246,21 @@ export async function apiFetch<T = any>(
         throw lastNetErr || new Error('Request timed out.');
       }
 
-      // Transparently refresh expired Firebase ID token once on 401 if an active user exists
-      if (resp.status === 401 && options.requireAuth && auth?.currentUser) {
+      // If a Cloudflare guest token expired or was invalidated (401), do not loop endlessly;
+      // refresh once ONLY if an active legacy Firebase session exists.
+      if (resp.status === 401 && options.requireAuth && !getPlatformApiSessionToken() && auth?.currentUser) {
         const refreshedHeaders = await getAuthBearerHeader(true);
         if (refreshedHeaders.Authorization) {
           authHeaders = refreshedHeaders;
-          resp = await fetchWithTimeout(url, { ...options, headers: buildHeaders(authHeaders) }, timeoutMs);
+          resp = await fetchWithTimeout(
+            resolvedUrl,
+            {
+              ...options,
+              credentials: options.credentials ?? 'include',
+              headers: buildHeaders(authHeaders),
+            },
+            timeoutMs
+          );
         }
       }
 
@@ -230,22 +306,32 @@ export interface ChunkedUploadCallbacks {
 }
 
 /**
- * Resumable upload controller supporting real Pause, Resume, and Cancel
- * across BOTH Firebase Cloud Storage `UploadTask` AND `/api/v1/uploads/*`.
+ * Minimal structural interface for optional legacy resumable upload tasks.
+ * Keeps platformApiService completely free of `firebase/storage` imports.
+ */
+export interface CloudUploadTaskLike {
+  pause(): boolean | void;
+  resume(): boolean | void;
+  cancel(): boolean | void;
+}
+
+/**
+ * Resumable Cloudflare R2 upload controller supporting Pause, Resume, Cancel,
+ * chunk retry, and real progress tracking against `/api/v1/uploads/*`.
  */
 export class ChunkedUploadController {
   private paused = false;
   private cancelled = false;
   private uploadId: string | null = null;
   private resumeWaiter: (() => void) | null = null;
-  private firebaseTask: UploadTask | null = null;
+  private attachedTask: CloudUploadTaskLike | null = null;
   private statusCallback: ChunkedUploadCallbacks['onStatusChange'] | null = null;
 
   attachFirebaseTask(
-    task: UploadTask,
+    task: CloudUploadTaskLike,
     onStatusChange?: ChunkedUploadCallbacks['onStatusChange']
   ): void {
-    this.firebaseTask = task;
+    this.attachedTask = task;
     if (onStatusChange) {
       this.statusCallback = onStatusChange;
     }
@@ -261,14 +347,14 @@ export class ChunkedUploadController {
   }
 
   detachFirebaseTask(): void {
-    this.firebaseTask = null;
+    this.attachedTask = null;
   }
 
   pause(): void {
     this.paused = true;
-    if (this.firebaseTask) {
+    if (this.attachedTask) {
       try {
-        this.firebaseTask.pause();
+        this.attachedTask.pause();
       } catch {}
     }
     this.statusCallback?.('paused');
@@ -276,9 +362,9 @@ export class ChunkedUploadController {
 
   resume(): void {
     this.paused = false;
-    if (this.firebaseTask) {
+    if (this.attachedTask) {
       try {
-        this.firebaseTask.resume();
+        this.attachedTask.resume();
       } catch {}
     }
     this.statusCallback?.('uploading');
@@ -292,11 +378,11 @@ export class ChunkedUploadController {
   async cancel(): Promise<void> {
     this.cancelled = true;
     this.paused = false;
-    if (this.firebaseTask) {
+    if (this.attachedTask) {
       try {
-        this.firebaseTask.cancel();
+        this.attachedTask.cancel();
       } catch {}
-      this.firebaseTask = null;
+      this.attachedTask = null;
     }
     this.statusCallback?.('cancelled');
     if (this.resumeWaiter) {
@@ -331,21 +417,29 @@ export class ChunkedUploadController {
   async uploadBlob(
     blob: Blob,
     fileName: string,
-    callbacks?: ChunkedUploadCallbacks
-  ): Promise<{ mediaId: string; videoUrl: string }> {
+    callbacks?: ChunkedUploadCallbacks,
+    mimeTypeOverride?: string
+  ): Promise<{ mediaId: string; videoUrl: string; mediaUrl: string; mimeType: string; size: number }> {
     this.cancelled = false;
+    this.statusCallback = callbacks?.onStatusChange || null;
+    const normalizedMime = (mimeTypeOverride || blob.type || 'application/octet-stream').trim().toLowerCase();
+
+    if (!blob || blob.size <= 0) {
+      throw new Error('Selected file is empty.');
+    }
+
     const initRes = await apiFetch<{ uploadId: string; chunkSize: number }>('/api/v1/uploads/init', {
       method: 'POST',
       requireAuth: true,
       body: JSON.stringify({
         fileName,
-        mimeType: blob.type || 'video/mp4',
+        mimeType: normalizedMime,
         totalBytes: blob.size,
       }),
     });
 
     if (!initRes.ok || !initRes.data?.uploadId) {
-      throw new Error(initRes.error || 'Could not initialize server upload session.');
+      throw new Error(initRes.error || 'Could not initialize Cloudflare R2 upload session.');
     }
 
     this.uploadId = initRes.data.uploadId;
@@ -373,22 +467,30 @@ export class ChunkedUploadController {
       const slice = blob.slice(offset, end);
       const buffer = await slice.arrayBuffer();
 
-      const chunkRes = await apiFetch<{ receivedBytes: number; percent: number }>(
-        `/api/v1/uploads/${encodeURIComponent(this.uploadId)}/chunk?offset=${offset}`,
-        {
-          method: 'PUT',
-          requireAuth: true,
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'x-upload-offset': String(offset),
-          },
-          body: buffer,
+      let chunkRes: { ok: boolean; status: number; data?: { receivedBytes: number; percent: number }; error?: string } | null = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        chunkRes = await apiFetch<{ receivedBytes: number; percent: number }>(
+          `/api/v1/uploads/${encodeURIComponent(this.uploadId)}/chunk?offset=${offset}`,
+          {
+            method: 'PUT',
+            requireAuth: true,
+            timeoutMs: 45_000,
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'X-Upload-Offset': String(offset),
+            },
+            body: buffer,
+          }
+        );
+        if (chunkRes.ok || this.cancelled || chunkRes.status === 401 || chunkRes.status === 403 || chunkRes.status === 400) {
+          break;
         }
-      );
+        await new Promise((r) => setTimeout(r, 400));
+      }
 
-      if (!chunkRes.ok) {
+      if (!chunkRes || !chunkRes.ok) {
         callbacks?.onStatusChange?.('error');
-        throw new Error(chunkRes.error || 'Chunk upload failed. Tap Resume to retry.');
+        throw new Error(chunkRes?.error || 'Chunk upload failed. Tap Resume to retry.');
       }
 
       offset = end;
@@ -397,26 +499,91 @@ export class ChunkedUploadController {
     }
 
     callbacks?.onStatusChange?.('processing');
-    const completeRes = await apiFetch<{ mediaId: string; videoUrl: string }>(
-      `/api/v1/uploads/${encodeURIComponent(this.uploadId)}/complete`,
-      {
-        method: 'POST',
-        requireAuth: true,
-      }
-    );
+    const completeRes = await apiFetch<{
+      mediaId: string;
+      videoUrl?: string;
+      mediaUrl?: string;
+      url?: string;
+      mimeType?: string;
+      size?: number;
+    }>(`/api/v1/uploads/${encodeURIComponent(this.uploadId)}/complete`, {
+      method: 'POST',
+      requireAuth: true,
+      timeoutMs: 45_000,
+    });
 
-    if (!completeRes.ok || !completeRes.data?.videoUrl) {
+    const finalUrl = completeRes.data?.mediaUrl || completeRes.data?.videoUrl || completeRes.data?.url || '';
+    if (!completeRes.ok || !completeRes.data?.mediaId || !finalUrl) {
       callbacks?.onStatusChange?.('error');
-      throw new Error(completeRes.error || 'Could not finalize uploaded video.');
+      throw new Error(completeRes.error || 'Could not finalize uploaded media in Cloudflare R2.');
     }
 
+    const absoluteUrl = finalUrl.startsWith('/') ? buildPlatformApiUrl(finalUrl) : finalUrl;
     callbacks?.onProgress?.(100, blob.size, blob.size);
     callbacks?.onStatusChange?.('ready');
     return {
       mediaId: completeRes.data.mediaId,
-      videoUrl: completeRes.data.videoUrl,
+      videoUrl: absoluteUrl,
+      mediaUrl: absoluteUrl,
+      mimeType: completeRes.data.mimeType || normalizedMime,
+      size: completeRes.data.size || blob.size,
     };
   }
+}
+
+/**
+ * Single-shot upload helper for images, profile photos, thumbnails, and short voice clips (<= 25 MB)
+ * directly to private Cloudflare R2 via `PUT /api/v1/media/upload`.
+ */
+export async function uploadSingleMediaToCloudflare(
+  blob: Blob,
+  fileName: string,
+  mimeTypeOverride?: string,
+  callbacks?: ChunkedUploadCallbacks
+): Promise<{ mediaId: string; mediaUrl: string; mimeType: string; size: number }> {
+  const mime = (mimeTypeOverride || blob.type || 'application/octet-stream').trim().toLowerCase();
+  if (blob.size > 20 * 1024 * 1024) {
+    const controller = new ChunkedUploadController();
+    const res = await controller.uploadBlob(blob, fileName, callbacks, mime);
+    return { mediaId: res.mediaId, mediaUrl: res.mediaUrl, mimeType: res.mimeType, size: res.size };
+  }
+
+  callbacks?.onStatusChange?.('uploading');
+  callbacks?.onProgress?.(15, 0, blob.size);
+
+  const buffer = await blob.arrayBuffer();
+  const uploadPath = `/api/v1/media/upload?fileName=${encodeURIComponent(fileName)}&mimeType=${encodeURIComponent(mime)}`;
+  const res = await apiFetch<{
+    mediaId: string;
+    mediaUrl?: string;
+    url?: string;
+    mimeType?: string;
+    size?: number;
+  }>(uploadPath, {
+    method: 'PUT',
+    requireAuth: true,
+    timeoutMs: 60_000,
+    headers: {
+      'Content-Type': mime,
+    },
+    body: buffer,
+  });
+
+  const finalUrl = res.data?.mediaUrl || res.data?.url || '';
+  if (!res.ok || !res.data?.mediaId || !finalUrl) {
+    callbacks?.onStatusChange?.('error');
+    throw new Error(res.error || 'Could not upload file to Cloudflare R2.');
+  }
+
+  const absoluteUrl = finalUrl.startsWith('/') ? buildPlatformApiUrl(finalUrl) : finalUrl;
+  callbacks?.onProgress?.(100, blob.size, blob.size);
+  callbacks?.onStatusChange?.('ready');
+  return {
+    mediaId: res.data.mediaId,
+    mediaUrl: absoluteUrl,
+    mimeType: res.data.mimeType || mime,
+    size: res.data.size || blob.size,
+  };
 }
 
 export async function uploadThumbnailToServer(dataUrl: string): Promise<string | null> {
@@ -426,5 +593,10 @@ export async function uploadThumbnailToServer(dataUrl: string): Promise<string |
     requireAuth: true,
     body: JSON.stringify({ dataUrl }),
   });
-  return res.ok && res.data?.thumbnailUrl ? res.data.thumbnailUrl : null;
+  if (res.ok && res.data?.thumbnailUrl) {
+    return res.data.thumbnailUrl.startsWith('/')
+      ? buildPlatformApiUrl(res.data.thumbnailUrl)
+      : res.data.thumbnailUrl;
+  }
+  return null;
 }

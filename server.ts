@@ -33,6 +33,12 @@ import {
 } from './shared/taskMarketplaceApi';
 import type { TaskMarketplaceState } from './shared/taskMarketplaceTypes';
 import { getTradingMarketSnapshot } from './shared/tradingMarketApi';
+import {
+  dispatchCloudflareSocialApi,
+  type CfD1Database,
+  type CfD1PreparedStatement,
+  type CfVerifiedCaller,
+} from './shared/cloudflareSocialApi';
 
 export interface VerifiedCaller {
   uid: string;
@@ -3224,6 +3230,137 @@ export async function createJoyEarnServer(options?: {
       return res.status(500).json({ error: err?.message || 'Account compliance API error.' });
     }
   });
+
+  // Shared Cloudflare D1 Wallet & Withdrawal API (identical handler to worker.ts — zero duplicated logic)
+  let localWalletD1Promise: Promise<CfD1Database | null> | null = null;
+  const getLocalWalletD1 = (): Promise<CfD1Database | null> => {
+    if (localWalletD1Promise) return localWalletD1Promise;
+    localWalletD1Promise = (async () => {
+      try {
+        const sqliteMod = await import('node:sqlite');
+        const dbFilePath = path.join(dataDir, 'joyearn_local_d1.sqlite');
+        fs.mkdirSync(path.dirname(dbFilePath), { recursive: true });
+        const sqlDb = new sqliteMod.DatabaseSync(dbFilePath);
+        const migDir = path.join(process.cwd(), 'migrations');
+        const m1 = path.join(migDir, '0001_cloudflare_initial.sql');
+        const m2 = path.join(migDir, '0002_wallet_ledger_expansion.sql');
+        const m3 = path.join(migDir, '0003_withdrawals_and_reconciliation.sql');
+        if (fs.existsSync(m1)) sqlDb.exec(fs.readFileSync(m1, 'utf8'));
+        const hasM2 = sqlDb
+          .prepare("SELECT 1 FROM schema_migrations WHERE version = '0002_wallet_ledger_expansion'")
+          .get();
+        if (!hasM2 && fs.existsSync(m2)) sqlDb.exec(fs.readFileSync(m2, 'utf8'));
+        if (fs.existsSync(m3)) sqlDb.exec(fs.readFileSync(m3, 'utf8'));
+
+        const makeStmt = (query: string, boundValues: unknown[] = []): CfD1PreparedStatement => ({
+          bind(...values: unknown[]) {
+            return makeStmt(query, values);
+          },
+          async first<T = Record<string, unknown>>(colName?: string): Promise<T | null> {
+            const row = sqlDb.prepare(query).get(...(boundValues as any[])) as Record<string, unknown> | undefined;
+            if (!row) return null;
+            return colName ? ((row[colName] as T) ?? null) : (row as T);
+          },
+          async run() {
+            const info = sqlDb.prepare(query).run(...(boundValues as any[]));
+            return { success: true, meta: { changes: Number(info.changes ?? 0) } };
+          },
+          async all<T = Record<string, unknown>>() {
+            const rows = sqlDb.prepare(query).all(...(boundValues as any[])) as T[];
+            return { success: true, results: rows };
+          },
+        });
+
+        const adapter: CfD1Database = {
+          prepare: (query: string) => makeStmt(query),
+          async batch(statements: CfD1PreparedStatement[]) {
+            const results: Array<{ success: boolean; meta?: { changes?: number }; results?: unknown[] }> = [];
+            sqlDb.exec('BEGIN;');
+            try {
+              for (const stmt of statements) {
+                results.push(await stmt.run());
+              }
+              sqlDb.exec('COMMIT;');
+            } catch (err) {
+              sqlDb.exec('ROLLBACK;');
+              throw err;
+            }
+            return results;
+          },
+        };
+        return adapter;
+      } catch (err) {
+        console.warn('[JoyEarn:LocalD1] Local SQLite wallet bridge unavailable:', err);
+        return null;
+      }
+    })();
+    return localWalletD1Promise;
+  };
+
+  app.use(
+    ['/api/v1/wallet', '/api/v1/admin/withdrawals'],
+    apiRateLimiter(120, 60_000),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const localD1 = await getLocalWalletD1();
+        if (!localD1) {
+          return res.status(503).json({
+            error: 'Local wallet SQLite database is unavailable on this runtime.',
+            code: 'd1_not_bound',
+          });
+        }
+        const caller = await resolveCaller(req);
+        const nowSec = Math.floor(Date.now() / 1000);
+        const verifiedCallerOverride: CfVerifiedCaller | null = caller
+          ? {
+              uid: caller.uid,
+              name: caller.name,
+              photoURL: caller.photoURL,
+              isGuest: Boolean(caller.isGuest),
+              isAdmin: Boolean(caller.isAdmin),
+              iat: nowSec,
+              exp: nowSec + 3600,
+            }
+          : null;
+
+        const hostHeader = String(req.headers.host || '127.0.0.1:3000');
+        const proto = req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https') ? 'https' : 'http';
+        const fullUrl = new URL(req.originalUrl, `${proto}://${hostHeader}`);
+        const headers = new Headers();
+        for (const [k, v] of Object.entries(req.headers)) {
+          if (typeof v === 'string') headers.set(k, v);
+          else if (Array.isArray(v)) headers.set(k, v.join(', '));
+        }
+        const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
+        const webReq = new globalThis.Request(fullUrl.toString(), {
+          method: req.method,
+          headers,
+          body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
+        });
+
+        const cfResponse = await dispatchCloudflareSocialApi({
+          request: webReq,
+          url: fullUrl,
+          env: {
+            JOYEARN_DB: localD1,
+            SESSION_HMAC_SECRET: SESSION_SIGNING_SECRET,
+          },
+          corsHeaders: {},
+          verifiedCallerOverride,
+        });
+
+        if (!cfResponse) return next();
+        const text = await cfResponse.text();
+        res.status(cfResponse.status);
+        const ct = cfResponse.headers.get('content-type');
+        if (ct) res.setHeader('Content-Type', ct);
+        res.setHeader('Cache-Control', 'no-store');
+        return res.send(text);
+      } catch (err: any) {
+        return res.status(500).json({ error: err?.message || 'Wallet API error.' });
+      }
+    }
+  );
 
   // Self-service authenticated account erasure (removes personal UGC/profile data while preserving financial/legal audit records)
   app.delete('/api/v1/account', apiRateLimiter(10, 60_000), requireAuth, async (req, res) => {

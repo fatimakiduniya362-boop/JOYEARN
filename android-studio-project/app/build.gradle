@@ -24,14 +24,13 @@ if (rootEnvFile.exists()) {
     }
 }
 
-def prodDefaults = [
-    'ADMOB_APP_ID': 'ca-app-pub-6394573678638730~2311915982',
-    'ADMOB_BANNER_UNIT_ID': 'ca-app-pub-6394573678638730/2583378727',
-    'ADMOB_NATIVE_UNIT_ID': 'ca-app-pub-6394573678638730/2994442261',
-    'ADMOB_INTERSTITIAL_UNIT_ID': 'ca-app-pub-6394573678638730/7406340892',
-    'ADMOB_REWARDED_UNIT_ID': 'ca-app-pub-6394573678638730/6751734774',
-    'ADMOB_REWARDED_INTERSTITIAL_UNIT_ID': 'ca-app-pub-6394573678638730/5474759236',
-    'ADMOB_APP_OPEN_UNIT_ID': 'ca-app-pub-6394573678638730/6348857202'
+// Canonical main Android AdMob Application ID confirmed from owner dashboard ("JOY EARN LEARNER").
+// All 6 Ad Unit IDs remain intentionally empty until created inside the main app in AdMob Console.
+// Duplicate dashboard App IDs (~8374158812, ~3121832137) are explicitly blocked below.
+def canonicalMainAdmobAppId = "ca-app-pub-8422377062060454~6528217967"
+def duplicateDashboardAppIds = [
+    "ca-app-pub-8422377062060454~8374158812",
+    "ca-app-pub-8422377062060454~3121832137"
 ]
 
 def readProp = { String key ->
@@ -44,8 +43,7 @@ def readProp = { String key ->
         ?: System.getenv(viteKey)
         ?: rootEnvProps.getProperty(key)
         ?: rootEnvProps.getProperty(viteKey)
-        ?: prodDefaults.get(key)
-        ?: ""
+        ?: (key == 'ADMOB_APP_ID' ? canonicalMainAdmobAppId : "")
     return val.toString().trim()
 }
 
@@ -194,7 +192,12 @@ gradle.taskGraph.whenReady { taskGraph ->
         def appIdPattern = ~/^ca-app-pub-\d{16}~\d{10}$/
         def unitIdPattern = ~/^ca-app-pub-\d{16}\/\d{10}$/
         def invalidOrMissing = []
-        if (!prodAdmobAppId || prodAdmobAppId.contains("3940256099942544") || !(prodAdmobAppId ==~ appIdPattern)) invalidOrMissing << "ADMOB_APP_ID"
+        if (
+            !prodAdmobAppId ||
+            prodAdmobAppId.contains("3940256099942544") ||
+            duplicateDashboardAppIds.contains(prodAdmobAppId) ||
+            !(prodAdmobAppId ==~ appIdPattern)
+        ) invalidOrMissing << "ADMOB_APP_ID"
         def unitEntries = [
             ["ADMOB_BANNER_UNIT_ID", prodBannerUnitId],
             ["ADMOB_NATIVE_UNIT_ID", prodNativeUnitId],
@@ -248,12 +251,7 @@ dependencies {
     implementation 'com.google.android.gms:play-services-ads:23.3.0'
     implementation 'com.google.android.ump:user-messaging-platform:3.0.0'
 
-    // Firebase Cloud Messaging (FCM) for real Android push notifications
-    implementation 'com.google.firebase:firebase-messaging:24.1.0'
     compileOnly 'com.google.guava:guava:31.1-android'
 }
 
-if (file('google-services.json').exists()) {
-    apply plugin: 'com.google.gms.google-services'
-}
-
+// Firebase & google-services intentionally removed — JoyEarn uses Cloudflare R2, D1, Workers & Queues.

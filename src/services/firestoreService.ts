@@ -28,7 +28,6 @@ import {
   writeBatch,
   Firestore
 } from 'firebase/firestore';
-import { getStorage, FirebaseStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { firebaseApp, auth, waitForAuthReady, getFreshFirebaseIdToken } from './googleAuth';
 import { WithdrawalRequest, WithdrawalStatus } from '../types';
@@ -36,6 +35,11 @@ import { getConfiguredPointsPerDollar, WELCOME_BONUS_POINTS } from '../config/pa
 import { calculatePayoutFee } from './monthlyPoolService';
 import { getLocalDateKey, getLocalMonthKey } from './learningStreakService';
 import { redactSensitiveText, safeLog } from '../utils/safeLogger';
+import {
+  apiFetch,
+  getPlatformApiSessionToken,
+  getPlatformApiSessionUid,
+} from './platformApiService';
 
 export enum OperationType {
   CREATE = 'create',
@@ -248,7 +252,7 @@ export const USER_WALLET_CACHE_TTL = 10 * 60 * 1000; // 10 minutes for user's ow
 export const USER_TASKS_CACHE_TTL = 10 * 60 * 1000;  // 10 minutes for user's completed tasks
 
 let firestoreInstance: Firestore | null = null;
-let storageInstance: FirebaseStorage | null = null;
+
 let connectionTestRun = false;
 let connectionTestInFlight: Promise<{
   online: boolean;
@@ -487,16 +491,12 @@ export function getFirestoreDB(): Firestore | null {
   }
 }
 
-export function getFirebaseStorage(): FirebaseStorage | null {
-  if (storageInstance) return storageInstance;
-  try {
-    const app = getOrInitFirebaseApp();
-    storageInstance = getStorage(app);
-    return storageInstance;
-  } catch (err) {
-    safeLog('Upload', 'warn', 'Firebase Storage initialization error');
-    return null;
-  }
+/**
+ * Deprecated: Firebase Storage has been removed. All media uploads use private
+ * Cloudflare R2 via `/api/v1/media/upload` and `/api/v1/uploads/*`.
+ */
+export function getFirebaseStorage(): null {
+  return null;
 }
 
 /**
@@ -1635,7 +1635,76 @@ export async function submitWithdrawalRequestToCloud(
     ],
   };
 
-  // 4. Atomic Firestore transaction: Verify real earned/approved balance & deduct atomically
+  const cfToken = getPlatformApiSessionToken();
+  const cfUid = getPlatformApiSessionUid();
+  const useCloudflareWithdrawals = Boolean(cfToken && (!cfUid || cfUid === userUid));
+  if (useCloudflareWithdrawals) {
+    const idempotencyKey = `wd_${userUid.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 20)}_${now.toISOString().slice(0, 10)}_${normalizedCashAmount}_${Math.random().toString(36).slice(2, 8)}`;
+    const cfRes = await apiFetch<{
+      ok?: boolean;
+      duplicate?: boolean;
+      request?: WithdrawalRequest;
+      wallet?: { points?: number; approvedBalanceUSD?: number; convertedDollarBalance?: number };
+      error?: string;
+    }>('/api/v1/wallet/withdrawals', {
+      method: 'POST',
+      requireAuth: true,
+      timeoutMs: 15_000,
+      body: JSON.stringify({
+        cashAmount: normalizedCashAmount,
+        paymentMethod: request.paymentMethod,
+        accountDetails: request.accountDetails,
+        idempotencyKey,
+      }),
+    });
+    if (!cfRes.ok || !cfRes.data?.request) {
+      throw new Error(
+        cfRes.data?.error ||
+          cfRes.error ||
+          'Could not verify your withdrawal with the Cloudflare server right now. No balance was deducted.'
+      );
+    }
+    const createdReq = cfRes.data.request;
+    try {
+      const nextApproved = cfRes.data.wallet?.approvedBalanceUSD;
+      const nextConverted = cfRes.data.wallet?.convertedDollarBalance;
+      const nextPoints = cfRes.data.wallet?.points;
+      if (typeof nextApproved === 'number') {
+        localStorage.setItem('joyearn_approved_balance_usd', String(nextApproved));
+      }
+      const cachedProfileRaw = localStorage.getItem('joyearn_cached_profile');
+      if (cachedProfileRaw && typeof nextApproved === 'number') {
+        const p = JSON.parse(cachedProfileRaw);
+        p.approvedBalanceUSD = nextApproved;
+        if (typeof nextConverted === 'number') p.convertedDollarBalance = nextConverted;
+        if (typeof nextPoints === 'number') p.points = nextPoints;
+        localStorage.setItem('joyearn_cached_profile', JSON.stringify(p));
+      }
+      const vaultRaw = localStorage.getItem(`joyearn_points_vault_v2_${userUid}`);
+      if (vaultRaw && typeof nextApproved === 'number') {
+        const v = JSON.parse(vaultRaw);
+        if (typeof nextPoints === 'number') v.points = nextPoints;
+        v.approvedBalanceUSD = nextApproved;
+        if (typeof nextConverted === 'number') v.convertedDollarBalance = nextConverted;
+        localStorage.setItem(`joyearn_points_vault_v2_${userUid}`, JSON.stringify(v));
+      }
+      const localRequests: WithdrawalRequest[] = JSON.parse(
+        localStorage.getItem('joyearn_all_withdrawals') || '[]'
+      );
+      localStorage.setItem(
+        'joyearn_all_withdrawals',
+        JSON.stringify([createdReq, ...localRequests.filter((r) => r.id !== createdReq.id)])
+      );
+      localStorage.setItem(`joyearn_withdrawals_time_${userUid}`, String(Date.now()));
+      localStorage.setItem(
+        `joyearn_withdrawals_${userUid}`,
+        JSON.stringify([createdReq, ...userExisting.filter((r) => r.id !== createdReq.id)])
+      );
+    } catch {}
+    return createdReq;
+  }
+
+  // 4. Atomic Firestore transaction (legacy Firebase-only sessions when no Cloudflare token is active)
   let postTxLocalSync: {
     points: number;
     approvedBalanceUSD: number;
@@ -1803,6 +1872,29 @@ export async function loadUserWithdrawals(userUid: string, forceRefresh = false)
     } catch {}
   }
 
+  // Cloudflare-first withdrawal history load (never silently falls back to Firestore on error)
+  const cfToken = getPlatformApiSessionToken();
+  const cfUid = getPlatformApiSessionUid();
+  if (cfToken && (!cfUid || cfUid === userUid)) {
+    const cfRes = await apiFetch<{ ok?: boolean; requests?: WithdrawalRequest[] }>(
+      '/api/v1/wallet/withdrawals',
+      { method: 'GET', requireAuth: true, timeoutMs: 12_000 }
+    );
+    if (cfRes.ok && Array.isArray(cfRes.data?.requests)) {
+      const list = cfRes.data!.requests!;
+      try {
+        localStorage.setItem(cacheKey, JSON.stringify(list));
+        localStorage.setItem(timeKey, String(now));
+      } catch {}
+      return list;
+    }
+    try {
+      const cached = localStorage.getItem(cacheKey);
+      if (cached) return JSON.parse(cached);
+    } catch {}
+    return [];
+  }
+
   const db = getFirestoreDB();
   if (db && !isFirestoreServiceUnavailableBlocked() && (await ensureAuthenticatedFirestoreUser(userUid))) {
     try {
@@ -1853,6 +1945,30 @@ export async function loadPaginatedWithdrawalsForAdmin(
   pageSize: number = 50,
   lastVisibleCreatedAt?: string
 ): Promise<{ requests: WithdrawalRequest[]; hasMore: boolean; lastCreatedAt?: string }> {
+  const cfToken = getPlatformApiSessionToken();
+  if (cfToken) {
+    const qs = new URLSearchParams({ limit: String(pageSize) });
+    if (lastVisibleCreatedAt) qs.set('beforeCreatedAt', lastVisibleCreatedAt);
+    const cfRes = await apiFetch<{
+      ok?: boolean;
+      requests?: WithdrawalRequest[];
+      hasMore?: boolean;
+      lastCreatedAt?: string;
+    }>(`/api/v1/admin/withdrawals?${qs.toString()}`, {
+      method: 'GET',
+      requireAuth: true,
+      timeoutMs: 12_000,
+    });
+    if (cfRes.ok && Array.isArray(cfRes.data?.requests)) {
+      return {
+        requests: cfRes.data!.requests!,
+        hasMore: Boolean(cfRes.data!.hasMore),
+        lastCreatedAt: cfRes.data!.lastCreatedAt,
+      };
+    }
+    return { requests: [], hasMore: false };
+  }
+
   const db = getFirestoreDB();
   if (db) {
     try {
@@ -1930,7 +2046,40 @@ export async function updateWithdrawalStatus(
     throw new Error('A Rejection Reason is required when rejecting a withdrawal.');
   }
 
-  // If rejected, atomically refund approvedBalanceUSD to user in Firestore
+  const cfToken = getPlatformApiSessionToken();
+  if (cfToken) {
+    const cfRes = await apiFetch<{ ok?: boolean; request?: WithdrawalRequest; error?: string }>(
+      `/api/v1/admin/withdrawals/${encodeURIComponent(requestId)}`,
+      {
+        method: 'PATCH',
+        requireAuth: true,
+        timeoutMs: 12_000,
+        body: JSON.stringify({
+          status: newStatus,
+          note,
+          paymentReference: opts.paymentReference,
+          paidAmount: opts.paidAmount,
+          rejectionReason: opts.rejectionReason,
+        }),
+      }
+    );
+    if (!cfRes.ok || !cfRes.data?.request) {
+      throw new Error(cfRes.data?.error || cfRes.error || 'Could not update withdrawal status on Cloudflare server.');
+    }
+    try {
+      const updatedReq = cfRes.data.request;
+      const cachedAll: WithdrawalRequest[] = JSON.parse(
+        localStorage.getItem('joyearn_all_withdrawals') || '[]'
+      );
+      localStorage.setItem(
+        'joyearn_all_withdrawals',
+        JSON.stringify(cachedAll.map((r) => (r.id === requestId ? updatedReq : r)))
+      );
+    } catch {}
+    return true;
+  }
+
+  // If rejected, atomically refund approvedBalanceUSD to user in Firestore (legacy Firebase-only sessions)
   if (newStatus === 'Rejected' && targetReq && targetReq.status !== 'Rejected' && targetReq.userUid) {
     const refundCash = +(targetReq.cashAmount || (targetReq.points ? targetReq.points / getConfiguredPointsPerDollar() : 0)).toFixed(2);
     if (db && targetReq.userUid !== 'device_user') {

@@ -170,10 +170,10 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
 
     private void handlePushDeepLinkIntent(@Nullable Intent intent) {
         if (intent == null) return;
-        String deepLinkJson = intent.getStringExtra(JoyEarnFirebaseMessagingService.EXTRA_DEEP_LINK_JSON);
+        String deepLinkJson = intent.getStringExtra(JoyEarnNotificationHelper.EXTRA_DEEP_LINK_JSON);
         if (deepLinkJson == null || deepLinkJson.isEmpty()) return;
-        intent.removeExtra(JoyEarnFirebaseMessagingService.EXTRA_DEEP_LINK_JSON);
-        JoyEarnFirebaseMessagingService.savePendingDeepLink(getApplicationContext(), deepLinkJson);
+        intent.removeExtra(JoyEarnNotificationHelper.EXTRA_DEEP_LINK_JSON);
+        JoyEarnNotificationHelper.savePendingDeepLink(getApplicationContext(), deepLinkJson);
         if (appShellLoaded && webView != null && !isFinishing() && !isDestroyed()) {
             String js = "if (typeof window.__joyearnOnPushDeepLink === 'function') { window.__joyearnOnPushDeepLink("
                 + JSONObject.quote(deepLinkJson) + "); }";
@@ -380,6 +380,11 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         settings.setAllowUniversalAccessFromFileURLs(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setSupportZoom(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setDisplayZoomControls(false);
+        webView.setHorizontalScrollBarEnabled(false);
+        webView.setOverScrollMode(WebView.OVER_SCROLL_NEVER);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.setSafeBrowsingEnabled(true);
         }
