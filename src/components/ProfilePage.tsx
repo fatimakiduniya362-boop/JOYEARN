@@ -439,14 +439,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => onOpenGalleryUpload()}
-            aria-label="Upload photo or video"
-            className="w-9 h-9 rounded-full bg-gradient-to-r from-[#ec0078] to-purple-600 text-white flex items-center justify-center shadow-lg shadow-pink-600/25 active:scale-95 transition-transform"
-          >
-            <Plus className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
             onClick={onOpenSettings}
             aria-label="Open Settings"
             className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-slate-100 flex items-center justify-center active:scale-95 transition-transform"

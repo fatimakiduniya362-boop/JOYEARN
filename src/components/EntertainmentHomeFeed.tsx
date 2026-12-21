@@ -976,21 +976,8 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
       {/* CLEAN SINGLE-ROW TIKTOK-STYLE REELS HEADER */}
       <header className="absolute top-0 inset-x-0 z-30 bg-gradient-to-b from-black/80 via-black/35 to-transparent pt-[env(safe-area-inset-top)] pointer-events-none">
         <div className="max-w-4xl mx-auto h-12 sm:h-14 [@media(max-height:480px)]:h-10 px-3 sm:px-5 flex items-center justify-between gap-2 pointer-events-auto">
-          {/* Left: Create (+), Compact Hub Menu, Optional Owner Console */}
+          {/* Left: Compact Hub Menu, Optional Owner Console */}
           <div className="flex items-center gap-1.5 shrink-0">
-            <motion.button
-              type="button"
-              whileTap={effectiveReducedMotion ? undefined : { scale: 0.9 }}
-              onClick={() => {
-                soundService.playClick();
-                setIsCreateSheetOpen(true);
-              }}
-              aria-label="Create Video"
-              className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors"
-            >
-              <Plus className="w-5 h-5 stroke-[2.4]" />
-            </motion.button>
-
             <motion.button
               type="button"
               whileTap={reducedMotion ? undefined : { scale: 0.94 }}
@@ -1339,6 +1326,17 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
                 className="font-bold text-rose-400 flex items-center gap-1"
               >
                 <Radio className="w-3.5 h-3.5" /> Live
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundService.playClick();
+                  setIsHubDrawerOpen(false);
+                  setIsCreateSheetOpen(true);
+                }}
+                className="font-bold text-pink-300"
+              >
+                Upload
               </button>
               {onOpenActivityStats && (
                 <button

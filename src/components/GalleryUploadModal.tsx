@@ -438,10 +438,20 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
       if (mime.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(initialFile.name)) {
         addPhotoFiles([initialFile]);
       } else if (mime.startsWith('audio/') || /\.(mp3|m4a|wav|ogg|aac)$/i.test(initialFile.name)) {
-        setMode('audio');
-        setAudioBlob(initialFile);
-        setAudioPreviewUrl(URL.createObjectURL(initialFile));
-        setAudioFileName(initialFile.name);
+        if (initialFile.size > 25 * 1024 * 1024) {
+          setErrorMsg('Audio file must be smaller than 25 MB.');
+        } else {
+          revokeUrlSafe(audioPreviewUrl);
+          setMode('audio');
+          setAudioBlob(initialFile);
+          setAudioPreviewUrl(URL.createObjectURL(initialFile));
+          setAudioFileName(initialFile.name);
+          setAudioDuration('Audio');
+          if (!title.trim()) {
+            const cleaned = initialFile.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 80);
+            if (cleaned) setTitle(cleaned);
+          }
+        }
       } else {
         void loadVideoIntoPreview(initialFile, initialFile.name);
       }
