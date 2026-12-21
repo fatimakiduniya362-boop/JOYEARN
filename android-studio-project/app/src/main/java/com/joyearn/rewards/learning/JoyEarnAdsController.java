@@ -209,6 +209,7 @@ public final class JoyEarnAdsController {
     private int rewardedInterstitialRetryAttempt = 0;
 
     private long bannerExhaustedAtMs = 0L;
+    private volatile boolean bannerPermanentError = false;
     private long nativeExhaustedAtMs = 0L;
     private long appOpenExhaustedAtMs = 0L;
     private long interstitialExhaustedAtMs = 0L;
@@ -904,7 +905,10 @@ public final class JoyEarnAdsController {
                 transitionFormatState(FORMAT_REWARDED_INTERSTITIAL, AdLifecycleState.RELOADING);
             }
         }
-        if (bannerRetryAttempt >= BACKOFF_DELAYS_MS.length && (now - bannerExhaustedAtMs) >= RETRY_COOLDOWN_RESET_MS) {
+        if (!bannerPermanentError
+            && bannerRetryAttempt >= BACKOFF_DELAYS_MS.length
+            && bannerExhaustedAtMs > 0L
+            && (now - bannerExhaustedAtMs) >= RETRY_COOLDOWN_RESET_MS) {
             bannerRetryAttempt = 0;
             bannerExhaustedAtMs = 0L;
             if (getFormatState(FORMAT_BANNER) == AdLifecycleState.FAILED) {
@@ -947,6 +951,7 @@ public final class JoyEarnAdsController {
         mainHandler.post(() -> {
             mainHandler.removeCallbacksAndMessages(RETRY_TOKEN);
             bannerRetryAttempt = 0;
+            bannerPermanentError = false;
             nativeRetryAttempt = 0;
             appOpenRetryAttempt = 0;
             interstitialRetryAttempt = 0;
@@ -1204,7 +1209,8 @@ public final class JoyEarnAdsController {
         cacheAppContext(activity.getApplicationContext());
         hydrateCountersFromPrefs(activity.getApplicationContext());
 
-        if (!canRequestAds() || BuildConfig.ADMOB_BANNER_UNIT_ID.isEmpty()) {
+        if (!canRequestAds() || BuildConfig.ADMOB_BANNER_UNIT_ID.isEmpty() || bannerPermanentError) {
+            container.setVisibility(View.GONE);
             return null;
         }
         if (!isSdkInitialized.get()) {
@@ -1215,7 +1221,8 @@ public final class JoyEarnAdsController {
             AdView existing = (AdView) container.getChildAt(0);
             activeBannerViewRef = new WeakReference<>(existing);
             AdLifecycleState curState = getFormatState(FORMAT_BANNER);
-            if ((curState == AdLifecycleState.FAILED
+            if (!bannerPermanentError
+                && (curState == AdLifecycleState.FAILED
                 || curState == AdLifecycleState.DISMISSED
                 || curState == AdLifecycleState.NOT_INITIALIZED)
                 && isNetworkAvailable(activity.getApplicationContext())
@@ -1247,6 +1254,7 @@ public final class JoyEarnAdsController {
             @Override
             public void onAdLoaded() {
                 isLoadingBanner.set(false);
+                bannerPermanentError = false;
                 bannerRetryAttempt = 0;
                 bannerExhaustedAtMs = 0L;
                 adView.setVisibility(View.VISIBLE);
@@ -1269,9 +1277,11 @@ public final class JoyEarnAdsController {
             @Override
             public void onAdFailedToLoad(@NonNull LoadAdError loadAdError) {
                 isLoadingBanner.set(false);
+                container.setVisibility(View.GONE);
                 transitionFormatState(FORMAT_BANNER, AdLifecycleState.FAILED);
                 recordLoadError("Banner", loadAdError);
                 if (isPermanentLoadError(loadAdError.getCode())) {
+                    bannerPermanentError = true;
                     bannerExhaustedAtMs = 0L;
                     bannerRetryAttempt = BACKOFF_DELAYS_MS.length;
                     Log.w(TAG, "Banner permanent config/account error (" + loadAdError.getCode() + "); stopping retries.");
@@ -1299,7 +1309,7 @@ public final class JoyEarnAdsController {
         });
         container.removeAllViews();
         container.addView(adView);
-        container.setVisibility(bannerVisibilityRequested ? View.VISIBLE : View.GONE);
+        container.setVisibility(View.GONE);
         transitionFormatState(FORMAT_BANNER, AdLifecycleState.LOADING);
         recordFormatRequest(FORMAT_BANNER, activity.getApplicationContext());
         adView.loadAd(new AdRequest.Builder().build());
@@ -1307,7 +1317,8 @@ public final class JoyEarnAdsController {
     }
 
     private void reloadActiveBannerIfNeeded(@NonNull Context appContext) {
-        if (!canRequestAds() || !isNetworkAvailable(appContext) || !isSdkInitialized.get()) return;
+        if (!canRequestAds() || BuildConfig.ADMOB_BANNER_UNIT_ID.isEmpty() || bannerPermanentError
+            || !isNetworkAvailable(appContext) || !isSdkInitialized.get()) return;
         AdLifecycleState state = getFormatState(FORMAT_BANNER);
         if (state == AdLifecycleState.LOADED || state == AdLifecycleState.LOADING) return;
         if (bannerRetryAttempt >= BACKOFF_DELAYS_MS.length) return;
@@ -1333,12 +1344,15 @@ public final class JoyEarnAdsController {
         bannerVisibilityRequested = visible;
         ViewGroup container = activeBannerContainerRef != null ? activeBannerContainerRef.get() : null;
         if (container != null) {
-            container.setVisibility(visible ? View.VISIBLE : View.GONE);
+            boolean hasLoadedBanner = activeBannerViewRef != null
+                && activeBannerViewRef.get() != null
+                && getFormatState(FORMAT_BANNER) == AdLifecycleState.LOADED;
+            container.setVisibility(visible && hasLoadedBanner ? View.VISIBLE : View.GONE);
             if (visible) {
-                bannerRetryAttempt = 0;
-                bannerExhaustedAtMs = 0L;
                 resumeBanners();
-                reloadActiveBannerIfNeeded(container.getContext().getApplicationContext());
+                if (!bannerPermanentError) {
+                    reloadActiveBannerIfNeeded(container.getContext().getApplicationContext());
+                }
             } else {
                 pauseBanners();
             }

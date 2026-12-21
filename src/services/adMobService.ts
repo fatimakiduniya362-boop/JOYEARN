@@ -37,6 +37,7 @@ import {
   PRODUCTION_ADMOB_IDS,
   isDuplicateAdMobAppId,
   isPermanentAdMobErrorCode,
+  isValidProductionAdMobAppId,
   isValidProductionAdMobUnitId,
   validateProductionAdMobConfig,
 } from '../../shared/adPlatformValidation';
@@ -135,6 +136,8 @@ export const ADMOB_CONFIG = {
   INTERSTITIAL_QUIZ_UNIT_ID: String(env.VITE_ADMOB_INTERSTITIAL_UNIT_ID || DEFAULT_IDS.INTERSTITIAL_UNIT_ID || '').trim(),
   REWARDED_BENEFIT_UNIT_ID: String(env.VITE_ADMOB_REWARDED_UNIT_ID || DEFAULT_IDS.REWARDED_UNIT_ID || '').trim(),
   REWARDED_POINTS_UNIT_ID: String(env.VITE_ADMOB_REWARDED_UNIT_ID || DEFAULT_IDS.REWARDED_UNIT_ID || '').trim(),
+  ADSENSE_BANNER_SLOT: String(env.VITE_ADSENSE_BANNER_SLOT || '').trim(),
+  ADSENSE_NATIVE_SLOT: String(env.VITE_ADSENSE_NATIVE_SLOT || '').trim(),
 };
 
 /**
@@ -197,8 +200,25 @@ export type AdSdkStatus =
   | 'uninitialized'
   | 'native_bridge_ready'
   | 'web_adsense_ready'
+  | 'external_wrapper_managed'
   | 'web_preview_no_native_sdk'
   | 'offline';
+
+/**
+ * Detects an external Android WebView wrapper APK (e.g., AppCreator24) that does NOT
+ * expose JoyEarn's custom window.AndroidAdMob or Capacitor AdMob bridge.
+ * Inside such wrappers, the wrapper itself owns native banner, interstitial, app-open,
+ * native, and rewarded ads — the web layer must not double-initialize or compete.
+ */
+export function isExternalAndroidWebViewWrapper(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as any;
+  if (w.AndroidAdMob || w.Capacitor?.Plugins?.AdMob || w.admob || w.AdMob) {
+    return false;
+  }
+  const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
+  return /;\s*wv\)|AppCreator24|\bWebView\b/i.test(ua);
+}
 
 export type ConsentStatus = 'unknown' | 'personalized' | 'non_personalized' | 'not_required';
 
@@ -364,6 +384,7 @@ export type AdTrafficClassification =
   | 'production_sdk'
   | 'google_test_ids'
   | 'web_adsense'
+  | 'external_wrapper_managed'
   | 'web_preview_idle';
 
 export interface AdUnitAuditRow {
@@ -733,6 +754,22 @@ class AdMobManager {
   private nativeMediationAdaptersReady: number = 0;
   private nativeMediationAdapterCount: number = 0;
   private activeUserUid: string | null = null;
+  private slotHealthListeners: Set<() => void> = new Set();
+
+  public subscribeSlotHealth(listener: () => void): () => void {
+    this.slotHealthListeners.add(listener);
+    return () => {
+      this.slotHealthListeners.delete(listener);
+    };
+  }
+
+  private notifySlotHealthListeners(): void {
+    this.slotHealthListeners.forEach((listener) => {
+      try {
+        listener();
+      } catch {}
+    });
+  }
 
   public registerVerificationPersistence(handler: VerificationPersistenceHandler): void {
     this.verificationPersistenceHandler = handler;
@@ -1002,7 +1039,7 @@ class AdMobManager {
         this.sdkStatus = 'web_preview_no_native_sdk';
         return this.sdkStatus;
       }
-      if (Boolean(env.PROD) && !isProductionAdMobConfigured()) {
+      if (Boolean(env.PROD) && !isValidProductionAdMobAppId(ADMOB_CONFIG.ADMOB_APP_ID)) {
         this.sdkStatus = 'web_preview_no_native_sdk';
         return this.sdkStatus;
       }
@@ -1021,8 +1058,14 @@ class AdMobManager {
       }
     }
 
+    if (isExternalAndroidWebViewWrapper()) {
+      this.initialized = true;
+      this.sdkStatus = 'external_wrapper_managed';
+      return this.sdkStatus;
+    }
+
     const w = window as any;
-    if (Array.isArray(w.adsbygoogle) && ADMOB_CONFIG.PUBLISHER_ID && (!Boolean(env.PROD) || isProductionAdMobConfigured())) {
+    if (Array.isArray(w.adsbygoogle) && Boolean(ADMOB_CONFIG.PUBLISHER_ID)) {
       this.initialized = true;
       this.sdkStatus = 'web_adsense_ready';
       return this.sdkStatus;
@@ -1068,6 +1111,7 @@ class AdMobManager {
       if (typeof parsed.mediationAdapterCount === 'number') {
         this.nativeMediationAdapterCount = parsed.mediationAdapterCount;
       }
+      const prevSlotSnapshot = ALL_AD_FORMATS.map((f) => this.slotHealth[f].state).join(',');
       if (parsed.bannerReady) this.markSlotLoaded('banner', now);
       if (parsed.interstitialReady) this.markSlotLoaded('interstitial', now);
       if (parsed.rewardedReady) this.markSlotLoaded('rewarded', now);
@@ -1187,6 +1231,10 @@ class AdMobManager {
           this.saveAnalyticsReport(report);
         }
       }
+      const nextSlotSnapshot = ALL_AD_FORMATS.map((f) => this.slotHealth[f].state).join(',');
+      if (nextSlotSnapshot !== prevSlotSnapshot) {
+        this.notifySlotHealthListeners();
+      }
       return parsed;
     } catch {
       return null;
@@ -1226,10 +1274,10 @@ class AdMobManager {
     const config = this.getConfig();
     if (!config.adsEnabled) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-    // Never trigger Capacitor/Web production preloads before valid owner-supplied IDs exist
-    const androidBridgeCheck = this.getNativeAndroidBridge();
-    if (!androidBridgeCheck && Boolean(env.PROD) && !isProductionAdMobConfigured()) return;
-
+    if (this.sdkStatus === 'external_wrapper_managed' || isExternalAndroidWebViewWrapper()) {
+      this.sdkStatus = 'external_wrapper_managed';
+      return;
+    }
     this.invalidateExpiredSlots();
     this.recoverExhaustedSlots();
 
@@ -1252,6 +1300,7 @@ class AdMobManager {
     if (capAdMob) {
       const now = Date.now();
       if (
+        isAdMobFormatUnitConfigured('interstitial') &&
         typeof capAdMob.prepareInterstitial === 'function' &&
         this.canAttemptLoad('interstitial', now)
       ) {
@@ -1274,6 +1323,7 @@ class AdMobManager {
       }
 
       if (
+        isAdMobFormatUnitConfigured('rewarded') &&
         typeof capAdMob.prepareRewardVideoAd === 'function' &&
         this.canAttemptLoad('rewarded', now)
       ) {
@@ -1296,6 +1346,7 @@ class AdMobManager {
       }
 
       if (
+        isAdMobFormatUnitConfigured('rewarded_interstitial') &&
         typeof capAdMob.prepareRewardInterstitialAd === 'function' &&
         this.canAttemptLoad('rewarded_interstitial', now)
       ) {
@@ -1332,6 +1383,7 @@ class AdMobManager {
       ...this.slotHealth[format],
       state: nextState,
     };
+    this.notifySlotHealthListeners();
     return true;
   }
 
@@ -1343,6 +1395,19 @@ class AdMobManager {
       state: 'idle',
       loadStatus: 'web_preview_native_only',
     };
+    this.notifySlotHealthListeners();
+  }
+
+  public markExternalWrapperManaged(format: AdFormat): void {
+    const prev = this.slotHealth[format];
+    if (!prev) return;
+    if (prev.state === 'idle' && prev.loadStatus === 'external_wrapper_managed') return;
+    this.slotHealth[format] = {
+      ...prev,
+      state: 'idle',
+      loadStatus: 'external_wrapper_managed',
+    };
+    this.notifySlotHealthListeners();
   }
 
   public canAttemptLoad(format: AdFormat, now: number = Date.now()): boolean {
@@ -1405,6 +1470,7 @@ class AdMobManager {
       lastLoadedAt: iso,
       loadStatus: 'loaded',
     };
+    this.notifySlotHealthListeners();
   }
 
   public invalidateExpiredSlots(now: number = Date.now()): AdFormat[] {
@@ -1466,6 +1532,7 @@ class AdMobManager {
         errorCode,
         errorDomain,
       });
+      this.notifySlotHealthListeners();
       return null;
     }
 
@@ -1486,6 +1553,7 @@ class AdMobManager {
         loadStatus: kind === 'SHOW_ERROR' ? prev.loadStatus : `failed_${errorCode}`,
         showStatus: kind === 'SHOW_ERROR' ? `show_failed_${errorCode}` : prev.showStatus,
       };
+      this.notifySlotHealthListeners();
       return null;
     }
 
@@ -1531,6 +1599,7 @@ class AdMobManager {
       this.retryTimers[format] = retryTimer;
     }
 
+    this.notifySlotHealthListeners();
     return delayMs;
   }
 
@@ -1557,6 +1626,7 @@ class AdMobManager {
         };
       }
     });
+    this.notifySlotHealthListeners();
   }
 
   public getSlotHealth(now: number = Date.now()): Record<AdFormat, FormatSlotHealth> {
@@ -1745,6 +1815,16 @@ class AdMobManager {
         errorDomain: 'joyearn.ads',
       };
     }
+    if (this.sdkStatus === 'external_wrapper_managed' || isExternalAndroidWebViewWrapper()) {
+      this.sdkStatus = 'external_wrapper_managed';
+      return {
+        shown: false,
+        nativeHandled: false,
+        error: 'Advertising managed by external app wrapper.',
+        errorCode: 'EXTERNAL_WRAPPER_MANAGED',
+        errorDomain: 'joyearn.wrapper',
+      };
+    }
     if (!this.getNativeAndroidBridge() && Boolean(env.PROD) && !isAdMobFormatUnitConfigured('interstitial', true)) {
       return {
         shown: false,
@@ -1930,6 +2010,16 @@ class AdMobManager {
         errorDomain: 'joyearn.config',
         errorMessage: 'Ads are currently disabled in configuration.',
         message: 'Ads are currently disabled in configuration.',
+      };
+    }
+    if (this.sdkStatus === 'external_wrapper_managed' || isExternalAndroidWebViewWrapper()) {
+      this.sdkStatus = 'external_wrapper_managed';
+      return {
+        status: 'unavailable',
+        errorCode: 'EXTERNAL_WRAPPER_MANAGED',
+        errorDomain: 'joyearn.wrapper',
+        errorMessage: 'Rewarded video ads are managed by the app wrapper.',
+        message: 'Rewarded video ads are managed by your app wrapper. No in-app reward is granted without verified provider completion.',
       };
     }
     if (!this.getNativeAndroidBridge() && Boolean(env.PROD) && !isAdMobFormatUnitConfigured(format, true)) {
@@ -2256,6 +2346,10 @@ class AdMobManager {
    * Triggers native App Open Ad via AndroidAdMob bridge when running inside an embedded WebView shell.
    */
   public async showNativeAppOpen(userEmail?: string | null): Promise<{ shown: boolean; reason: string }> {
+    if (this.sdkStatus === 'external_wrapper_managed' || isExternalAndroidWebViewWrapper()) {
+      this.sdkStatus = 'external_wrapper_managed';
+      return { shown: false, reason: 'external_wrapper_managed' };
+    }
     if (!this.canShowAppOpenAd(userEmail)) {
       return { shown: false, reason: 'cooldown_or_exempt' };
     }
@@ -2457,6 +2551,7 @@ class AdMobManager {
   }> {
     const androidBridge = this.getNativeAndroidBridge();
     if (!androidBridge || typeof androidBridge.requestNativeAd !== 'function') {
+      this.transitionSlotState('native', 'idle', 'native_bridge_unavailable');
       return { loaded: false };
     }
     return new Promise((resolve) => {
@@ -2465,6 +2560,7 @@ class AdMobManager {
       const timer = setTimeout(() => {
         if (w[callbackId]) {
           delete w[callbackId];
+          this.transitionSlotState('native', 'idle', 'native_request_timeout');
           resolve({ loaded: false });
         }
       }, 8000);
@@ -2477,14 +2573,26 @@ class AdMobManager {
           this.markSlotLoaded('native');
           resolve(res);
         } else {
+          if (res?.error) {
+            this.recordAdError('native', 'LOAD_ERROR', String(res.error), {
+              errorCode: res.errorCode ? String(res.errorCode) : 'NATIVE_NOT_LOADED',
+              errorDomain: 'joyearn.native',
+            });
+          }
+          this.transitionSlotState('native', 'idle', res?.error ? String(res.error) : 'native_not_loaded');
           resolve({ loaded: false });
         }
       };
       try {
         androidBridge.requestNativeAd(callbackId);
-      } catch {
+      } catch (err: any) {
         clearTimeout(timer);
         delete w[callbackId];
+        this.recordAdError('native', 'LOAD_ERROR', err?.message || 'Native ad bridge exception', {
+          errorCode: 'BRIDGE_EXCEPTION',
+          errorDomain: 'joyearn.native',
+        });
+        this.transitionSlotState('native', 'idle', 'native_bridge_exception');
         resolve({ loaded: false });
       }
     });
@@ -3040,6 +3148,8 @@ class AdMobManager {
       trafficClassification = 'google_test_ids';
     } else if (report.sdkStatus === 'web_adsense_ready') {
       trafficClassification = 'web_adsense';
+    } else if (report.sdkStatus === 'external_wrapper_managed') {
+      trafficClassification = 'external_wrapper_managed';
     }
 
     const readinessBlockers: string[] = [];
@@ -3068,7 +3178,9 @@ class AdMobManager {
         readinessBlockers.push('VITE_ADMOB_REPORTING_ENDPOINT unset (reported USD earnings remain $0.00).');
       }
     }
-    if (report.sdkStatus === 'web_preview_no_native_sdk') {
+    if (report.sdkStatus === 'external_wrapper_managed') {
+      readinessBlockers.push('External Android WebView wrapper detected (e.g., AppCreator24); wrapper manages native ads externally with zero web-layer conflict.');
+    } else if (report.sdkStatus === 'web_preview_no_native_sdk') {
       readinessBlockers.push('Running in desktop/web preview; native AdMob SDK executes inside the Android APK build.');
     }
 

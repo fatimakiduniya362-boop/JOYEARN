@@ -14,8 +14,57 @@ import {
   ROAD_USABLE_HALF_WIDTH_RATIO,
   RaceControlInput,
   RivalCar,
+  UNIFORM_VEHICLE_BASE_HEIGHT,
+  UNIFORM_VEHICLE_BASE_WIDTH,
   sampleTrackAt,
 } from '../services/carRacingEngine';
+
+export interface UniformVehicleMetrics {
+  scale: number;
+  width: number;
+  height: number;
+  wheelWidth: number;
+  wheelHeight: number;
+}
+
+export function getRoadHalfWidthFraction(depthNorm: number, isPortrait: boolean): number {
+  const farHalfW = isPortrait ? 0.365 : 0.255;
+  const nearHalfW = isPortrait ? 0.475 : 0.455;
+  const clamped = Math.max(0, Math.min(1, depthNorm));
+  return farHalfW + Math.pow(1 - clamped, 1.35) * (nearHalfW - farHalfW);
+}
+
+/**
+ * Single uniform rendering dimension standard shared by the player car and
+ * every opponent car regardless of road distance or screen position.
+ * Sized from the narrowest (farthest) painted lane so all 6 cars remain
+ * strictly identical AND completely inside their lanes with clean gaps.
+ */
+export function computeUniformVehicleMetrics(
+  viewportWidth: number,
+  viewportHeight: number
+): UniformVehicleMetrics {
+  const isPortrait = viewportWidth < viewportHeight;
+  const farHalfW = viewportWidth * getRoadHalfWidthFraction(1, isPortrait);
+  // 3 equal lanes live inside [-0.90 * halfW, +0.90 * halfW] => each lane is 0.60 * halfW wide
+  const farLaneWidth = farHalfW * 0.60;
+  const laneFittedWidth = farLaneWidth * 0.84;
+  const heightLimitedScale = (viewportHeight / 620) * 1.1;
+  const maxDesignScale = isPortrait ? 0.68 : 1.0;
+  const scale = Math.max(
+    0.36,
+    Math.min(laneFittedWidth / UNIFORM_VEHICLE_BASE_WIDTH, heightLimitedScale, maxDesignScale)
+  );
+  const width = UNIFORM_VEHICLE_BASE_WIDTH * scale;
+  const height = UNIFORM_VEHICLE_BASE_HEIGHT * scale;
+  return {
+    scale,
+    width,
+    height,
+    wheelWidth: width * 0.135,
+    wheelHeight: height * 0.36,
+  };
+}
 
 interface CoastalBackdropCache {
   width: number;
@@ -295,173 +344,71 @@ function drawFerrisWheel(
   ctx.restore();
 }
 
-function drawRivalCar(
-  ctx: CanvasRenderingContext2D,
-  rival: RivalCar,
-  sx: number,
-  sy: number,
-  scale: number,
-  curveAngle: number
-) {
-  const w = 134 * scale;
-  const h = 58 * scale;
-  if (w < 7) return;
-
-  ctx.save();
-  ctx.translate(sx, sy);
-  ctx.rotate(curveAngle * 0.14);
-
-  // Ground contact shadow
-  ctx.fillStyle = 'rgba(4, 7, 18, 0.56)';
-  ctx.beginPath();
-  ctx.ellipse(0, 2 * scale, w * 0.54, h * 0.18, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Rear tires
-  const tireW = w * 0.15;
-  const tireH = h * 0.36;
-  ctx.fillStyle = '#090d16';
-  drawRoundedRect(ctx, -w * 0.48, -tireH + 2 * scale, tireW, tireH, 3 * scale);
-  ctx.fill();
-  drawRoundedRect(ctx, w * 0.48 - tireW, -tireH + 2 * scale, tireW, tireH, 3 * scale);
-  ctx.fill();
-
-  // Lower black diffuser
-  ctx.fillStyle = '#0f172a';
-  drawRoundedRect(ctx, -w * 0.45, -h * 0.34, w * 0.9, h * 0.28, 4 * scale);
-  ctx.fill();
-
-  // Sculpted body shell
-  const bodyGrad = ctx.createLinearGradient(0, -h * 0.85, 0, -h * 0.18);
-  bodyGrad.addColorStop(0, rival.color);
-  bodyGrad.addColorStop(0.55, rival.color);
-  bodyGrad.addColorStop(1, '#111827');
-  ctx.fillStyle = bodyGrad;
-  ctx.beginPath();
-  ctx.moveTo(-w * 0.47, -h * 0.25);
-  ctx.lineTo(-w * 0.43, -h * 0.62);
-  ctx.lineTo(-w * 0.3, -h * 0.7);
-  ctx.lineTo(w * 0.3, -h * 0.7);
-  ctx.lineTo(w * 0.43, -h * 0.62);
-  ctx.lineTo(w * 0.47, -h * 0.25);
-  ctx.closePath();
-  ctx.fill();
-
-  // Cabin glass roof
-  ctx.fillStyle = '#0b162c';
-  ctx.beginPath();
-  ctx.moveTo(-w * 0.31, -h * 0.68);
-  ctx.lineTo(-w * 0.22, -h * 0.98);
-  ctx.lineTo(w * 0.22, -h * 0.98);
-  ctx.lineTo(w * 0.31, -h * 0.68);
-  ctx.closePath();
-  ctx.fill();
-
-  // Sunset reflection on rear glass
-  ctx.fillStyle = 'rgba(251, 191, 36, 0.28)';
-  ctx.beginPath();
-  ctx.moveTo(-w * 0.18, -h * 0.92);
-  ctx.lineTo(w * 0.16, -h * 0.92);
-  ctx.lineTo(w * 0.21, -h * 0.74);
-  ctx.lineTo(-w * 0.21, -h * 0.74);
-  ctx.closePath();
-  ctx.fill();
-
-  // Rear GT spoiler (yellow rival & select sports cars)
-  if (rival.hasSpoiler) {
-    ctx.fillStyle = '#090d16';
-    ctx.fillRect(-w * 0.25, -h * 0.84, w * 0.04, h * 0.18);
-    ctx.fillRect(w * 0.21, -h * 0.84, w * 0.04, h * 0.18);
-    drawRoundedRect(ctx, -w * 0.44, -h * 0.88, w * 0.88, h * 0.08, 2 * scale);
-    ctx.fill();
-  }
-
-  // LED red taillights (layered glow without CPU shadowBlur stall)
-  ctx.fillStyle = 'rgba(244, 63, 94, 0.34)';
-  drawRoundedRect(ctx, -w * 0.415, -h * 0.585, w * 0.25, h * 0.14, 3 * scale);
-  ctx.fill();
-  drawRoundedRect(ctx, w * 0.165, -h * 0.585, w * 0.25, h * 0.14, 3 * scale);
-  ctx.fill();
-
-  ctx.fillStyle = '#ef4444';
-  drawRoundedRect(ctx, -w * 0.39, -h * 0.56, w * 0.21, h * 0.09, 2 * scale);
-  ctx.fill();
-  drawRoundedRect(ctx, w * 0.18, -h * 0.56, w * 0.21, h * 0.09, 2 * scale);
-  ctx.fill();
-
-  // License plate
-  if (w > 26) {
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(-w * 0.11, -h * 0.43, w * 0.22, h * 0.11);
-    ctx.fillStyle = '#1e293b';
-    ctx.font = `700 ${Math.max(5, Math.round(7 * scale))}px sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(rival.plateLabel, 0, -h * 0.375);
-  }
-
-  // Twin exhaust outlets
-  ctx.fillStyle = '#1e293b';
-  ctx.beginPath();
-  ctx.arc(-w * 0.25, -h * 0.22, 3.2 * scale, 0, Math.PI * 2);
-  ctx.arc(w * 0.25, -h * 0.22, 3.2 * scale, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.restore();
+interface UniformVehicleVisualSpec {
+  plateLabel: string;
+  bodyStops: [string, string, string, string];
+  roofColor: string;
+  glassHighlight: string;
+  tiltAngle: number;
+  steerInput: number;
+  wheelPhase: number;
+  speedKmh: number;
+  elapsedSec: number;
+  braking: boolean;
+  isNitroActive: boolean;
+  isAccelerating: boolean;
+  isPlayer: boolean;
+  hasSpoiler: boolean;
 }
 
-function drawPlayerJoyEarnCar(
+function drawUniformVehicle(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
-  scale: number,
-  state: CarRaceState,
-  input: RaceControlInput
+  metrics: UniformVehicleMetrics,
+  spec: UniformVehicleVisualSpec
 ) {
-  const pl = state.player;
-  const w = 290 * scale;
-  const h = 140 * scale;
-  const speedBob = Math.sin(state.elapsedSec * 22) * Math.min(2.2, pl.speedKmh / 120);
+  const { scale, width: w, height: h, wheelWidth: tireW, wheelHeight: tireH } = metrics;
+  const speedBob = spec.isPlayer
+    ? Math.sin(spec.elapsedSec * 22) * Math.min(1.6, spec.speedKmh / 150)
+    : 0;
 
   ctx.save();
   ctx.translate(cx, cy + speedBob);
-  ctx.rotate(pl.bodyRoll + pl.driftAngle * 0.38);
+  ctx.rotate(spec.tiltAngle);
 
-  // Underbody shadow + blue nitro floor glow
-  ctx.fillStyle = 'rgba(5, 8, 22, 0.72)';
+  // Underbody shadow (identical footprint for every vehicle)
+  ctx.fillStyle = 'rgba(5, 8, 22, 0.68)';
   ctx.beginPath();
-  ctx.ellipse(0, 8 * scale, w * 0.54, h * 0.18, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 5 * scale, w * 0.54, h * 0.18, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  if (pl.isNitroActive) {
-    const underGlow = ctx.createRadialGradient(0, 12 * scale, 6, 0, 12 * scale, w * 0.55);
+  if (spec.isNitroActive) {
+    const underGlow = ctx.createRadialGradient(0, 8 * scale, 4, 0, 8 * scale, w * 0.55);
     underGlow.addColorStop(0, 'rgba(56, 189, 248, 0.55)');
     underGlow.addColorStop(1, 'rgba(37, 99, 235, 0)');
     ctx.fillStyle = underGlow;
     ctx.beginPath();
-    ctx.ellipse(0, 16 * scale, w * 0.62, h * 0.26, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 10 * scale, w * 0.62, h * 0.25, 0, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Rear wide tires with visible steering turn-out & tread motion
-  const tireW = w * 0.135;
-  const tireH = h * 0.36;
-  const treadOffset = ((pl.wheelPhase / (Math.PI * 2)) * 12) % 6;
-
+  // Rear wide tires (exact same dimensions & positions for player and every opponent)
+  const treadOffset = ((spec.wheelPhase / (Math.PI * 2)) * 12) % 6;
   for (const side of [-1, 1]) {
     ctx.save();
     const tx = side * w * 0.435;
-    const ty = -tireH * 0.5 + 3 * scale;
+    const ty = -tireH * 0.5 + 2 * scale;
     ctx.translate(tx, ty);
-    ctx.rotate(pl.steerInput * 0.07);
+    ctx.rotate(spec.steerInput * 0.06);
     ctx.fillStyle = '#070a12';
-    drawRoundedRect(ctx, -tireW * 0.5, -tireH * 0.5, tireW, tireH, 6 * scale);
+    drawRoundedRect(ctx, -tireW * 0.5, -tireH * 0.5, tireW, tireH, 4 * scale);
     ctx.fill();
 
     // Animated rotating tread bars
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.26)';
-    ctx.lineWidth = 1.6 * scale;
-    for (let r = -tireH * 0.35 + treadOffset; r < tireH * 0.35; r += 6 * scale) {
+    ctx.lineWidth = Math.max(1, 1.4 * scale);
+    for (let r = -tireH * 0.35 + treadOffset; r < tireH * 0.35; r += Math.max(3, 6 * scale)) {
       ctx.beginPath();
       ctx.moveTo(-tireW * 0.34, r);
       ctx.lineTo(tireW * 0.34, r);
@@ -470,12 +417,12 @@ function drawPlayerJoyEarnCar(
     ctx.restore();
   }
 
-  // Main widebody crimson red sports shell
+  // Unified widebody GT sports shell (exact same contour & proportions for all 6 cars)
   const bodyGrad = ctx.createLinearGradient(0, -h * 0.9, 0, -h * 0.12);
-  bodyGrad.addColorStop(0, '#ff4d57');
-  bodyGrad.addColorStop(0.28, '#e11d28');
-  bodyGrad.addColorStop(0.68, '#b91c1c');
-  bodyGrad.addColorStop(1, '#5b0c12');
+  bodyGrad.addColorStop(0, spec.bodyStops[0]);
+  bodyGrad.addColorStop(0.28, spec.bodyStops[1]);
+  bodyGrad.addColorStop(0.68, spec.bodyStops[2]);
+  bodyGrad.addColorStop(1, spec.bodyStops[3]);
   ctx.fillStyle = bodyGrad;
 
   ctx.beginPath();
@@ -489,14 +436,14 @@ function drawPlayerJoyEarnCar(
   ctx.fill();
 
   // Rear haunches glossy sunset reflection highlights
-  ctx.fillStyle = 'rgba(255, 224, 178, 0.32)';
+  ctx.fillStyle = 'rgba(255, 224, 178, 0.28)';
   ctx.beginPath();
   ctx.ellipse(-w * 0.3, -h * 0.67, w * 0.085, h * 0.04, -0.2, 0, Math.PI * 2);
   ctx.ellipse(w * 0.3, -h * 0.67, w * 0.085, h * 0.04, 0.2, 0, Math.PI * 2);
   ctx.fill();
 
-  // Roof & cockpit rear glass
-  ctx.fillStyle = '#dc2626';
+  // Roof & cockpit rear glass (uniform height across every car)
+  ctx.fillStyle = spec.roofColor;
   ctx.beginPath();
   ctx.moveTo(-w * 0.31, -h * 0.77);
   ctx.quadraticCurveTo(-w * 0.25, -h * 1.12, 0, -h * 1.14);
@@ -504,7 +451,6 @@ function drawPlayerJoyEarnCar(
   ctx.closePath();
   ctx.fill();
 
-  // Dark tinted rear window + warm golden sky reflection
   const glassGrad = ctx.createLinearGradient(0, -h * 1.08, 0, -h * 0.72);
   glassGrad.addColorStop(0, '#0f172a');
   glassGrad.addColorStop(0.5, '#1e293b');
@@ -517,55 +463,54 @@ function drawPlayerJoyEarnCar(
   ctx.closePath();
   ctx.fill();
 
-  ctx.fillStyle = 'rgba(251, 146, 60, 0.26)';
+  ctx.fillStyle = spec.glassHighlight;
   ctx.beginPath();
   ctx.ellipse(-w * 0.05, -h * 0.94, w * 0.14, h * 0.045, -0.06, 0, Math.PI * 2);
   ctx.fill();
 
-  // Black carbon elevated GT rear spoiler wing + twin pylons
-  ctx.fillStyle = '#090d16';
-  ctx.fillRect(-w * 0.25, -h * 0.89, w * 0.032, h * 0.2);
-  ctx.fillRect(w * 0.218, -h * 0.89, w * 0.032, h * 0.2);
+  // Unified GT rear spoiler wing + twin pylons (same profile across all cars for exact visual uniformity)
+  if (spec.hasSpoiler) {
+    ctx.fillStyle = '#090d16';
+    ctx.fillRect(-w * 0.25, -h * 0.89, w * 0.032, h * 0.2);
+    ctx.fillRect(w * 0.218, -h * 0.89, w * 0.032, h * 0.2);
 
-  // Wing endplates
-  ctx.beginPath();
-  ctx.moveTo(-w * 0.45, -h * 0.87);
-  ctx.lineTo(-w * 0.47, -h * 0.97);
-  ctx.lineTo(-w * 0.42, -h * 0.98);
-  ctx.lineTo(-w * 0.4, -h * 0.87);
-  ctx.closePath();
-  ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.45, -h * 0.87);
+    ctx.lineTo(-w * 0.47, -h * 0.97);
+    ctx.lineTo(-w * 0.42, -h * 0.98);
+    ctx.lineTo(-w * 0.4, -h * 0.87);
+    ctx.closePath();
+    ctx.fill();
 
-  ctx.beginPath();
-  ctx.moveTo(w * 0.45, -h * 0.87);
-  ctx.lineTo(w * 0.47, -h * 0.97);
-  ctx.lineTo(w * 0.42, -h * 0.98);
-  ctx.lineTo(w * 0.4, -h * 0.87);
-  ctx.closePath();
-  ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(w * 0.45, -h * 0.87);
+    ctx.lineTo(w * 0.47, -h * 0.97);
+    ctx.lineTo(w * 0.42, -h * 0.98);
+    ctx.lineTo(w * 0.4, -h * 0.87);
+    ctx.closePath();
+    ctx.fill();
 
-  // Wing main blade
-  const wingGrad = ctx.createLinearGradient(0, -h * 0.95, 0, -h * 0.86);
-  wingGrad.addColorStop(0, '#334155');
-  wingGrad.addColorStop(1, '#020617');
-  ctx.fillStyle = wingGrad;
-  ctx.beginPath();
-  ctx.moveTo(-w * 0.44, -h * 0.94);
-  ctx.quadraticCurveTo(0, -h * 0.91, w * 0.44, -h * 0.94);
-  ctx.lineTo(w * 0.43, -h * 0.87);
-  ctx.quadraticCurveTo(0, -h * 0.84, -w * 0.43, -h * 0.87);
-  ctx.closePath();
-  ctx.fill();
+    const wingGrad = ctx.createLinearGradient(0, -h * 0.95, 0, -h * 0.86);
+    wingGrad.addColorStop(0, '#334155');
+    wingGrad.addColorStop(1, '#020617');
+    ctx.fillStyle = wingGrad;
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.44, -h * 0.94);
+    ctx.quadraticCurveTo(0, -h * 0.91, w * 0.44, -h * 0.94);
+    ctx.lineTo(w * 0.43, -h * 0.87);
+    ctx.quadraticCurveTo(0, -h * 0.84, -w * 0.43, -h * 0.87);
+    ctx.closePath();
+    ctx.fill();
+  }
 
   // Side rear intake vents
   ctx.fillStyle = '#090d16';
   ctx.fillRect(-w * 0.45, -h * 0.46, w * 0.04, h * 0.2);
   ctx.fillRect(w * 0.41, -h * 0.46, w * 0.04, h * 0.2);
 
-  // Sharp angular red LED taillights (flare extra bright when braking, zero shadowBlur overhead)
-  const braking = input.brake;
+  // Unified angular red LED taillights (zero shadowBlur overhead)
   ctx.save();
-  ctx.fillStyle = braking ? 'rgba(255, 30, 56, 0.36)' : 'rgba(225, 29, 72, 0.24)';
+  ctx.fillStyle = spec.braking ? 'rgba(255, 30, 56, 0.36)' : 'rgba(225, 29, 72, 0.24)';
   for (const side of [-1, 1]) {
     ctx.beginPath();
     ctx.moveTo(side * w * 0.435, -h * 0.635);
@@ -576,9 +521,7 @@ function drawPlayerJoyEarnCar(
     ctx.fill();
   }
 
-  ctx.fillStyle = braking ? '#ff2a40' : '#f43f5e';
-
-  // Left taillight blade
+  ctx.fillStyle = spec.braking ? '#ff2a40' : '#f43f5e';
   ctx.beginPath();
   ctx.moveTo(-w * 0.41, -h * 0.61);
   ctx.lineTo(-w * 0.16, -h * 0.56);
@@ -587,7 +530,6 @@ function drawPlayerJoyEarnCar(
   ctx.closePath();
   ctx.fill();
 
-  // Right taillight blade
   ctx.beginPath();
   ctx.moveTo(w * 0.41, -h * 0.61);
   ctx.lineTo(w * 0.16, -h * 0.56);
@@ -596,7 +538,7 @@ function drawPlayerJoyEarnCar(
   ctx.closePath();
   ctx.fill();
 
-  if (braking) {
+  if (spec.braking) {
     ctx.fillStyle = '#fecdd3';
     for (const side of [-1, 1]) {
       ctx.beginPath();
@@ -610,13 +552,13 @@ function drawPlayerJoyEarnCar(
   }
   ctx.restore();
 
-  // Tiny metallic chrome center badge
+  // Metallic center emblem
   ctx.fillStyle = '#e2e8f0';
   ctx.beginPath();
-  ctx.arc(0, -h * 0.53, 3.2 * scale, 0, Math.PI * 2);
+  ctx.arc(0, -h * 0.53, Math.max(1.5, 2.2 * scale), 0, Math.PI * 2);
   ctx.fill();
 
-  // Black rear diffuser + fins
+  // Black rear diffuser + vertical fins
   ctx.fillStyle = '#050814';
   ctx.beginPath();
   ctx.moveTo(-w * 0.4, -h * 0.15);
@@ -627,7 +569,7 @@ function drawPlayerJoyEarnCar(
   ctx.fill();
 
   ctx.strokeStyle = '#1e293b';
-  ctx.lineWidth = 2 * scale;
+  ctx.lineWidth = Math.max(1, 1.5 * scale);
   for (const fx of [-0.14, -0.05, 0.05, 0.14]) {
     ctx.beginPath();
     ctx.moveTo(w * fx, -h * 0.25);
@@ -635,37 +577,37 @@ function drawPlayerJoyEarnCar(
     ctx.stroke();
   }
 
-  // Exact centered Euro-style "JoyEarn" license plate
-  const pw = w * 0.27;
-  const ph = h * 0.145;
+  // Exact same centered Euro-style license plate box for all cars (crisp padding for "JoyEarn")
+  const pw = w * 0.34;
+  const ph = h * 0.155;
+  const blueW = pw * 0.105;
   ctx.fillStyle = '#f8fafc';
-  drawRoundedRect(ctx, -pw * 0.5, -h * 0.42, pw, ph, 3 * scale);
+  drawRoundedRect(ctx, -pw * 0.5, -h * 0.425, pw, ph, Math.max(1.2, 2.2 * scale));
   ctx.fill();
   ctx.fillStyle = '#1d4ed8';
-  drawRoundedRect(ctx, -pw * 0.5, -h * 0.42, pw * 0.12, ph, 2 * scale);
+  drawRoundedRect(ctx, -pw * 0.5, -h * 0.425, blueW, ph, Math.max(1, 1.6 * scale));
   ctx.fill();
   ctx.fillStyle = '#0f172a';
-  ctx.font = `900 ${Math.max(8, Math.round(13 * scale))}px "Plus Jakarta Sans", system-ui, sans-serif`;
+  ctx.font = `900 ${Math.max(5.5, Math.round(7.4 * scale))}px "Plus Jakarta Sans", system-ui, sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('JoyEarn', pw * 0.05, -h * 0.42 + ph * 0.52);
+  ctx.fillText(spec.plateLabel, blueW * 0.55, -h * 0.425 + ph * 0.53, pw - blueW - 3 * scale);
 
   // Twin circular exhaust ports
   for (const ex of [-w * 0.265, w * 0.265]) {
     const ey = -h * 0.215;
-    ctx.fillStyle = pl.isNitroActive ? '#38bdf8' : '#0f172a';
+    ctx.fillStyle = spec.isNitroActive ? '#38bdf8' : '#0f172a';
     ctx.strokeStyle = '#64748b';
-    ctx.lineWidth = 1.6 * scale;
+    ctx.lineWidth = Math.max(1, 1.2 * scale);
     ctx.beginPath();
-    ctx.arc(ex, ey, 7.5 * scale, 0, Math.PI * 2);
+    ctx.arc(ex, ey, Math.max(2.5, 4.8 * scale), 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
-    // Twin Electric Blue Nitro Exhaust Flames
-    if (pl.isNitroActive) {
-      const flicker = 0.85 + Math.sin(state.elapsedSec * 48 + ex) * 0.22;
-      const flameLen = 84 * scale * flicker;
-      const flameW = 19 * scale;
+    if (spec.isNitroActive) {
+      const flicker = 0.85 + Math.sin(spec.elapsedSec * 48 + ex) * 0.22;
+      const flameLen = 52 * scale * flicker;
+      const flameW = 12 * scale;
 
       const outer = ctx.createLinearGradient(ex, ey, ex, ey + flameLen);
       outer.addColorStop(0, '#e0f2fe');
@@ -681,7 +623,6 @@ function drawPlayerJoyEarnCar(
       ctx.closePath();
       ctx.fill();
 
-      // White-hot inner core
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
       ctx.moveTo(ex - flameW * 0.26, ey);
@@ -689,16 +630,70 @@ function drawPlayerJoyEarnCar(
       ctx.lineTo(ex + flameW * 0.26, ey);
       ctx.closePath();
       ctx.fill();
-    } else if (input.accelerate && pl.speedKmh > 60) {
-      // Subtle warm blue-amber exhaust shimmer when accelerating
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+    } else if (spec.isAccelerating && spec.speedKmh > 60) {
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.32)';
       ctx.beginPath();
-      ctx.arc(ex, ey + 3 * scale, 5 * scale, 0, Math.PI * 2);
+      ctx.arc(ex, ey + 2 * scale, Math.max(2, 3.2 * scale), 0, Math.PI * 2);
       ctx.fill();
     }
   }
 
   ctx.restore();
+}
+
+function drawRivalCar(
+  ctx: CanvasRenderingContext2D,
+  rival: RivalCar,
+  sx: number,
+  sy: number,
+  metrics: UniformVehicleMetrics,
+  curveAngle: number,
+  elapsedSec: number
+) {
+  // Derive consistent glossy 4-stop shading from rival primary paint while preserving exact unified chassis
+  drawUniformVehicle(ctx, sx, sy, metrics, {
+    plateLabel: rival.plateLabel,
+    bodyStops: [rival.accentColor, rival.color, rival.color, '#111827'],
+    roofColor: rival.color,
+    glassHighlight: 'rgba(251, 191, 36, 0.26)',
+    tiltAngle: curveAngle * 0.08,
+    steerInput: 0,
+    wheelPhase: rival.wheelPhase,
+    speedKmh: rival.speedKmh,
+    elapsedSec,
+    braking: false,
+    isNitroActive: false,
+    isAccelerating: rival.speedKmh > 90,
+    isPlayer: false,
+    hasSpoiler: true,
+  });
+}
+
+function drawPlayerJoyEarnCar(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  metrics: UniformVehicleMetrics,
+  state: CarRaceState,
+  input: RaceControlInput
+) {
+  const pl = state.player;
+  drawUniformVehicle(ctx, cx, cy, metrics, {
+    plateLabel: 'JoyEarn',
+    bodyStops: ['#ff4d57', '#e11d28', '#b91c1c', '#5b0c12'],
+    roofColor: '#dc2626',
+    glassHighlight: 'rgba(251, 146, 60, 0.26)',
+    tiltAngle: pl.bodyRoll + pl.driftAngle * 0.38,
+    steerInput: pl.steerInput,
+    wheelPhase: pl.wheelPhase,
+    speedKmh: pl.speedKmh,
+    elapsedSec: state.elapsedSec,
+    braking: input.brake,
+    isNitroActive: pl.isNitroActive,
+    isAccelerating: input.accelerate,
+    isPlayer: true,
+    hasSpoiler: true,
+  });
 }
 
 function buildCoastalBackdropCache(
@@ -813,7 +808,8 @@ function buildCoastalBackdropCache(
       }
     }
 
-    drawPalmTree(slCtx, padX + width * 0.72, horizonY + 8, height * 0.34, 0.18, 0.9);
+    const tallPalmH = Math.min(height * 0.29, width * 0.52);
+    drawPalmTree(slCtx, padX + width * 0.72, horizonY + 8, tallPalmH, 0.18, 0.9);
     drawPalmTree(slCtx, padX + width * 0.77, horizonY + 4, height * 0.14, -0.1, 0.8);
     drawPalmTree(slCtx, padX + width * 0.29, horizonY + 6, height * 0.12, -0.14, 0.8);
   }
@@ -922,9 +918,9 @@ export function renderCoastalRaceFrame(
   );
   drawHelicopter(
     ctx,
-    width * (narrowPortrait ? 0.50 : 0.295) + skyParallax * 0.3,
-    height * (narrowPortrait ? 0.175 : 0.135),
-    Math.min(width, height) / 760 + 0.18,
+    width * (narrowPortrait ? 0.48 : 0.19) + skyParallax * 0.3,
+    height * (narrowPortrait ? 0.175 : 0.085),
+    Math.min(width, height) / 760 + 0.16,
     state.elapsedSec
   );
 
@@ -1041,9 +1037,10 @@ export function renderCoastalRaceFrame(
       (height - horizonY) * Math.pow(1 - depthNorm, 1.88) -
       hillOffset * (1 - depthNorm) * 24;
     const sy = Math.max(horizonY, rawY);
-    const nearSpread = isPortrait ? 0.54 : 0.70;
-    const roadHalfW = width * (0.042 + Math.pow(1 - depthNorm, 1.55) * nearSpread);
-    const cx = width * 0.5 + curveOffset * width * 0.016 * depthNorm - pl.x * roadHalfW * 0.58;
+    const roadHalfW = width * getRoadHalfWidthFraction(depthNorm, isPortrait);
+    // Keep gentle curve offset centered so the highway & cars stay cleanly inside viewport
+    const curveShiftScale = isPortrait ? 0.008 : 0.012;
+    const cx = width * 0.5 + curveOffset * width * curveShiftScale * depthNorm - pl.x * roadHalfW * 0.22;
 
     rows.push({
       y: sy,
@@ -1121,12 +1118,12 @@ export function renderCoastalRaceFrame(
       ctx.fill();
     }
 
-    // Dashed crisp white lane dividers (3 lanes / 2 inner dashed dividers)
+    // Dashed crisp white lane dividers (3 equal lanes inside [-0.90, +0.90]: centers at -0.60, 0, +0.60)
     if (far.segIdx % 3 === 0) {
       ctx.fillStyle = 'rgba(241, 245, 249, 0.58)';
-      for (const laneFrac of [-0.34, 0.34]) {
-        const lwF = far.halfW * 0.018;
-        const lwN = near.halfW * 0.018;
+      for (const laneFrac of [-0.30, 0.30]) {
+        const lwF = far.halfW * 0.012;
+        const lwN = near.halfW * 0.012;
         ctx.beginPath();
         ctx.moveTo(far.cx + far.halfW * laneFrac - lwF, far.y);
         ctx.lineTo(far.cx + far.halfW * laneFrac + lwF, far.y);
@@ -1201,10 +1198,11 @@ export function renderCoastalRaceFrame(
     lapLen * 3,
   ];
 
-  // Collect drawables sorted back-to-front by CONTINUOUS distance (prevents same-slice stacking!)
+  // Collect drawables sorted back-to-front by CONTINUOUS distance (includes player for exact depth order!)
   type DrawItem =
     | { kind: 'gantry'; relDist: number; row: ProjectedRow }
-    | { kind: 'rival'; relDist: number; row: ProjectedRow; rival: RivalCar };
+    | { kind: 'rival'; relDist: number; row: ProjectedRow; rival: RivalCar }
+    | { kind: 'player'; relDist: number; row: ProjectedRow };
 
   const drawables: DrawItem[] = [];
 
@@ -1238,136 +1236,49 @@ export function renderCoastalRaceFrame(
     return last;
   };
 
-  for (const gDist of gantryPositions) {
-    const rel = gDist - baseDist;
-    if (rel > 20 && rel < maxViewDist - 10) {
-      drawables.push({ kind: 'gantry', relDist: rel, row: projectRelToRow(rel) });
-    }
-  }
+  // Single uniform vehicle metrics applied identically to player AND all 5 opponents (no distance shrinking)
+  const vehicleMetrics = computeUniformVehicleMetrics(width, height);
+  const vehicleHalfW = vehicleMetrics.width * 0.5;
+  const playerRow = projectRelToRow(PLAYER_CAMERA_OFFSET_METERS);
+  const playerCarY = Math.max(height * 0.78, Math.min(height * 0.875, playerRow.y));
 
-  for (const rival of state.rivals) {
-    const rel = rival.distance - baseDist;
-    if (rel > 2.0 && rel < maxViewDist - 6) {
-      drawables.push({ kind: 'rival', relDist: rel, row: projectRelToRow(rel), rival });
-    }
-  }
+  const mapNormXToRoad = (row: ProjectedRow, normX: number): number => {
+    const maxOffset = Math.max(0, row.halfW * 0.90 - vehicleHalfW * 1.03);
+    const rawX = row.cx + normX * row.halfW * (ROAD_USABLE_HALF_WIDTH_RATIO * 1.12);
+    const clampedToRoad = Math.max(row.cx - maxOffset, Math.min(row.cx + maxOffset, rawX));
+    return Math.max(vehicleHalfW * 1.05, Math.min(width - vehicleHalfW * 1.05, clampedToRoad));
+  };
 
-  drawables.sort((a, b) => b.relDist - a.relDist);
-
-  for (const item of drawables) {
-    const { row } = item;
-    if (item.kind === 'gantry') {
-      const alpha = item.relDist >= 38 ? 1 : Math.max(0, (item.relDist - 20) / 18);
-      if (alpha <= 0.02) continue;
-
-      const spanW = row.halfW * 2.15;
-      const postH = Math.min(height * 0.25, Math.max(24, spanW * 0.34));
-      const gx = row.cx;
-      const gy = row.y;
-
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      // Steel truss left & right legs
-      ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = Math.max(2, row.scale * 5.5);
-      ctx.beginPath();
-      ctx.moveTo(gx - spanW * 0.49, gy);
-      ctx.lineTo(gx - spanW * 0.49, gy - postH);
-      ctx.moveTo(gx + spanW * 0.49, gy);
-      ctx.lineTo(gx + spanW * 0.49, gy - postH);
-      ctx.stroke();
-
-      // Overhead dark navy banner
-      const banW = spanW * 0.94;
-      const banH = postH * 0.34;
-      const banX = gx - banW * 0.5;
-      const banY = gy - postH * 0.96;
-
-      ctx.fillStyle = '#0f172a';
-      ctx.strokeStyle = '#94a3b8';
-      ctx.lineWidth = 1.5;
-      ctx.fillRect(banX, banY, banW, banH);
-      ctx.strokeRect(banX, banY, banW, banH);
-
-      // Left & Right Checkered Racing Flags
-      const flagW = banW * 0.16;
-      const cols = 6;
-      const rowsChk = 4;
-      const cw = flagW / cols;
-      const ch = banH / rowsChk;
-      for (const fxStart of [banX + 2, banX + banW - flagW - 2]) {
-        for (let r = 0; r < rowsChk; r++) {
-          for (let c = 0; c < cols; c++) {
-            ctx.fillStyle = (r + c) % 2 === 0 ? '#ffffff' : '#090d16';
-            ctx.fillRect(fxStart + c * cw, banY + r * ch, cw, ch);
-          }
-        }
-      }
-
-      // Golden "JoyEarn Car Racing" Text
-      if (banW > 64) {
-        ctx.fillStyle = '#fbbf24';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.font = `900 italic ${Math.max(8, Math.round(banH * 0.44))}px "Plus Jakarta Sans", system-ui, sans-serif`;
-        ctx.fillText('JoyEarn', gx, banY + banH * 0.35);
-        ctx.fillStyle = '#fde047';
-        ctx.font = `800 italic ${Math.max(6, Math.round(banH * 0.28))}px "Plus Jakarta Sans", system-ui, sans-serif`;
-        ctx.fillText('Car Racing', gx, banY + banH * 0.74);
-      }
-
-      ctx.restore();
-    } else {
-      const rival = item.rival;
-      const rx = row.cx + rival.x * row.halfW * ROAD_USABLE_HALF_WIDTH_RATIO;
-      const rSample = sampleTrackAt(state.segments, rival.distance);
-      // Scale rival proportionally to road lane width so mobile/horizon cars never overflow into adjacent lanes
-      const laneFitScale = (row.halfW * ROAD_USABLE_HALF_WIDTH_RATIO * RIVAL_RENDER_WIDTH_NORM) / 134;
-      const rivalScale = Math.min(row.scale * 1.05, laneFitScale);
-      drawRivalCar(ctx, rival, rx, row.y, rivalScale, rSample.curve);
-    }
-  }
-
-  // =========================================================================
-  // 5. SPEED MOTION STREAKS + TIRE SMOKE / BOOST SPARK PARTICLES
-  // =========================================================================
+  // Speed motion streaks drawn BEHIND traffic so lines never slash across cars
   if (pl.speedKmh > 135 || pl.isNitroActive) {
-    const streakAlpha = pl.isNitroActive ? 0.32 : Math.min(0.2, (pl.speedKmh - 135) / 550);
+    const streakAlpha = pl.isNitroActive ? 0.28 : Math.min(0.18, (pl.speedKmh - 135) / 620);
     ctx.save();
     ctx.strokeStyle = pl.isNitroActive
       ? `rgba(125, 211, 252, ${streakAlpha})`
       : `rgba(255, 235, 200, ${streakAlpha})`;
-    ctx.lineWidth = 1.6;
-    for (let s = 0; s < 14; s++) {
+    ctx.lineWidth = 1.4;
+    for (let s = 0; s < 12; s++) {
       const seed = (s * 97 + Math.floor(state.elapsedSec * 28)) % 100;
-      const angle = (s / 14) * Math.PI * 0.85 + Math.PI * 0.08;
-      const r1 = Math.min(width, height) * (0.28 + (seed % 20) * 0.01);
-      const r2 = r1 + (pl.isNitroActive ? 85 : 48);
+      const side = s % 2 === 0 ? -1 : 1;
+      const edgeFrac = 0.04 + (seed % 18) * 0.01;
+      const y1 = horizonY + 18 + (s % 6) * ((height - horizonY) * 0.12);
+      const len = pl.isNitroActive ? 68 : 42;
+      const x1 = side < 0 ? width * edgeFrac : width * (1 - edgeFrac);
+      const x2 = x1 + side * len * 0.52;
+      const y2 = y1 + len * 0.72;
       ctx.beginPath();
-      ctx.moveTo(width * 0.5 + Math.cos(angle) * r1, height * 0.45 + Math.sin(angle) * r1 * 0.72);
-      ctx.lineTo(width * 0.5 + Math.cos(angle) * r2, height * 0.45 + Math.sin(angle) * r2 * 0.72);
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
       ctx.stroke();
     }
     ctx.restore();
   }
 
-  const isPortraitLayout = width < height;
-  const minCarScale = width < 480 ? Math.max(0.52, width / 560) : isPortraitLayout ? 0.60 : 0.68;
-  const carScale = Math.min(width / 1020, height / 620) * 1.12;
-  const effectivePlayerScale = Math.max(minCarScale, carScale);
-  const playerHalfW = (290 * effectivePlayerScale) * 0.5;
-  const playerRow = projectRelToRow(PLAYER_CAMERA_OFFSET_METERS);
-  const roadAlignedPlayerX = playerRow.cx + pl.x * playerRow.halfW * ROAD_USABLE_HALF_WIDTH_RATIO;
-  const carCenterX = Math.max(
-    playerHalfW * 0.55,
-    Math.min(width - playerHalfW * 0.55, roadAlignedPlayerX)
-  );
-  const carBaseY = height * 0.855;
-
+  // Particles projected from the player's actual road lane & wheel height
   for (const p of state.particles) {
     const alpha = Math.max(0, p.life / p.maxLife);
-    const px = width * 0.5 + p.x * width * 0.24;
-    const py = carBaseY - p.y * 55;
+    const px = mapNormXToRoad(playerRow, p.x);
+    const py = playerCarY - p.y * 55;
     ctx.save();
     if (p.kind === 'smoke') {
       ctx.fillStyle = `rgba(226, 232, 240, ${alpha * 0.42})`;
@@ -1386,10 +1297,107 @@ export function renderCoastalRaceFrame(
     ctx.restore();
   }
 
-  // =========================================================================
-  // 6. FOREGROUND PLAYER RED "JoyEarn" GT SUPERCAR
-  // =========================================================================
-  drawPlayerJoyEarnCar(ctx, carCenterX, carBaseY, effectivePlayerScale, state, input);
+  for (const gDist of gantryPositions) {
+    const rel = gDist - baseDist;
+    if (rel > 20 && rel < maxViewDist - 10) {
+      drawables.push({ kind: 'gantry', relDist: rel, row: projectRelToRow(rel) });
+    }
+  }
+
+  for (const rival of state.rivals) {
+    const rel = rival.distance - baseDist;
+    if (rel > 2.0 && rel < maxViewDist - 6) {
+      drawables.push({ kind: 'rival', relDist: rel, row: projectRelToRow(rel), rival });
+    }
+  }
+
+  drawables.push({ kind: 'player', relDist: PLAYER_CAMERA_OFFSET_METERS, row: playerRow });
+  drawables.sort((a, b) => b.relDist - a.relDist);
+
+  for (const item of drawables) {
+    const { row } = item;
+    if (item.kind === 'gantry') {
+      const alpha = item.relDist >= 38 ? 1 : Math.max(0, (item.relDist - 20) / 18);
+      if (alpha <= 0.02) continue;
+
+      const spanW = Math.min(width * 0.94, row.halfW * 2.06);
+      // Raise banner cleanly above distant uniform car roofs so text is never blocked
+      const postH = Math.min(
+        height * 0.30,
+        Math.max(vehicleMetrics.height * 2.05, spanW * 0.28, 72)
+      );
+      const gx = Math.max(spanW * 0.5 + 4, Math.min(width - spanW * 0.5 - 4, row.cx));
+      const gy = row.y;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      // Steel truss left & right legs
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = Math.max(2, row.scale * 5.2);
+      ctx.beginPath();
+      ctx.moveTo(gx - spanW * 0.49, gy);
+      ctx.lineTo(gx - spanW * 0.49, gy - postH);
+      ctx.moveTo(gx + spanW * 0.49, gy);
+      ctx.lineTo(gx + spanW * 0.49, gy - postH);
+      ctx.stroke();
+
+      // Overhead dark navy banner
+      const banW = spanW * 0.95;
+      const banH = Math.max(30, Math.min(48, postH * 0.34));
+      const banX = gx - banW * 0.5;
+      const banY = gy - postH - banH * 0.15;
+
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(banX, banY, banW, banH);
+      ctx.strokeRect(banX, banY, banW, banH);
+
+      // Left & Right Checkered Racing Flags
+      const flagW = Math.min(banW * 0.14, banH * 1.15);
+      const cols = 4;
+      const rowsChk = 3;
+      const cw = flagW / cols;
+      const ch = (banH - 4) / rowsChk;
+      for (const fxStart of [banX + 2, banX + banW - flagW - 2]) {
+        for (let r = 0; r < rowsChk; r++) {
+          for (let c = 0; c < cols; c++) {
+            ctx.fillStyle = (r + c) % 2 === 0 ? '#ffffff' : '#090d16';
+            ctx.fillRect(fxStart + c * cw, banY + 2 + r * ch, cw, ch);
+          }
+        }
+      }
+
+      // Golden "JoyEarn Car Racing" Text with crisp breathing room between flags
+      const textMaxW = Math.max(40, banW - flagW * 2 - 16);
+      if (textMaxW > 48) {
+        const titlePx = Math.max(9, Math.min(18, Math.round(banH * 0.40)));
+        const subPx = Math.max(7, Math.min(12, Math.round(banH * 0.27)));
+        ctx.fillStyle = '#fbbf24';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = `900 italic ${titlePx}px "Plus Jakarta Sans", system-ui, sans-serif`;
+        ctx.fillText('JoyEarn', gx, banY + banH * 0.34, textMaxW);
+        ctx.fillStyle = '#fde047';
+        ctx.font = `800 italic ${subPx}px "Plus Jakarta Sans", system-ui, sans-serif`;
+        ctx.fillText('Car Racing', gx, banY + banH * 0.72, textMaxW);
+      }
+
+      ctx.restore();
+    } else if (item.kind === 'rival') {
+      const rival = item.rival;
+      const rx = mapNormXToRoad(row, rival.x);
+      const rSample = sampleTrackAt(state.segments, rival.distance);
+      // Use identical constant vehicle metrics — never shrink opponents based on distance
+      drawRivalCar(ctx, rival, rx, row.y, vehicleMetrics, rSample.curve, state.elapsedSec);
+    } else {
+      const carCenterX = mapNormXToRoad(playerRow, pl.x);
+      drawPlayerJoyEarnCar(ctx, carCenterX, playerCarY, vehicleMetrics, state, input);
+    }
+  }
+
+  // Keep reference to shared collision-width constant synchronized with road lanes
+  void RIVAL_RENDER_WIDTH_NORM;
 
   ctx.restore();
 }

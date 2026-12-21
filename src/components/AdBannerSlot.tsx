@@ -40,6 +40,9 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
   const bannerToken = useId();
   const [nativeAsset, setNativeAsset] = useState<NativeAssetPayload | null>(null);
   const [adsenseUnfilled, setAdsenseUnfilled] = useState(false);
+  const [bannerReady, setBannerReady] = useState<boolean>(
+    () => adMobManager.getSlotHealth()?.banner?.state === 'ready'
+  );
 
   const config = adMobManager.getConfig();
   const isExempt = adMobManager.isOwnerAdExempt(userEmail) || hasAdFree;
@@ -49,9 +52,25 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
     variant === 'native_card'
       ? ADMOB_CONFIG.NATIVE_UNIT_ID
       : ADMOB_CONFIG.BANNER_HOME_UNIT_ID;
+  const explicitAdSenseSlot =
+    variant === 'native_card'
+      ? ADMOB_CONFIG.ADSENSE_NATIVE_SLOT
+      : ADMOB_CONFIG.ADSENSE_BANNER_SLOT;
+  const unitSuffix = unitId.includes('/') ? unitId.split('/').pop()?.trim() || '' : '';
+  const adsenseSlotId = explicitAdSenseSlot || (/^\d{10,}$/.test(unitSuffix) ? unitSuffix : '');
+
+  useEffect(() => {
+    const syncReady = () => {
+      setBannerReady(adMobManager.getSlotHealth()?.banner?.state === 'ready');
+    };
+    syncReady();
+    const unsubscribe = adMobManager.subscribeSlotHealth(syncReady);
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
     hadNativeAssetRef.current = false;
     if (!config.adsEnabled || isExempt || sdkStatus === 'offline') {
       pushedRef.current = false;
@@ -61,6 +80,11 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
       } else {
         adMobManager.unregisterNativeMount(bannerToken, placement);
       }
+      return;
+    }
+
+    if (sdkStatus === 'external_wrapper_managed') {
+      adMobManager.markExternalWrapperManaged(format);
       return;
     }
 
@@ -78,6 +102,21 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
           adMobManager.transitionSlotState('banner', 'loading');
           adMobManager.recordAdRequest('banner');
         }
+        setBannerReady(adMobManager.getSlotHealth()?.banner?.state === 'ready');
+        let ticks = 0;
+        pollTimer = setInterval(() => {
+          if (cancelled) return;
+          ticks += 1;
+          adMobManager.syncNativeDiagnostics();
+          const st = adMobManager.getSlotHealth()?.banner?.state;
+          setBannerReady(st === 'ready');
+          if (st === 'ready' || st === 'failed' || st === 'unavailable' || ticks >= 15) {
+            if (pollTimer) {
+              clearInterval(pollTimer);
+              pollTimer = null;
+            }
+          }
+        }, 2000);
       } else {
         adMobManager.registerNativeMount(bannerToken, placement);
         adMobManager.transitionSlotState('native', 'loading');
@@ -103,6 +142,10 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
         });
       }
     } else if (sdkStatus === 'web_adsense_ready' && !pushedRef.current && adsenseRef.current) {
+      if (!adsenseSlotId) {
+        adMobManager.transitionSlotState(format, 'idle', 'adsense_slot_unconfigured');
+        return;
+      }
       const insEl = adsenseRef.current;
       let settled = false;
       setAdsenseUnfilled(false);
@@ -158,6 +201,10 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
 
     return () => {
       cancelled = true;
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
       pushedRef.current = false;
       if (sdkStatus === 'native_bridge_ready' && variant === 'adaptive_banner') {
         adMobManager.unregisterBannerMount(bannerToken, placement);
@@ -173,13 +220,14 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
         }
       }
     };
-  }, [config.adsEnabled, isExempt, sdkStatus, format, variant, placement, bannerToken]);
+  }, [config.adsEnabled, isExempt, sdkStatus, format, variant, placement, bannerToken, adsenseSlotId]);
 
-  if (!config.adsEnabled || isExempt || sdkStatus === 'offline') {
+  if (!config.adsEnabled || isExempt || sdkStatus === 'offline' || sdkStatus === 'external_wrapper_managed') {
     return null;
   }
 
-  const isWebAdSense = sdkStatus === 'web_adsense_ready' && Boolean(ADMOB_CONFIG.PUBLISHER_ID);
+  const isWebAdSense =
+    sdkStatus === 'web_adsense_ready' && Boolean(ADMOB_CONFIG.PUBLISHER_ID) && Boolean(adsenseSlotId);
 
   // In desktop/web preview without a live AdSense slot, do not show grey placeholder ad chrome.
   if (!isWebAdSense && sdkStatus !== 'native_bridge_ready') {
@@ -193,8 +241,7 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
   // Native adaptive banners are painted natively by JoyEarnAdsController inside banner_ad_container;
   // only reserve vertical space when the native banner is actually loaded/ready (no blank gap).
   if (!isWebAdSense && sdkStatus === 'native_bridge_ready' && variant === 'adaptive_banner') {
-    const isBannerReady = adMobManager.getSlotHealth()?.banner?.state === 'ready';
-    if (!reserveNativeSpace || !isBannerReady) {
+    if (!reserveNativeSpace || !bannerReady) {
       return (
         <div
           aria-hidden="true"
@@ -250,7 +297,7 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
             ref={adsenseRef as any}
             className="adsbygoogle block w-full min-h-[50px]"
             data-ad-client={ADMOB_CONFIG.PUBLISHER_ID}
-            data-ad-slot={unitId.split('/').pop() || ''}
+            data-ad-slot={adsenseSlotId}
             data-ad-format="auto"
             data-full-width-responsive="true"
           />

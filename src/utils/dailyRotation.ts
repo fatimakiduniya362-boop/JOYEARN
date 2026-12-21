@@ -15,7 +15,6 @@ export const ROTATION_START_DATE: string = '2026-10-01';
 export const MIN_ROTATION_DAYS = 190;
 export const TOTAL_ROTATION_CYCLE_DAYS = 200; // 200 days * 5 = 1,000 unique questions
 
-import { ALL_QUIZZES } from '../data/quizDatabase';
 import { ALL_VIDEOS, DailyVideoContent } from '../data/videos';
 import { QuizItem } from '../types';
 
@@ -99,16 +98,17 @@ export function getTodayDayIndex(): number {
  * Returns the 5 unique non-repeating quiz questions for today.
  * Guaranteed never to wrap back to Day 1 before 200 days (1,000 questions / 5 per day).
  */
-export function getTodayDailyQuiz(dayIndex?: number): QuizItem[] {
+export function getTodayDailyQuiz(dayIndex?: number, quizBank: QuizItem[] = []): QuizItem[] {
+  if (!Array.isArray(quizBank) || quizBank.length === 0) return [];
   const idx = dayIndex !== undefined ? dayIndex : getTodayDayIndex();
   // Safe 200-day cycle (> 190 days)
   const safeCycle = idx % TOTAL_ROTATION_CYCLE_DAYS;
   const startIndex = safeCycle * 5;
-  const questions = ALL_QUIZZES.slice(startIndex, startIndex + 5);
+  const questions = quizBank.slice(startIndex, startIndex + 5);
 
   // Safety fallback if slice is short
   if (questions.length < 5) {
-    return ALL_QUIZZES.slice(0, 5);
+    return quizBank.slice(0, 5);
   }
   return questions;
 }

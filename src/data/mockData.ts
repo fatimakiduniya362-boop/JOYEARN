@@ -1,5 +1,4 @@
 import { ThemeConfig, VideoContent, QuizItem, SponsoredTask, TransactionRecord, ReferralUser, TopEarner, PerkItem, InAppProduct, QuizLeaderboardPlayer } from '../types';
-import { ALL_QUIZZES } from './quizDatabase';
 
 export const THEMES: ThemeConfig[] = [
   {
@@ -280,7 +279,7 @@ export const INITIAL_VIDEOS: VideoContent[] = [
   },
 ];
 
-export const INITIAL_QUIZZES: QuizItem[] = ALL_QUIZZES;
+export const INITIAL_QUIZZES: QuizItem[] = [];
 
 export const INITIAL_TASKS: SponsoredTask[] = [
   {

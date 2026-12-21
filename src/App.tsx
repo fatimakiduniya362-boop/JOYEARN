@@ -9,7 +9,7 @@ import { THEMES, INITIAL_VIDEOS, INITIAL_QUIZZES, INITIAL_TASKS, INITIAL_TRANSAC
 import { getTodayUnlockedVideos } from './utils/dailyRotation';
 import { EntertainmentHomeFeed } from './components/EntertainmentHomeFeed';
 import { MandatoryTaskId } from './utils/dailyTasksConfig';
-import { isDailyQuizCompletedToday } from './services/dailyQuizService';
+import { isDailyQuizCompletedToday } from './utils/dailyQuizStatus';
 import { JOYEARN_OWNER_EMAIL as ADMIN_EMAIL } from '../shared/adPlatformValidation';
 
 // Lightweight always-needed shell & notification components

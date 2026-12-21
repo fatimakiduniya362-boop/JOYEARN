@@ -3245,12 +3245,14 @@ export async function createJoyEarnServer(options?: {
         const m1 = path.join(migDir, '0001_cloudflare_initial.sql');
         const m2 = path.join(migDir, '0002_wallet_ledger_expansion.sql');
         const m3 = path.join(migDir, '0003_withdrawals_and_reconciliation.sql');
+        const m4 = path.join(migDir, '0004_performance_indexes.sql');
         if (fs.existsSync(m1)) sqlDb.exec(fs.readFileSync(m1, 'utf8'));
         const hasM2 = sqlDb
           .prepare("SELECT 1 FROM schema_migrations WHERE version = '0002_wallet_ledger_expansion'")
           .get();
         if (!hasM2 && fs.existsSync(m2)) sqlDb.exec(fs.readFileSync(m2, 'utf8'));
         if (fs.existsSync(m3)) sqlDb.exec(fs.readFileSync(m3, 'utf8'));
+        if (fs.existsSync(m4)) sqlDb.exec(fs.readFileSync(m4, 'utf8'));
 
         const makeStmt = (query: string, boundValues: unknown[] = []): CfD1PreparedStatement => ({
           bind(...values: unknown[]) {

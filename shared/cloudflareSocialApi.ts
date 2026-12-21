@@ -909,41 +909,74 @@ export async function dispatchCloudflareSocialApi(params: {
     const ownerFilter = url.searchParams.get('uid')?.trim() || '';
     const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 30)));
     const mediaKindFilter = url.searchParams.get('mediaKind')?.trim().toLowerCase() || '';
+    const beforeCursor = url.searchParams.get('before')?.trim() || '';
+    const hasValidBefore = Boolean(beforeCursor && /^\d{4}-\d{2}-\d{2}T/.test(beforeCursor));
 
     let rows: Record<string, any>[] = [];
     if (ownerFilter) {
       const isOwn = Boolean(caller && (caller.uid === ownerFilter || caller.isAdmin));
       const res = isOwn
+        ? hasValidBefore
+          ? await db
+              .prepare('SELECT * FROM posts WHERE uid = ? AND created_at < ? ORDER BY created_at DESC LIMIT ?')
+              .bind(ownerFilter, beforeCursor, limit)
+              .all<Record<string, any>>()
+          : await db
+              .prepare('SELECT * FROM posts WHERE uid = ? ORDER BY created_at DESC LIMIT ?')
+              .bind(ownerFilter, limit)
+              .all<Record<string, any>>()
+        : hasValidBefore
+          ? await db
+              .prepare(
+                "SELECT * FROM posts WHERE uid = ? AND status = 'approved' AND visibility = 'public' AND report_count < 3 AND created_at < ? ORDER BY created_at DESC LIMIT ?"
+              )
+              .bind(ownerFilter, beforeCursor, limit)
+              .all<Record<string, any>>()
+          : await db
+              .prepare(
+                "SELECT * FROM posts WHERE uid = ? AND status = 'approved' AND visibility = 'public' AND report_count < 3 ORDER BY created_at DESC LIMIT ?"
+              )
+              .bind(ownerFilter, limit)
+              .all<Record<string, any>>();
+      rows = res.results || [];
+    } else if (mediaKindFilter && ['video', 'photo', 'carousel', 'audio'].includes(mediaKindFilter)) {
+      const res = hasValidBefore
         ? await db
-            .prepare('SELECT * FROM posts WHERE uid = ? ORDER BY created_at DESC LIMIT ?')
-            .bind(ownerFilter, limit)
+            .prepare(
+              "SELECT * FROM posts WHERE status = 'approved' AND visibility = 'public' AND report_count < 3 AND media_kind = ? AND created_at < ? ORDER BY created_at DESC LIMIT ?"
+            )
+            .bind(mediaKindFilter, beforeCursor, limit)
             .all<Record<string, any>>()
         : await db
             .prepare(
-              "SELECT * FROM posts WHERE uid = ? AND status = 'approved' AND visibility = 'public' AND report_count < 3 ORDER BY created_at DESC LIMIT ?"
+              "SELECT * FROM posts WHERE status = 'approved' AND visibility = 'public' AND report_count < 3 AND media_kind = ? ORDER BY created_at DESC LIMIT ?"
             )
-            .bind(ownerFilter, limit)
+            .bind(mediaKindFilter, limit)
             .all<Record<string, any>>();
       rows = res.results || [];
-    } else if (mediaKindFilter && ['video', 'photo', 'carousel', 'audio'].includes(mediaKindFilter)) {
-      const res = await db
-        .prepare(
-          "SELECT * FROM posts WHERE status = 'approved' AND visibility = 'public' AND report_count < 3 AND media_kind = ? ORDER BY created_at DESC LIMIT ?"
-        )
-        .bind(mediaKindFilter, limit)
-        .all<Record<string, any>>();
-      rows = res.results || [];
     } else {
-      const res = await db
-        .prepare(
-          "SELECT * FROM posts WHERE status = 'approved' AND visibility = 'public' AND report_count < 3 ORDER BY created_at DESC LIMIT ?"
-        )
-        .bind(limit)
-        .all<Record<string, any>>();
+      const res = hasValidBefore
+        ? await db
+            .prepare(
+              "SELECT * FROM posts WHERE status = 'approved' AND visibility = 'public' AND report_count < 3 AND created_at < ? ORDER BY created_at DESC LIMIT ?"
+            )
+            .bind(beforeCursor, limit)
+            .all<Record<string, any>>()
+        : await db
+            .prepare(
+              "SELECT * FROM posts WHERE status = 'approved' AND visibility = 'public' AND report_count < 3 ORDER BY created_at DESC LIMIT ?"
+            )
+            .bind(limit)
+            .all<Record<string, any>>();
       rows = res.results || [];
     }
 
-    return json({ vlogs: rows.map(mapPostRow), total: rows.length }, 200, corsHeaders);
+    const mapped = rows.map(mapPostRow);
+    const nextCursor = mapped.length === limit ? mapped[mapped.length - 1]?.createdAt || null : null;
+    const feedHeaders = ownerFilter
+      ? corsHeaders
+      : { ...corsHeaders, 'Cache-Control': 'public, max-age=10, stale-while-revalidate=30' };
+    return json({ vlogs: mapped, total: mapped.length, nextCursor }, 200, feedHeaders);
   }
 
   if (pathname === '/api/v1/vlogs/likes' && method === 'GET') {
@@ -1106,6 +1139,36 @@ export async function dispatchCloudflareSocialApi(params: {
       201,
       corsHeaders
     );
+  }
+
+  // Authenticated R2 rollback/cleanup for orphaned uploads not referenced by any post
+  const mediaDeleteMatch = pathname.match(/^\/api\/v1\/media\/([A-Za-z0-9_-]{4,120})$/);
+  if (mediaDeleteMatch && method === 'DELETE') {
+    const mediaId = mediaDeleteMatch[1];
+    const meta = await db
+      .prepare('SELECT * FROM media_objects WHERE media_id = ?')
+      .bind(mediaId)
+      .first<Record<string, any>>();
+    if (!meta) return json({ error: 'Media not found.' }, 404, corsHeaders);
+    if (String(meta.owner_uid) !== caller.uid && !caller.isAdmin) {
+      return json({ error: 'Forbidden.' }, 403, corsHeaders);
+    }
+    const r2Key = String(meta.r2_key);
+    const mediaUrlRef = `%${mediaId}%`;
+    const referenced = await db
+      .prepare(
+        'SELECT id FROM posts WHERE storage_keys_json LIKE ? OR video_url LIKE ? OR audio_url LIKE ? OR photo_urls_json LIKE ? LIMIT 1'
+      )
+      .bind(mediaUrlRef, mediaUrlRef, mediaUrlRef, mediaUrlRef)
+      .first<{ id: string }>();
+    if (referenced) {
+      return json({ error: 'Media is still referenced by a published post.' }, 409, corsHeaders);
+    }
+    if (r2) {
+      await r2.delete(r2Key).catch(() => {});
+    }
+    await db.prepare('DELETE FROM media_objects WHERE media_id = ?').bind(mediaId).run();
+    return json({ ok: true, mediaId, deleted: true }, 200, corsHeaders);
   }
 
   // Thumbnail upload from data URL directly to private Cloudflare R2

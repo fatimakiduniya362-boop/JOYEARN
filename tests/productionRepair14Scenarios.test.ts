@@ -372,8 +372,12 @@ async function run14Scenarios() {
   assert.ok(!cameraStudioSrc.includes('+50 Pts'), 'CameraStudioModal must not claim fake +50 capture rewards');
   assert.ok(!cameraStudioSrc.includes('+100 Pts'), 'CameraStudioModal must not claim fake +100 video capture rewards');
   assert.ok(!watchModalSrc.includes('Claim Points'), 'WatchModal must not allow claiming points when an ad fails');
-  assert.ok(vlogShortsSrc.includes('submitVlog('), 'VlogShortsModal must publish through real Cloud Storage + Firestore submitVlog');
-  assert.ok(vlogServiceSrc.includes('deleteObject('), 'vlogService must rollback Cloud Storage uploads on Firestore failure');
+  assert.ok(vlogShortsSrc.includes('submitVlog('), 'VlogShortsModal must publish through real Cloudflare R2 + D1 submitVlog');
+  assert.ok(
+    vlogServiceSrc.includes('rollbackUploadedR2Media') && vlogServiceSrc.includes('/api/v1/media/'),
+    'vlogService must rollback orphaned Cloudflare R2 uploads via DELETE /api/v1/media/:mediaId on failure'
+  );
+  assert.ok(!vlogServiceSrc.includes('firebase/storage'), 'vlogService must not depend on legacy firebase/storage');
   assert.ok(nativeCameraSrc.includes('setWorkflowBusy("camera"'), 'NativeCameraActivity must set AdMob camera workflowBusy flag');
   assert.ok(nativeCameraXml.includes('reviewOverlay'), 'activity_native_camera.xml must include post-capture preview/retake/accept overlay');
   assert.ok(
@@ -397,7 +401,7 @@ async function run14Scenarios() {
 
   assert.ok(watchPageSrc.includes('createChoiceOpen'), 'WatchPage must include clean Create Vlog choice sheet');
   assert.ok(watchPageSrc.includes('Your vlog has been uploaded successfully.'), 'WatchPage must show exact upload success text');
-  assert.ok(galleryModalSrc.includes('Upload Video') && galleryModalSrc.includes('Your vlog has been uploaded successfully.'), 'GalleryUploadModal must use simplified Upload Video flow');
+  assert.ok(galleryModalSrc.includes('Publish Video') && galleryModalSrc.includes('Published to JoyEarn feed!'), 'GalleryUploadModal must use multi-format Publish Video flow');
   assert.ok(cameraStudioSrc.includes('Upload Video') && cameraStudioSrc.includes('Your vlog has been uploaded successfully.'), 'CameraStudioModal must use Upload Video flow');
   assert.ok(vlogsSectionSrc.includes('Upload Video') && vlogsSectionSrc.includes('Choose from Gallery'), 'VlogsSection must separate Record Video & Choose from Gallery');
   assert.ok(vlogShortsSrc.includes('Your vlog has been uploaded successfully.'), 'VlogShortsModal must show exact upload success text');

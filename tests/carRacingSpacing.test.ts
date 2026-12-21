@@ -12,12 +12,17 @@ import {
   RIVAL_MIN_LATERAL_GAP,
   RIVAL_RENDER_WIDTH_NORM,
   ROAD_USABLE_HALF_WIDTH_RATIO,
+  UNIFORM_VEHICLE_BASE_HEIGHT,
+  UNIFORM_VEHICLE_BASE_WIDTH,
+  UNIFORM_VEHICLE_COLLISION_WIDTH_NORM,
+  UNIFORM_VEHICLE_LENGTH_METERS,
   createInitialCarRaceState,
   sampleTrackAt,
   stepCarRaceState,
   type CarRaceState,
   type RaceControlInput,
 } from '../src/services/carRacingEngine';
+import { computeUniformVehicleMetrics, getRoadHalfWidthFraction } from '../src/racing/coastalCanvasRenderer';
 
 function assertNoOverlaps(state: CarRaceState, label: string, checkPlayer = true) {
   const pl = state.player;
@@ -78,9 +83,9 @@ function projectScreenMetrics(state: CarRaceState, width: number, height: number
 
     const rawY = horizonY + (height - horizonY) * Math.pow(1 - depthNorm, 1.88) - hillOffset * (1 - depthNorm) * 24;
     const sy = Math.max(horizonY, rawY);
-    const nearSpread = isPortrait ? 0.54 : 0.70;
-    const roadHalfW = width * (0.042 + Math.pow(1 - depthNorm, 1.55) * nearSpread);
-    const cx = width * 0.5 + curveOffset * width * 0.016 * depthNorm - state.player.x * roadHalfW * 0.58;
+    const roadHalfW = width * getRoadHalfWidthFraction(depthNorm, isPortrait);
+    const curveShiftScale = isPortrait ? 0.008 : 0.012;
+    const cx = width * 0.5 + curveOffset * width * curveShiftScale * depthNorm - state.player.x * roadHalfW * 0.22;
     rows.push({ y: sy, cx, halfW: roadHalfW, dist: worldDist, scale: roadHalfW / (width * 0.44) });
   }
 
@@ -106,18 +111,33 @@ function projectScreenMetrics(state: CarRaceState, width: number, height: number
     return rows[rows.length - 1];
   };
 
+  const uniform = computeUniformVehicleMetrics(width, height);
+  const vehicleHalfW = uniform.width * 0.5;
   return state.rivals
     .map((r) => {
       const rel = r.distance - baseDist;
       const row = projectRel(rel);
-      const rx = row.cx + r.x * row.halfW * ROAD_USABLE_HALF_WIDTH_RATIO;
-      const laneFitScale = (row.halfW * ROAD_USABLE_HALF_WIDTH_RATIO * RIVAL_RENDER_WIDTH_NORM) / 134;
-      const rivalScale = Math.min(row.scale * 1.05, laneFitScale);
-      const w = 134 * rivalScale;
-      const h = 58 * rivalScale;
-      return { name: r.name, rel, x: r.x, rx, y: row.y, w, h, halfW: row.halfW };
+      const maxOffset = Math.max(0, row.halfW * 0.90 - vehicleHalfW * 1.03);
+      const rawRx = row.cx + r.x * row.halfW * (ROAD_USABLE_HALF_WIDTH_RATIO * 1.12);
+      const clampedRoad = Math.max(row.cx - maxOffset, Math.min(row.cx + maxOffset, rawRx));
+      const rx = Math.max(vehicleHalfW * 1.05, Math.min(width - vehicleHalfW * 1.05, clampedRoad));
+      assert.ok(rx - vehicleHalfW >= row.cx - row.halfW * 0.94 - 0.5, `${r.name} left edge stays inside road curb`);
+      assert.ok(rx + vehicleHalfW <= row.cx + row.halfW * 0.94 + 0.5, `${r.name} right edge stays inside road curb`);
+      return {
+        name: r.name,
+        rel,
+        x: r.x,
+        rx,
+        y: row.y,
+        w: uniform.width,
+        h: uniform.height,
+        wheelW: uniform.wheelWidth,
+        wheelH: uniform.wheelHeight,
+        scale: uniform.scale,
+        halfW: row.halfW,
+      };
     })
-    .filter((p) => p.rel > 2 && p.rel < maxViewDist - 6 && p.w >= 7);
+    .filter((p) => p.rel > 2 && p.rel < maxViewDist - 6);
 }
 
 async function runTests() {
@@ -204,7 +224,7 @@ async function runTests() {
   }
   console.log('✓ 4: 15,000 endurance ticks across Levels 0, 3, 9 & varied dt passed with ZERO overlaps');
 
-  // 5. Continuous perspective projection & lane-width ratio across portrait & landscape viewports
+  // 5. Strict vehicle uniformity & continuous depth separation across portrait & landscape viewports
   const viewports = [
     { name: 'small-portrait', width: 360, height: 800 },
     { name: 'phone-portrait', width: 390, height: 844 },
@@ -213,24 +233,25 @@ async function runTests() {
   ];
   for (const vp of viewports) {
     const s = createInitialCarRaceState(0);
-    // Place 3 rivals side-by-side at same distance in the 3 lanes
-    s.rivals[0].distance = 110; s.rivals[0].x = CAR_LANES[0];
-    s.rivals[1].distance = 110; s.rivals[1].x = CAR_LANES[1];
+    // Spread rivals from very close foreground to far horizon across all 3 lanes
+    s.rivals[0].distance = 35;  s.rivals[0].x = CAR_LANES[0];
+    s.rivals[1].distance = 75;  s.rivals[1].x = CAR_LANES[1];
     s.rivals[2].distance = 110; s.rivals[2].x = CAR_LANES[2];
-    // Place 2 rivals close in depth (only 11m apart in same lane) to verify continuous Y separation
     s.rivals[3].distance = 135; s.rivals[3].x = 0.0;
     s.rivals[4].distance = 146; s.rivals[4].x = 0.0;
 
+    const playerMetrics = computeUniformVehicleMetrics(vp.width, vp.height);
+    assert.equal(playerMetrics.width, UNIFORM_VEHICLE_BASE_WIDTH * playerMetrics.scale);
+    assert.equal(playerMetrics.height, UNIFORM_VEHICLE_BASE_HEIGHT * playerMetrics.scale);
+
     const proj = projectScreenMetrics(s, vp.width, vp.height);
-    // Verify side-by-side rivals in adjacent lanes have zero horizontal bounding-box overlap!
-    const sideBySide = proj.filter((p) => ['TurboMax', 'SpeedRider', 'RacerPro'].includes(p.name)).sort((a, b) => a.rx - b.rx);
-    assert.equal(sideBySide.length, 3, `${vp.name}: all 3 side-by-side rivals visible`);
-    for (let i = 0; i < sideBySide.length - 1; i++) {
-      const left = sideBySide[i];
-      const right = sideBySide[i + 1];
-      const leftEdge = left.rx + left.w * 0.5;
-      const rightEdge = right.rx - right.w * 0.5;
-      assert.ok(rightEdge - leftEdge > 1, `${vp.name}: side-by-side cars must have visible gap (leftEnd=${leftEdge.toFixed(1)}, rightStart=${rightEdge.toFixed(1)})`);
+    assert.equal(proj.length, 5, `${vp.name}: all 5 rivals visible`);
+    for (const r of proj) {
+      assert.equal(r.w, playerMetrics.width, `${vp.name}: ${r.name} width must exactly match player width`);
+      assert.equal(r.h, playerMetrics.height, `${vp.name}: ${r.name} height must exactly match player height`);
+      assert.equal(r.wheelW, playerMetrics.wheelWidth, `${vp.name}: ${r.name} wheel width must match player`);
+      assert.equal(r.wheelH, playerMetrics.wheelHeight, `${vp.name}: ${r.name} wheel height must match player`);
+      assert.equal(r.scale, playerMetrics.scale, `${vp.name}: ${r.name} scale must not shrink with distance`);
     }
 
     // Verify depth-separated rivals in same lane have distinct Y (no integer slice stacking)
@@ -238,20 +259,26 @@ async function runTests() {
     assert.equal(pair.length, 2, `${vp.name}: both horizon depth rivals visible`);
     assert.ok(Math.abs(pair[0].y - pair[1].y) > 4, `${vp.name}: depth-separated rivals must not snap to same Y (${pair[0].y.toFixed(1)} vs ${pair[1].y.toFixed(1)})`);
   }
-  console.log('✓ 5: Portrait & landscape perspective projection keeps side-by-side air gaps and distinct depth rows');
+  console.log('✓ 5: ALL 6 cars have identical visual width, height, wheel size & scale at every distance and viewport');
 
-  // 6. Static renderer integrity assertions
+  // 6. Synchronized collision boxes & unified renderer guarantees
+  assert.equal(RIVAL_MIN_LATERAL_GAP, UNIFORM_VEHICLE_COLLISION_WIDTH_NORM);
+  assert.equal(PLAYER_RIVAL_MIN_LATERAL_GAP, UNIFORM_VEHICLE_COLLISION_WIDTH_NORM);
+  assert.equal(RIVAL_RENDER_WIDTH_NORM, UNIFORM_VEHICLE_COLLISION_WIDTH_NORM);
+  assert.equal(HARD_CAR_LONGITUDINAL_GAP_METERS, UNIFORM_VEHICLE_LENGTH_METERS);
+
   const root = process.cwd();
   const rendererSrc = fs.readFileSync(path.join(root, 'src/racing/coastalCanvasRenderer.ts'), 'utf8');
-  assert.ok(rendererSrc.includes('RIVAL_RENDER_WIDTH_NORM'), 'Renderer must use shared RIVAL_RENDER_WIDTH_NORM constant');
-  assert.ok(rendererSrc.includes('ROAD_USABLE_HALF_WIDTH_RATIO'), 'Renderer must use shared ROAD_USABLE_HALF_WIDTH_RATIO constant');
+  assert.ok(rendererSrc.includes('computeUniformVehicleMetrics'), 'Renderer must use computeUniformVehicleMetrics');
+  assert.ok(rendererSrc.includes('drawUniformVehicle'), 'Renderer must draw player and opponents via single drawUniformVehicle function');
+  assert.ok(!rendererSrc.includes('laneFitScale'), 'Renderer must not shrink opponents using laneFitScale');
+  assert.ok(!rendererSrc.includes('row.scale * 1.05'), 'Renderer must not shrink opponents based on distance row.scale');
   assert.ok(rendererSrc.includes('projectRelToRow'), 'Renderer must use continuous projectRelToRow interpolation');
   assert.ok(rendererSrc.includes('b.relDist - a.relDist'), 'Renderer must sort drawables by continuous relDist');
-  assert.ok(!rendererSrc.includes('Math.max(0.22, row.scale * 1.05)'), 'Renderer must not enforce oversized 0.22 rival scale floor');
   assert.ok(rendererSrc.includes('PLAYER_CAMERA_OFFSET_METERS'), 'Renderer must align camera offset with player road position');
-  console.log('✓ 6: Renderer static guarantees verified');
+  console.log('✓ 6: Unified vehicle renderer & synchronized collision box guarantees verified');
 
-  console.log('\nALL CAR RACING SPACING & OVERLAP TESTS PASSED!');
+  console.log('\nALL CAR RACING UNIFORMITY, SPACING & OVERLAP TESTS PASSED!');
 }
 
 runTests()

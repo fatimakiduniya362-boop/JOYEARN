@@ -83,6 +83,8 @@ function trafficBadge(clsType: AdTrafficClassification): { label: string; cls: s
       return { label: 'Google Test IDs', cls: 'text-amber-300' };
     case 'web_adsense':
       return { label: 'Web AdSense', cls: 'text-sky-300' };
+    case 'external_wrapper_managed':
+      return { label: 'Wrapper-Managed (AppCreator24)', cls: 'text-indigo-300' };
     default:
       return { label: 'Web Preview Idle', cls: 'text-slate-300' };
   }

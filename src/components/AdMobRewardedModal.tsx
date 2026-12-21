@@ -162,6 +162,17 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
               </p>
             </div>
 
+            {adMobManager.getSdkStatus() === 'external_wrapper_managed' && !statusMessage && (
+              <div className="p-3 bg-sky-950/60 border border-sky-500/40 rounded-xl text-[11px] text-sky-100 flex items-start gap-2 text-left">
+                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-sky-400" />
+                <span>
+                  {seniorMode
+                    ? 'ریوارڈڈ ویڈیو اشتہارات آپ کے ایپ ریپر (AppCreator24) کے ذریعے منظم ہوتے ہیں۔ تصدیق شدہ مکمل اشتہار کے بغیر کوئی پرک نہیں ملے گا۔'
+                    : 'Rewarded video ads are managed by your app wrapper. No in-app perk is granted until the wrapper verifies ad completion.'}
+                </span>
+              </div>
+            )}
+
             {statusMessage && (
               <div className="p-3 bg-amber-950/60 border border-amber-600/50 rounded-xl text-[11px] text-amber-200 flex items-start gap-2 text-left">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
@@ -174,39 +185,41 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
               <span className="font-black text-emerald-400 truncate">{resolvedPerkLabel}</span>
             </div>
 
-            <button
-              type="button"
-              onClick={handleStartWatching}
-              disabled={isLoadingAd}
-              className={`w-full py-3 rounded-xl font-black text-xs shadow-lg tap-bounce flex items-center justify-center gap-2 ${
-                isLoadingAd
-                  ? 'bg-slate-800 text-slate-300 cursor-wait'
-                  : 'bg-gradient-to-r from-rose-500 to-pink-500 hover:brightness-110 text-white'
-              }`}
-            >
-              {isLoadingAd ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Play className="w-4 h-4 fill-current" />
-              )}
-              <span>
-                {isLoadingAd
-                  ? seniorMode
-                    ? 'اشتہار لوڈ ہو رہا ہے...'
-                    : 'Loading Google Ad...'
-                  : lastOutcomeStatus === 'unavailable' || lastOutcomeStatus === 'dismissed_no_reward'
-                  ? seniorMode
-                    ? 'دوبارہ کوشش کریں'
-                    : 'Retry Ad'
-                  : format === 'rewarded_interstitial'
-                  ? seniorMode
-                    ? 'قبول کریں اور اشتہار دیکھیں'
-                    : 'Accept & Watch Ad'
-                  : seniorMode
-                  ? 'مکمل اشتہار دیکھیں'
-                  : 'Watch Ad for Perk'}
-              </span>
-            </button>
+            {adMobManager.getSdkStatus() !== 'external_wrapper_managed' && (
+              <button
+                type="button"
+                onClick={handleStartWatching}
+                disabled={isLoadingAd}
+                className={`w-full py-3 rounded-xl font-black text-xs shadow-lg tap-bounce flex items-center justify-center gap-2 ${
+                  isLoadingAd
+                    ? 'bg-slate-800 text-slate-300 cursor-wait'
+                    : 'bg-gradient-to-r from-rose-500 to-pink-500 hover:brightness-110 text-white'
+                }`}
+              >
+                {isLoadingAd ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Play className="w-4 h-4 fill-current" />
+                )}
+                <span>
+                  {isLoadingAd
+                    ? seniorMode
+                      ? 'اشتہار لوڈ ہو رہا ہے...'
+                      : 'Loading Google Ad...'
+                    : lastOutcomeStatus === 'unavailable' || lastOutcomeStatus === 'dismissed_no_reward'
+                    ? seniorMode
+                      ? 'دوبارہ کوشش کریں'
+                      : 'Retry Ad'
+                    : format === 'rewarded_interstitial'
+                    ? seniorMode
+                      ? 'قبول کریں اور اشتہار دیکھیں'
+                      : 'Accept & Watch Ad'
+                    : seniorMode
+                    ? 'مکمل اشتہار دیکھیں'
+                    : 'Watch Ad for Perk'}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"

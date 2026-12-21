@@ -78,6 +78,9 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
   const [likingId, setLikingId] = useState<string | null>(null);
   const [playingVlogId, setPlayingVlogId] = useState<string | null>(null);
   const [playingNativeUrl, setPlayingNativeUrl] = useState<string>('');
+  const [playingVideoLoading, setPlayingVideoLoading] = useState(false);
+  const [playingVideoError, setPlayingVideoError] = useState<string | null>(null);
+  const [playingRetryKey, setPlayingRetryKey] = useState(0);
 
   // Comments Drawer state
   const [commentVlog, setCommentVlog] = useState<VlogItem | null>(null);
@@ -569,14 +572,48 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
                         <div className="relative rounded-xl overflow-hidden aspect-video bg-black">
                           {isPlayingHere ? (
                             isNative && playableSrc ? (
-                              <video
-                                src={playableSrc}
-                                poster={vlog.thumbnail}
-                                controls
-                                autoPlay
-                                playsInline
-                                className="w-full h-full object-contain bg-black"
-                              />
+                              playingVideoError ? (
+                                <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-4 text-center text-xs text-slate-300">
+                                  <span>{playingVideoError}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPlayingVideoError(null);
+                                      setPlayingVideoLoading(true);
+                                      setPlayingRetryKey((k) => k + 1);
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold"
+                                  >
+                                    Retry Video
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  {playingVideoLoading && (
+                                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/50 z-10">
+                                      <Loader2 className="w-6 h-6 text-pink-400 animate-spin" />
+                                    </div>
+                                  )}
+                                  <video
+                                    key={`${vlog.id}_${playingRetryKey}`}
+                                    src={playableSrc}
+                                    poster={vlog.thumbnail}
+                                    controls
+                                    autoPlay
+                                    playsInline
+                                    onLoadStart={() => setPlayingVideoLoading(true)}
+                                    onCanPlay={() => setPlayingVideoLoading(false)}
+                                    onLoadedData={() => setPlayingVideoLoading(false)}
+                                    onWaiting={() => setPlayingVideoLoading(true)}
+                                    onPlaying={() => setPlayingVideoLoading(false)}
+                                    onError={() => {
+                                      setPlayingVideoLoading(false);
+                                      setPlayingVideoError('Unable to play this video right now.');
+                                    }}
+                                    className="w-full h-full object-contain bg-black"
+                                  />
+                                </>
+                              )
                             ) : vlog.videoId ? (
                               <iframe
                                 src={`https://www.youtube-nocookie.com/embed/${vlog.videoId}?autoplay=1&rel=0`}
@@ -593,7 +630,11 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
                           ) : (
                             <button
                               type="button"
-                              onClick={() => handleStartPlay(vlog)}
+                              onClick={() => {
+                                setPlayingVideoError(null);
+                                setPlayingVideoLoading(true);
+                                handleStartPlay(vlog);
+                              }}
                               className="w-full h-full relative group block text-left"
                             >
                               <img
@@ -601,6 +642,14 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
                                 alt={vlog.title}
                                 className="w-full h-full object-cover"
                                 loading="lazy"
+                                onError={(e) => {
+                                  const img = e.currentTarget as HTMLImageElement;
+                                  if (img.dataset.fallbackApplied === '1') return;
+                                  img.dataset.fallbackApplied = '1';
+                                  const label = (vlog.title || 'JoyEarn').slice(0, 26).replace(/[<>&"]/g, '');
+                                  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#1e293b"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#f9a8d4" font-family="system-ui,sans-serif" font-size="22" font-weight="700">${label}</text></svg>`;
+                                  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+                                }}
                               />
                               <div className="absolute inset-0 bg-black/35 group-hover:bg-black/20 flex items-center justify-center transition-colors">
                                 <div className="w-12 h-12 rounded-full bg-rose-600 text-white flex items-center justify-center shadow-lg">

@@ -46,6 +46,19 @@ export const AdMobInterstitialModal: React.FC<AdMobInterstitialModalProps> = ({
         return;
       }
 
+      if (
+        nativeRes.errorCode === 'COOLDOWN_OR_EXEMPT' ||
+        nativeRes.errorCode === 'ALREADY_IN_PROGRESS' ||
+        nativeRes.errorCode === 'UNCONFIGURED_UNIT_ID' ||
+        nativeRes.errorCode === 'EXTERNAL_WRAPPER_MANAGED'
+      ) {
+        if (!closedRef.current) {
+          closedRef.current = true;
+          onCloseRef.current();
+        }
+        return;
+      }
+
       // Honest diagnostic when running in plain browser preview (no fake interstitial modal shown)
       adMobManager.recordAdRequest('interstitial');
       const sdkStatus = adMobManager.getSdkStatus();

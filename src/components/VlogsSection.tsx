@@ -134,6 +134,9 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
   const [visibleCount, setVisibleCount] = useState(16);
   const [activePlayingVlog, setActivePlayingVlog] = useState<VlogItem | null>(null);
   const [activePlayingNativeUrl, setActivePlayingNativeUrl] = useState<string | null>(null);
+  const [inlineVideoLoading, setInlineVideoLoading] = useState(false);
+  const [inlineVideoError, setInlineVideoError] = useState<string | null>(null);
+  const [inlineVideoRetryKey, setInlineVideoRetryKey] = useState(0);
   const [failedEmbedIds, setFailedEmbedIds] = useState<Record<string, boolean>>({});
 
   // Share Form State (Native Video & Optional YouTube Link)
@@ -1090,23 +1093,86 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                       Close Player ✕
                     </button>
                   </div>
-                  <div className="aspect-video w-full rounded-2xl overflow-hidden bg-black shadow-inner border border-slate-800 flex items-center justify-center">
-                    {activePlayingNativeUrl || (activePlayingVlog.videoType && activePlayingVlog.videoType !== 'youtube') ? (() => {
+                  <div className="aspect-video w-full rounded-2xl overflow-hidden bg-black shadow-inner border border-slate-800 flex items-center justify-center relative">
+                    {activePlayingVlog.videoType === 'photo' || activePlayingVlog.mediaKind === 'photo' ? (
+                      <img
+                        src={activePlayingNativeUrl || activePlayingVlog.photoUrls?.[0] || activePlayingVlog.videoUrl || activePlayingVlog.thumbnail}
+                        alt={activePlayingVlog.title}
+                        className="w-full h-full object-contain bg-black"
+                      />
+                    ) : activePlayingVlog.videoType === 'carousel' || activePlayingVlog.mediaKind === 'carousel' ? (
+                      <img
+                        src={activePlayingVlog.photoUrls?.[0] || activePlayingNativeUrl || activePlayingVlog.videoUrl || activePlayingVlog.thumbnail}
+                        alt={activePlayingVlog.title}
+                        className="w-full h-full object-contain bg-black"
+                      />
+                    ) : activePlayingVlog.videoType === 'audio' || activePlayingVlog.mediaKind === 'audio' ? (
+                      <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-4 bg-gradient-to-br from-slate-900 to-slate-950">
+                        <span className="text-3xl">🎙️</span>
+                        <audio
+                          src={activePlayingNativeUrl || activePlayingVlog.audioUrl || activePlayingVlog.videoUrl}
+                          controls
+                          autoPlay
+                          className="w-full max-w-xs"
+                        />
+                      </div>
+                    ) : activePlayingNativeUrl || (activePlayingVlog.videoType && activePlayingVlog.videoType !== 'youtube') ? (() => {
                       const vlogPolicy = resolveVideoPlaybackPolicy(
                         getDataSaverPreferences(),
                         getNetworkProfile(),
                         'direct_file'
                       );
-                      return (
-                        <video
-                          ref={activeInlineVideoRef}
-                          src={activePlayingNativeUrl || activePlayingVlog.videoUrl}
-                          controls
-                          preload={vlogPolicy.preloadMode}
-                          autoPlay={vlogPolicy.shouldAutoplay}
-                          playsInline
-                          className="w-full h-full object-contain bg-black"
-                        />
+                      const resolvedSrc = activePlayingNativeUrl || activePlayingVlog.videoUrl || '';
+                      if (!resolvedSrc) {
+                        return (
+                          <div className="p-4 text-center text-slate-400 text-xs">
+                            Video source is unavailable. Try refreshing the feed.
+                          </div>
+                        );
+                      }
+                      return inlineVideoError ? (
+                        <div className="p-4 text-center text-slate-300 text-xs space-y-2">
+                          <p>{inlineVideoError}</p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInlineVideoError(null);
+                              setInlineVideoLoading(true);
+                              setInlineVideoRetryKey((k) => k + 1);
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs"
+                          >
+                            Retry Video
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          {inlineVideoLoading && (
+                            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/50 z-10">
+                              <RefreshCw className="w-6 h-6 text-pink-400 animate-spin" />
+                            </div>
+                          )}
+                          <video
+                            key={`${activePlayingVlog.id}_${inlineVideoRetryKey}`}
+                            ref={activeInlineVideoRef}
+                            src={resolvedSrc}
+                            poster={activePlayingVlog.thumbnail}
+                            controls
+                            preload={vlogPolicy.preloadMode}
+                            autoPlay={vlogPolicy.shouldAutoplay}
+                            playsInline
+                            onLoadStart={() => setInlineVideoLoading(true)}
+                            onCanPlay={() => setInlineVideoLoading(false)}
+                            onLoadedData={() => setInlineVideoLoading(false)}
+                            onWaiting={() => setInlineVideoLoading(true)}
+                            onPlaying={() => setInlineVideoLoading(false)}
+                            onError={() => {
+                              setInlineVideoLoading(false);
+                              setInlineVideoError('Unable to play this video right now. Check your connection or tap Retry.');
+                            }}
+                            className="w-full h-full object-contain bg-black"
+                          />
+                        </>
                       );
                     })() : activePlayingVlog.videoId ? (() => {
                       const ytPolicy = resolveVideoPlaybackPolicy(
@@ -1177,6 +1243,8 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                           <div
                             onClick={() => {
                               soundService.playClick();
+                              setInlineVideoError(null);
+                              setInlineVideoLoading(false);
                               setActivePlayingVlog(vlog);
                             }}
                             className="aspect-video w-full relative bg-slate-900 cursor-pointer group"
@@ -1187,8 +1255,15 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                               className="w-full h-full object-cover group-hover:scale-102 transition-transform duration-300"
                               loading="lazy"
                               onError={(e) => {
+                                const img = e.currentTarget as HTMLImageElement;
+                                if (img.dataset.fallbackApplied === '1') return;
+                                img.dataset.fallbackApplied = '1';
                                 if (vlog.videoId) {
-                                  (e.currentTarget as HTMLImageElement).src = `https://i.ytimg.com/vi/${vlog.videoId}/mqdefault.jpg`;
+                                  img.src = `https://i.ytimg.com/vi/${vlog.videoId}/mqdefault.jpg`;
+                                } else {
+                                  const label = (vlog.title || 'JoyEarn').slice(0, 26).replace(/[<>&"]/g, '');
+                                  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#1e293b"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#f9a8d4" font-family="system-ui,sans-serif" font-size="22" font-weight="700">${label}</text></svg>`;
+                                  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
                                 }
                               }}
                             />
@@ -1205,7 +1280,17 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                                 </span>
                               )}
                               <span className="px-2 py-0.5 rounded-md bg-black/75 text-white font-mono text-[10px] font-bold">
-                                {vlog.videoType === 'upload' ? 'Native Upload' : vlog.videoType === 'recorded' ? 'Recorded Live' : 'YouTube'}
+                                {vlog.videoType === 'photo' || vlog.mediaKind === 'photo'
+                                  ? 'Photo'
+                                  : vlog.videoType === 'carousel' || vlog.mediaKind === 'carousel'
+                                  ? 'Carousel'
+                                  : vlog.videoType === 'audio' || vlog.mediaKind === 'audio'
+                                  ? 'Audio'
+                                  : vlog.videoType === 'upload'
+                                  ? 'Native Video'
+                                  : vlog.videoType === 'recorded'
+                                  ? 'Recorded Live'
+                                  : 'YouTube'}
                               </span>
                             </div>
                             <div className="absolute top-2 left-2 flex items-center gap-1.5">

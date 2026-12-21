@@ -61,13 +61,14 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
     private static final String APP_HOST = "joyearn.fatimakiduniya362.workers.dev";
     private static final String BUNDLED_FALLBACK_URL =
         "https://appassets.androidplatform.net/index.html";
-    private static final long STARTUP_WATCHDOG_TIMEOUT_MS = 15000L;
+    private static final long STARTUP_WATCHDOG_TIMEOUT_MS = 6500L;
 
     protected WebView webView;
     protected FrameLayout bannerContainer;
     protected FrameLayout nativeAdContainer;
     private boolean fallbackLoaded = false;
     private boolean appShellLoaded = false;
+    private boolean adsInitTriggered = false;
     private boolean mainFrameHttpError = false;
     private boolean customTabAuthLaunched = false;
     private boolean deliveringNativeGoogleAuth = false;
@@ -388,10 +389,6 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.setSafeBrowsingEnabled(true);
         }
-        try {
-            cookieManager.flush();
-        } catch (Exception ignored) {
-        }
 
         NativeCameraJsBridge cameraBridge = new NativeCameraJsBridge();
         webView.addJavascriptInterface(new AndroidAdMobBridge(this, webView), "AndroidAdMob");
@@ -559,6 +556,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
                             appShellLoaded = true;
                             cancelStartupWatchdog();
                             deliverPendingGoogleAuthToWeb();
+                            scheduleDeferredAdsInit(400L);
                         }
                     }
                 );
@@ -590,12 +588,8 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
             }
         });
 
-        JoyEarnAdsController.getInstance().gatherConsentAndInitialize(this, (canRequestAds, errorMessage) -> {
-            if (canRequestAds && !isFinishing() && !isDestroyed()) {
-                JoyEarnAdsController.getInstance().preloadAllFormats(getApplicationContext());
-                attachBannerWhenContainerReady();
-            }
-        });
+        // Defer UMP consent + AdMob init so ads never compete with initial WebView rendering
+        scheduleDeferredAdsInit(3000L);
 
         handlePushDeepLinkIntent(getIntent());
         Uri data = getIntent() != null ? getIntent().getData() : null;
@@ -617,6 +611,20 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
                 getOnBackPressedDispatcher().onBackPressed();
             }
         });
+    }
+
+    private void scheduleDeferredAdsInit(long delayMs) {
+        if (adsInitTriggered || isFinishing() || isDestroyed()) return;
+        mainHandler.postDelayed(() -> {
+            if (adsInitTriggered || isFinishing() || isDestroyed()) return;
+            adsInitTriggered = true;
+            JoyEarnAdsController.getInstance().gatherConsentAndInitialize(this, (canRequestAds, errorMessage) -> {
+                if (canRequestAds && !isFinishing() && !isDestroyed()) {
+                    JoyEarnAdsController.getInstance().preloadAllFormats(getApplicationContext());
+                    attachBannerWhenContainerReady();
+                }
+            });
+        }, delayMs);
     }
 
     private void loadInitialLaunchUrl(@NonNull String launchUrl) {

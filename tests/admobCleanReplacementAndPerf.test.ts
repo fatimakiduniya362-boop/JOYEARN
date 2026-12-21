@@ -14,6 +14,7 @@ import {
 import {
   resolveDefaultAdMobIds,
   isProductionAdMobConfigured,
+  isExternalAndroidWebViewWrapper,
   adMobManager,
 } from '../src/services/adMobService';
 
@@ -240,7 +241,186 @@ async function run() {
   assert.ok(profilePageSrc.includes('placement="profile"'), 'ProfilePage must mount compliant profile banner slot');
   console.log('PASS: 9 AdBannerSlot observes real AdSense fill status & ProfilePage mounts profile banner');
 
-  console.log('ALL ADMOB CLEAN REPLACEMENT & PERF CHECKS PASSED (9/9)');
+  // 10. Independent provider gating: AdSense & per-format Capacitor never blocked by all-or-nothing AdMob gate
+  const adMobSvcSrc = fs.readFileSync(path.join(process.cwd(), 'src/services/adMobService.ts'), 'utf8');
+  assert.equal(
+    adMobSvcSrc.includes("if (!androidBridgeCheck && Boolean(env.PROD) && !isProductionAdMobConfigured()) return;"),
+    false,
+    'preloadAllFormats must not block all formats behind all-or-nothing isProductionAdMobConfigured()'
+  );
+  assert.ok(
+    adMobSvcSrc.includes("isAdMobFormatUnitConfigured('interstitial')") &&
+      adMobSvcSrc.includes("isAdMobFormatUnitConfigured('rewarded')") &&
+      adMobSvcSrc.includes("isAdMobFormatUnitConfigured('rewarded_interstitial')"),
+    'preloadAllFormats must gate Capacitor formats independently per format'
+  );
+  assert.ok(
+    adMobSvcSrc.includes("if (Array.isArray(w.adsbygoogle) && Boolean(ADMOB_CONFIG.PUBLISHER_ID))"),
+    'Web AdSense init must not be gated by empty Android AdMob unit IDs'
+  );
+  assert.ok(
+    adMobSvcSrc.includes("isValidProductionAdMobAppId(ADMOB_CONFIG.ADMOB_APP_ID)"),
+    'Capacitor AdMob init must validate ADMOB_APP_ID independently'
+  );
+  const origWin10 = (globalThis as any).window;
+  (globalThis as any).window = { adsbygoogle: [] };
+  try {
+    (adMobManager as any).initialized = false;
+    (adMobManager as any).sdkStatus = 'uninitialized';
+    const webStatus = adMobManager.initializeAdMob();
+    assert.equal(webStatus, 'web_adsense_ready', 'Web AdSense must initialize independently when adsbygoogle exists');
+  } finally {
+    (globalThis as any).window = origWin10;
+  }
+  const adEngineSrc = fs.readFileSync(path.join(process.cwd(), 'src/services/adEngineService.ts'), 'utf8');
+  assert.equal(
+    adEngineSrc.includes('isProductionAdMobConfigured'),
+    false,
+    'Direct sponsor adEngineService must stay independent of AdMob unit configuration'
+  );
+  console.log('PASS: 10 Independent provider gating verified (Web AdSense, per-format Capacitor, Direct Sponsors)');
+
+  // 11. AdBannerSlot guards empty data-ad-slot & subscribes to native slot health notifications
+  assert.ok(bannerSlotSrc.includes('subscribeSlotHealth'), 'AdBannerSlot must subscribe to slotHealth updates');
+  assert.ok(bannerSlotSrc.includes('if (!adsenseSlotId)'), 'AdBannerSlot must skip pushing AdSense without a real slot ID');
+  assert.equal(
+    bannerSlotSrc.includes("data-ad-slot={unitId.split('/').pop() || ''}"),
+    false,
+    'AdBannerSlot must never pass empty data-ad-slot=""'
+  );
+  assert.ok(bannerSlotSrc.includes('syncNativeDiagnostics()'), 'AdBannerSlot must poll native diagnostics while loading');
+
+  let healthNotifications = 0;
+  const unsub = adMobManager.subscribeSlotHealth(() => {
+    healthNotifications++;
+  });
+  try {
+    adMobManager.transitionSlotState('banner', 'loading');
+    adMobManager.markSlotLoaded('banner');
+    assert.ok(healthNotifications >= 2, `Expected >=2 slotHealth notifications, got ${healthNotifications}`);
+  } finally {
+    unsub();
+  }
+  console.log('PASS: 11 AdBannerSlot slot ID guard & subscribeSlotHealth reactive updates verified');
+
+  // 12. AdMobInterstitialModal skips bogus request/NO_FILL telemetry on cooldown / in-progress / unconfigured
+  const interstitialSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AdMobInterstitialModal.tsx'), 'utf8');
+  assert.ok(
+    interstitialSrc.includes("nativeRes.errorCode === 'COOLDOWN_OR_EXEMPT'") &&
+      interstitialSrc.includes("nativeRes.errorCode === 'ALREADY_IN_PROGRESS'") &&
+      interstitialSrc.includes("nativeRes.errorCode === 'UNCONFIGURED_UNIT_ID'"),
+    'AdMobInterstitialModal must skip fabricated request/NO_FILL logs for guard skips'
+  );
+  console.log('PASS: 12 AdMobInterstitialModal guard skip telemetry fix verified');
+
+  // 13. JoyEarnAdsController preserves bannerPermanentError across setBannerVisible & hides unloaded container
+  assert.ok(adsJava.includes('private volatile boolean bannerPermanentError = false;'));
+  assert.ok(
+    adsJava.includes('!bannerPermanentError') && adsJava.includes('bannerExhaustedAtMs > 0L'),
+    'resetExhaustedRetriesIfCooledDown must never reset permanent errors when bannerExhaustedAtMs == 0L'
+  );
+  assert.ok(
+    adsJava.includes('boolean hasLoadedBanner = activeBannerViewRef != null') &&
+      adsJava.includes('container.setVisibility(visible && hasLoadedBanner ? View.VISIBLE : View.GONE);'),
+    'setBannerVisible must hide container unless an AdView is actually loaded'
+  );
+  assert.equal(
+    /public void setBannerVisible\(boolean visible\) \{[\s\S]{0,400}bannerRetryAttempt = 0;/.test(adsJava),
+    false,
+    'setBannerVisible(true) must NOT unconditionally reset bannerRetryAttempt on every tab switch'
+  );
+  console.log('PASS: 13 JoyEarnAdsController bannerPermanentError & empty-container visibility fixes verified');
+
+  // 14. requestNativeAdAsset cleanly settles native state to idle when bridge is absent
+  const origWin14 = (globalThis as any).window;
+  (globalThis as any).window = {};
+  try {
+    adMobManager.transitionSlotState('native', 'loading');
+    const nativeRes = await adMobManager.requestNativeAdAsset();
+    assert.equal(nativeRes.loaded, false);
+    assert.equal(adMobManager.getSlotHealth().native.state, 'idle');
+  } finally {
+    (globalThis as any).window = origWin14;
+  }
+  console.log('PASS: 14 requestNativeAdAsset settles native slot state cleanly when unavailable');
+
+  // 15. External Android WebView wrapper (AppCreator24) compatibility & conflict prevention
+  const origWin15 = (globalThis as any).window;
+  const origNavDesc15 = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const setMockNav = (ua: string, onLine = true) => {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { userAgent: ua, onLine },
+    });
+  };
+  try {
+    // 15a: AppCreator24 Android WebView UA without window.AndroidAdMob -> external_wrapper_managed (even if adsbygoogle exists)
+    setMockNav('Mozilla/5.0 (Linux; Android 13; SM-A525F Build/TP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.0.0 Mobile Safari/537.36');
+    (globalThis as any).window = { adsbygoogle: [] };
+    assert.equal(isExternalAndroidWebViewWrapper(), true);
+    (adMobManager as any).initialized = false;
+    (adMobManager as any).sdkStatus = 'uninitialized';
+    assert.equal(adMobManager.initializeAdMob(), 'external_wrapper_managed');
+
+    // No competing requests/errors on preload, interstitial, rewarded, or app_open
+    const beforeReqs = adMobManager.getAnalyticsReport().formats.interstitial.requests;
+    const beforeErrs = adMobManager.getAnalyticsReport().formats.interstitial.noFillErrors;
+    adMobManager.preloadAllFormats();
+    const interOut = await adMobManager.showNativeInterstitial('learner@example.com');
+    assert.equal(interOut.shown, false);
+    assert.equal(interOut.nativeHandled, false);
+    assert.equal(interOut.errorCode, 'EXTERNAL_WRAPPER_MANAGED');
+    assert.equal(adMobManager.getAnalyticsReport().formats.interstitial.requests, beforeReqs);
+    assert.equal(adMobManager.getAnalyticsReport().formats.interstitial.noFillErrors, beforeErrs);
+
+    const rewBefore = adMobManager.getAnalyticsReport().formats.rewarded.requests;
+    const rewOut = await adMobManager.showNativeRewarded('quiz_hint_unlock', `nonce_${Date.now()}`);
+    assert.equal(rewOut.status, 'unavailable');
+    assert.equal(rewOut.errorCode, 'EXTERNAL_WRAPPER_MANAGED');
+    assert.equal(rewOut.sdkVerified, undefined);
+    assert.equal(adMobManager.getAnalyticsReport().formats.rewarded.requests, rewBefore);
+
+    const openOut = await adMobManager.showNativeAppOpen('learner@example.com');
+    assert.equal(openOut.shown, false);
+    assert.equal(openOut.reason, 'external_wrapper_managed');
+
+    // 15b: Custom native Android Studio APK bridge takes precedence over wrapper UA
+    (globalThis as any).window = {
+      AndroidAdMob: {
+        getDiagnosticsJson: () => JSON.stringify({}),
+      },
+    };
+    assert.equal(isExternalAndroidWebViewWrapper(), false);
+    (adMobManager as any).initialized = false;
+    (adMobManager as any).sdkStatus = 'uninitialized';
+    assert.equal(adMobManager.initializeAdMob(), 'native_bridge_ready');
+
+    // 15c: Normal desktop Chrome browser is NOT classified as external wrapper
+    setMockNav('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36');
+    (globalThis as any).window = {};
+    assert.equal(isExternalAndroidWebViewWrapper(), false);
+
+    // 15d: Banner & interstitial components respect external_wrapper_managed; Violet stays ad-free
+    assert.ok(bannerSlotSrc.includes("sdkStatus === 'external_wrapper_managed'"));
+    assert.ok(interstitialSrc.includes("nativeRes.errorCode === 'EXTERNAL_WRAPPER_MANAGED'"));
+    const rewardedSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AdMobRewardedModal.tsx'), 'utf8');
+    assert.ok(rewardedSrc.includes("external_wrapper_managed"));
+    const violetSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/JoyEarnTradingView.tsx'), 'utf8');
+    assert.equal(violetSrc.includes('AdBannerSlot'), false, 'Violet trading view must stay completely ad-free');
+    assert.equal(violetSrc.includes('adMobManager'), false, 'Violet trading view must not invoke AdMob');
+    const vlogSvcSrc = fs.readFileSync(path.join(process.cwd(), 'src/services/vlogService.ts'), 'utf8');
+    assert.ok(vlogSvcSrc.includes('rollbackUploadedR2Media'));
+    const socialApiSrc = fs.readFileSync(path.join(process.cwd(), 'shared/cloudflareSocialApi.ts'), 'utf8');
+    assert.ok(socialApiSrc.includes("/api/v1/media/"));
+  } finally {
+    (globalThis as any).window = origWin15;
+    if (origNavDesc15) {
+      Object.defineProperty(globalThis, 'navigator', origNavDesc15);
+    }
+  }
+  console.log('PASS: 15 AppCreator24 external WebView wrapper compatibility, ad-free Violet & R2 rollback verified');
+
+  console.log('ALL ADMOB CLEAN REPLACEMENT & PERF CHECKS PASSED (15/15)');
 }
 
 run().catch((err) => {

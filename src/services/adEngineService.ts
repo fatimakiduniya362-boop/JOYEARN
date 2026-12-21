@@ -68,6 +68,29 @@ export interface TelemetrySummaryReport {
 }
 
 const recentlyRecordedEventKeys = new Map<string, number>();
+let inFlightFreqConfig: Promise<AdFrequencyConfig> | null = null;
+let inFlightCampaigns: Promise<DirectAdCampaign[]> | null = null;
+let lastCampaignsFetchMs = 0;
+let lastCampaignsMemory: DirectAdCampaign[] | null = null;
+const AD_FETCH_TIMEOUT_MS = 4500;
+const CAMPAIGNS_MEMORY_TTL_MS = 30_000;
+
+async function fetchAdJsonWithTimeout(url: string, timeoutMs = AD_FETCH_TIMEOUT_MS): Promise<Response | null> {
+  if (typeof fetch !== 'function') return null;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetch(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller?.signal,
+    });
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 function getTodayDateKey(): string {
   const d = new Date();
@@ -196,59 +219,64 @@ export function getLocalFrequencyConfig(): AdFrequencyConfig {
 }
 
 export async function syncFrequencyConfigFromServer(): Promise<AdFrequencyConfig> {
+  if (inFlightFreqConfig) return inFlightFreqConfig;
   const localCfg = getLocalFrequencyConfig();
-  try {
-    const res = await fetch(buildPlatformApiUrl('/api/v1/ads/config'), {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.config) {
-        const merged: AdFrequencyConfig = { ...localCfg, ...data.config };
-        if (typeof window !== 'undefined') {
-          localStorage.setItem(FREQ_CONFIG_KEY, JSON.stringify(merged));
-        }
-        adMobManager.updateConfig({
-          adsEnabled: merged.adsEnabled,
-          interstitialCooldownSeconds: merged.interstitialCooldownSeconds,
-          maxFullscreenAdsPerDay: merged.maxFullscreenAdsPerDay,
-          maxRewardedAdsPerDay: merged.maxRewardedAdsPerDay,
-          nativeAdEveryNItems: merged.feedNativeEveryNItems,
-          sponsoredReelEveryNItems: merged.sponsoredReelEveryNItems,
-          storyAdEveryNItems: merged.storyAdEveryNItems,
-          bannerCooldownSeconds: merged.bannerCooldownSeconds,
-          gameInterstitialCooldownSeconds: merged.gameInterstitialCooldownSeconds,
-          maxSponsoredReelsPerSession: merged.maxSponsoredReelsPerSession,
-          maxSponsoredReelsPerDay: merged.maxSponsoredReelsPerDay,
-          childDirectedTreatment: merged.childDirectedTreatment,
-          nonPersonalizedAdsOnly: merged.nonPersonalizedAdsOnly,
-          mediationEnabled: merged.mediationEnabled,
-          adManagerReady: merged.adManagerReady,
-        });
-        return merged;
-      }
-    }
-  } catch {}
-
-  const db = getFirestoreDB();
-  if (db) {
+  inFlightFreqConfig = (async () => {
     try {
-      const snap = await getDoc(doc(db, 'ad_frequency_config', 'global'));
-      if (snap.exists()) {
-        const merged: AdFrequencyConfig = {
-          ...localCfg,
-          ...(snap.data() as Partial<AdFrequencyConfig>),
-        };
-        if (typeof window !== 'undefined') {
-          localStorage.setItem(FREQ_CONFIG_KEY, JSON.stringify(merged));
+      const res = await fetchAdJsonWithTimeout(buildPlatformApiUrl('/api/v1/ads/config'));
+      if (res && res.ok) {
+        const data = await res.json();
+        if (data?.config) {
+          const merged: AdFrequencyConfig = { ...localCfg, ...data.config };
+          if (typeof window !== 'undefined') {
+            localStorage.setItem(FREQ_CONFIG_KEY, JSON.stringify(merged));
+          }
+          adMobManager.updateConfig({
+            adsEnabled: merged.adsEnabled,
+            interstitialCooldownSeconds: merged.interstitialCooldownSeconds,
+            maxFullscreenAdsPerDay: merged.maxFullscreenAdsPerDay,
+            maxRewardedAdsPerDay: merged.maxRewardedAdsPerDay,
+            nativeAdEveryNItems: merged.feedNativeEveryNItems,
+            sponsoredReelEveryNItems: merged.sponsoredReelEveryNItems,
+            storyAdEveryNItems: merged.storyAdEveryNItems,
+            bannerCooldownSeconds: merged.bannerCooldownSeconds,
+            gameInterstitialCooldownSeconds: merged.gameInterstitialCooldownSeconds,
+            maxSponsoredReelsPerSession: merged.maxSponsoredReelsPerSession,
+            maxSponsoredReelsPerDay: merged.maxSponsoredReelsPerDay,
+            childDirectedTreatment: merged.childDirectedTreatment,
+            nonPersonalizedAdsOnly: merged.nonPersonalizedAdsOnly,
+            mediationEnabled: merged.mediationEnabled,
+            adManagerReady: merged.adManagerReady,
+          });
+          return merged;
         }
-        return merged;
       }
     } catch {}
-  }
 
-  return localCfg;
+    if (auth?.currentUser) {
+      const db = getFirestoreDB();
+      if (db) {
+        try {
+          const snap = await getDoc(doc(db, 'ad_frequency_config', 'global'));
+          if (snap.exists()) {
+            const merged: AdFrequencyConfig = {
+              ...localCfg,
+              ...(snap.data() as Partial<AdFrequencyConfig>),
+            };
+            if (typeof window !== 'undefined') {
+              localStorage.setItem(FREQ_CONFIG_KEY, JSON.stringify(merged));
+            }
+            return merged;
+          }
+        } catch {}
+      }
+    }
+
+    return localCfg;
+  })().finally(() => {
+    inFlightFreqConfig = null;
+  });
+  return inFlightFreqConfig;
 }
 
 export function getCachedDirectCampaigns(): DirectAdCampaign[] {
@@ -269,55 +297,69 @@ export function saveCachedDirectCampaigns(campaigns: DirectAdCampaign[]): void {
   } catch {}
 }
 
-export async function loadActiveDirectCampaigns(): Promise<DirectAdCampaign[]> {
-  const byId = new Map<string, DirectAdCampaign>();
+export async function loadActiveDirectCampaigns(forceRefresh = false): Promise<DirectAdCampaign[]> {
+  if (!forceRefresh && lastCampaignsMemory && Date.now() - lastCampaignsFetchMs < CAMPAIGNS_MEMORY_TTL_MS) {
+    return lastCampaignsMemory;
+  }
+  if (!forceRefresh && inFlightCampaigns) {
+    return inFlightCampaigns;
+  }
 
-  // 1. Try server / worker public active campaigns feed
-  try {
-    const res = await fetch(buildPlatformApiUrl('/api/v1/ads/campaigns/active'), {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data?.campaigns)) {
-        for (const c of data.campaigns as DirectAdCampaign[]) {
-          if (c?.id) byId.set(c.id, c);
+  inFlightCampaigns = (async () => {
+    const byId = new Map<string, DirectAdCampaign>();
+
+    // 1. Try server / worker public active campaigns feed with bounded timeout
+    try {
+      const res = await fetchAdJsonWithTimeout(buildPlatformApiUrl('/api/v1/ads/campaigns/active'));
+      if (res && res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.campaigns)) {
+          for (const c of data.campaigns as DirectAdCampaign[]) {
+            if (c?.id) byId.set(c.id, c);
+          }
         }
       }
-    }
-  } catch {}
-
-  // 2. Also query Firestore active owner-approved campaigns
-  const db = getFirestoreDB();
-  if (db) {
-    try {
-      const q = query(
-        collection(db, 'ad_campaigns'),
-        where('status', '==', 'active'),
-        where('ownerApproved', '==', true),
-        where('ownerEnabled', '==', true)
-      );
-      const snap = await getDocs(q);
-      snap.forEach((d) => {
-        const data = d.data() as DirectAdCampaign;
-        if (data?.id) byId.set(data.id, data);
-      });
     } catch {}
-  }
 
-  // 3. Merge local cache (never overrides verified server status if server returned it)
-  for (const cached of getCachedDirectCampaigns()) {
-    if (cached?.id && !byId.has(cached.id)) {
-      byId.set(cached.id, cached);
+    // 2. Also query Firestore active owner-approved campaigns only when a Firebase account session is active
+    if (auth?.currentUser) {
+      const db = getFirestoreDB();
+      if (db) {
+        try {
+          const q = query(
+            collection(db, 'ad_campaigns'),
+            where('status', '==', 'active'),
+            where('ownerApproved', '==', true),
+            where('ownerEnabled', '==', true)
+          );
+          const snap = await getDocs(q);
+          snap.forEach((d) => {
+            const data = d.data() as DirectAdCampaign;
+            if (data?.id) byId.set(data.id, data);
+          });
+        } catch {}
+      }
     }
-  }
 
-  const list = Array.from(byId.values());
-  if (list.length > 0) {
-    saveCachedDirectCampaigns(list);
-  }
-  return list;
+    // 3. Merge local cache (never overrides verified server status if server returned it)
+    for (const cached of getCachedDirectCampaigns()) {
+      if (cached?.id && !byId.has(cached.id)) {
+        byId.set(cached.id, cached);
+      }
+    }
+
+    const list = Array.from(byId.values());
+    if (list.length > 0) {
+      saveCachedDirectCampaigns(list);
+    }
+    lastCampaignsMemory = list;
+    lastCampaignsFetchMs = Date.now();
+    return list;
+  })().finally(() => {
+    inFlightCampaigns = null;
+  });
+
+  return inFlightCampaigns;
 }
 
 export function selectEligibleCampaigns(

@@ -114,7 +114,8 @@ export async function getAuthBearerHeader(forceRefresh = false): Promise<Record<
 
   // Only inspect Firebase Auth as a secondary fallback when no Cloudflare token exists
   try {
-    const user = await waitForAuthReady(800).catch(() => auth?.currentUser ?? null);
+    const syncUser = auth?.currentUser ?? null;
+    const user = syncUser || (await waitForAuthReady(250).catch(() => null));
     if (user) {
       const idToken = await getFreshFirebaseIdToken(forceRefresh);
       if (idToken) {

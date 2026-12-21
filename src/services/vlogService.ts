@@ -61,6 +61,35 @@ import {
 } from './googleAuth';
 import { saveVideoBlob, getVideoBlobUrl, generateVideoThumbnail } from './videoStorageService';
 
+function extractR2MediaId(urlOrId?: string | null): string | null {
+  if (!urlOrId) return null;
+  const trimmed = String(urlOrId).trim();
+  const m = trimmed.match(/\/api\/v1\/media\/([A-Za-z0-9_-]{4,120})/);
+  if (m?.[1]) return m[1];
+  if (/^med_[A-Za-z0-9_-]{4,120}$/.test(trimmed)) return trimmed;
+  return null;
+}
+
+export async function rollbackUploadedR2Media(mediaIdsOrUrls: (string | null | undefined)[]): Promise<void> {
+  const uniqueIds = Array.from(
+    new Set(
+      mediaIdsOrUrls
+        .map((v) => extractR2MediaId(v))
+        .filter((v): v is string => Boolean(v))
+    )
+  );
+  if (uniqueIds.length === 0) return;
+  await Promise.allSettled(
+    uniqueIds.map((mediaId) =>
+      apiFetch(`/api/v1/media/${encodeURIComponent(mediaId)}`, {
+        method: 'DELETE',
+        requireAuth: true,
+        timeoutMs: 6000,
+      })
+    )
+  );
+}
+
 function resolveSafeImageMime(fileOrBlob: Blob): string {
   const raw = String(fileOrBlob?.type || '').split(';')[0].trim().toLowerCase();
   if (raw === 'image/jpg') return 'image/jpeg';
@@ -719,6 +748,7 @@ export async function submitVlog(data: {
   let uploadedAudioUrl: string | undefined;
   let uploadedStoragePath: string | null = data.existingStoragePath || null;
   let serverMediaId: string | undefined;
+  const uploadedMediaIdsForRollback: string[] = [];
 
   if (data.photoBlobs && data.photoBlobs.length > 0 && !cloudVideoUrl) {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -746,12 +776,16 @@ export async function submitVlog(data: {
           data.uploadController
         );
         urls.push(uploaded.url);
+        uploadedMediaIdsForRollback.push(uploaded.storagePath || uploaded.url);
         if (i === 0 && uploaded.storagePath) uploadedStoragePath = uploaded.storagePath;
       }
       uploadedPhotoUrls = urls;
       cloudVideoUrl = urls[0];
       data.onUploadStatusChange?.('processing');
     } catch (carouselErr: any) {
+      if (uploadedMediaIdsForRollback.length > 0) {
+        void rollbackUploadedR2Media(uploadedMediaIdsForRollback);
+      }
       return {
         success: false,
         vlogId,
@@ -791,6 +825,7 @@ export async function submitVlog(data: {
       cloudVideoUrl = uploadedPhoto.url;
       uploadedPhotoUrls = [uploadedPhoto.url];
       uploadedStoragePath = uploadedPhoto.storagePath;
+      uploadedMediaIdsForRollback.push(uploadedPhoto.storagePath || uploadedPhoto.url);
       data.onUploadStatusChange?.('processing');
     } catch (photoErr: any) {
       return {
@@ -822,6 +857,7 @@ export async function submitVlog(data: {
       uploadedAudioUrl = uploadedAudio.url;
       cloudVideoUrl = uploadedAudio.url;
       uploadedStoragePath = uploadedAudio.storagePath;
+      uploadedMediaIdsForRollback.push(uploadedAudio.storagePath || uploadedAudio.url);
       data.onUploadStatusChange?.('processing');
     } catch (audioErr: any) {
       return {
@@ -875,7 +911,10 @@ export async function submitVlog(data: {
         uploadBlob,
         uploadFileName,
         {
-          onProgress: (pct) => data.onUploadProgress?.(pct),
+          onProgress: (pct) => {
+            const clamped = Math.max(0, Math.min(100, pct));
+            data.onUploadProgress?.(Math.min(95, Math.max(8, Math.round(8 + clamped * 0.87))));
+          },
           onStatusChange: (st) => data.onUploadStatusChange?.(st),
         },
         (uploadBlob.type || 'video/mp4').split(';')[0].trim().toLowerCase()
@@ -883,6 +922,7 @@ export async function submitVlog(data: {
       cloudVideoUrl = serverUpload.mediaUrl;
       serverMediaId = serverUpload.mediaId;
       uploadedStoragePath = serverUpload.mediaId;
+      uploadedMediaIdsForRollback.push(serverUpload.mediaId);
       data.onUploadStatusChange?.('processing');
       safeLog('Upload', 'info', 'video_r2_uploaded', { vlogId, mediaId: serverMediaId });
     } catch (uploadErr: any) {
@@ -918,7 +958,10 @@ export async function submitVlog(data: {
   }
   if (thumbnail && thumbnail.startsWith('data:image/')) {
     const serverThumb = await uploadThumbnailToCloudStorage(thumbnail, effectiveUid, vlogId).catch(() => null);
-    if (serverThumb) thumbnail = serverThumb;
+    if (serverThumb) {
+      thumbnail = serverThumb;
+      uploadedMediaIdsForRollback.push(serverThumb);
+    }
   }
   if (!thumbnail) {
     if (hasYouTube) {
@@ -939,7 +982,11 @@ export async function submitVlog(data: {
         data.uploadController
       );
       uploadedAudioUrl = uploadedVoice.url;
+      uploadedMediaIdsForRollback.push(uploadedVoice.storagePath || uploadedVoice.url);
     } catch (voiceErr: any) {
+      if (uploadedMediaIdsForRollback.length > 0) {
+        void rollbackUploadedR2Media(uploadedMediaIdsForRollback);
+      }
       return {
         success: false,
         vlogId,
@@ -1033,11 +1080,16 @@ export async function submitVlog(data: {
   }
 
   if (!persistedRemote) {
+    const isPermanentRejection =
+      serverPost.status === 400 || serverPost.status === 403 || serverPost.status === 422;
+    if (isPermanentRejection && !data.existingUploadedVideoUrl && uploadedMediaIdsForRollback.length > 0) {
+      void rollbackUploadedR2Media(uploadedMediaIdsForRollback);
+    }
     return {
       success: false,
       vlogId,
-      uploadedVideoUrl: cloudVideoUrl,
-      storagePath: uploadedStoragePath || undefined,
+      uploadedVideoUrl: isPermanentRejection ? undefined : cloudVideoUrl,
+      storagePath: isPermanentRejection ? undefined : uploadedStoragePath || undefined,
       authRequired: serverPost.status === 401,
       error: lastApiErr || 'Unable to save post to Cloudflare D1. Please check your connection and tap Retry Upload.',
     };
