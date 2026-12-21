@@ -45,18 +45,37 @@ export const MediaPostCarousel: React.FC<MediaPostCarouselProps> = ({
     }
   };
 
+  const activeUrl = safePhotos[activeIdx];
+  const isVideoItem = (url: string) =>
+    /#kind=video\b/i.test(url) ||
+    /[?&]kind=video\b/i.test(url) ||
+    /\.(mp4|mov|webm|3gp|mkv)(\?|#|$)/i.test(url);
+  const cleanSrc = activeUrl.replace(/#kind=video$/i, '');
+  const activeIsVideo = isVideoItem(activeUrl);
+
   return (
     <div
       className={`relative w-full h-full flex items-center justify-center bg-black select-none overflow-hidden ${className}`}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
     >
-      <img
-        src={safePhotos[activeIdx]}
-        alt={`${alt} (${activeIdx + 1} of ${total})`}
-        loading="lazy"
-        className="w-full h-full object-contain transition-opacity duration-200"
-      />
+      {activeIsVideo ? (
+        <video
+          key={cleanSrc}
+          src={cleanSrc}
+          controls
+          playsInline
+          preload="metadata"
+          className="w-full h-full object-contain bg-black"
+        />
+      ) : (
+        <img
+          src={cleanSrc}
+          alt={`${alt || 'Post media'} (${activeIdx + 1} of ${total})`}
+          loading="lazy"
+          className="w-full h-full object-contain transition-opacity duration-200"
+        />
+      )}
 
       {total > 1 && (
         <>

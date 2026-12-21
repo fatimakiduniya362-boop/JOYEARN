@@ -1374,7 +1374,6 @@ export async function dispatchCloudflareSocialApi(params: {
     try { body = await request.json(); } catch { return json({ error: 'Invalid JSON.' }, 400, corsHeaders); }
     const title = String(body.title || '').trim().slice(0, 120);
     const description = String(body.description || '').trim().slice(0, 400);
-    if (!title) return json({ error: 'Post title or caption is required.' }, 400, corsHeaders);
 
     const idempotencyKey =
       typeof body.idempotencyKey === 'string' && /^[A-Za-z0-9_:-]{6,120}$/.test(body.idempotencyKey.trim())

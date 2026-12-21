@@ -563,6 +563,7 @@ export const ensureGuestOrAuthenticatedSession = async (): Promise<GuestOrAuthSe
         };
       }
 
+      let serverGuestError: string | null = null;
       if (typeof fetch === 'function' && typeof window !== 'undefined' && window.location) {
         const guestUrl = buildPlatformApiUrl('/api/v1/auth/guest');
         try {
@@ -600,6 +601,19 @@ export const ensureGuestOrAuthenticatedSession = async (): Promise<GuestOrAuthSe
                 isAnonymous: true,
               };
             }
+          } else {
+            try {
+              const errBody = (await resp.json()) as { error?: string; code?: string };
+              if (errBody?.code === 'd1_not_bound' || resp.status === 503) {
+                serverGuestError =
+                  errBody?.error ||
+                  'Cloudflare database (JOYEARN_DB) is not yet bound on this server.';
+              } else if (errBody?.error) {
+                serverGuestError = errBody.error;
+              }
+            } catch {
+              serverGuestError = `Cloudflare guest session returned HTTP ${resp.status}.`;
+            }
           }
         } catch {
           // Fall through to honest unavailable response
@@ -627,7 +641,9 @@ export const ensureGuestOrAuthenticatedSession = async (): Promise<GuestOrAuthSe
         ok: false,
         mode: 'unavailable',
         reason: 'network_error',
-        error: 'Unable to establish a Cloudflare guest session right now. Please check your internet connection and retry.',
+        error:
+          serverGuestError ||
+          'Unable to establish a Cloudflare guest session right now. Please check your internet connection and retry.',
       };
     } finally {
       guestSessionInFlight = null;

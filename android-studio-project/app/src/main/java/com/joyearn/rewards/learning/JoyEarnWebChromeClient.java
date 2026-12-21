@@ -181,12 +181,9 @@ public class JoyEarnWebChromeClient extends WebChromeClient {
                 picker.setType("image/*");
             } else if (wantsVideo && !wantsImage) {
                 picker.setType("video/*");
-            } else {
-                picker.setType("*/*");
-                picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
-                    "image/*", "video/*"
-                });
             }
+            // When both image & video are requested, leaving type unset on ACTION_PICK_IMAGES
+            // lets Android 13+ Photo Picker show both photos and videos natively.
             if (allowMultiple) {
                 picker.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, 10);
             }

@@ -634,6 +634,7 @@ export async function submitVlog(data: {
   fileSizeMb?: number;
   visibility?: 'public' | 'private' | 'unlisted';
   commentPrivacy?: 'public' | 'private';
+  allowEmptyCaption?: boolean;
   uploadController?: ChunkedUploadController;
   onUploadProgress?: (percent: number) => void;
   onUploadStatusChange?: (status: 'uploading' | 'paused' | 'processing' | 'ready' | 'cancelled' | 'error') => void;
@@ -723,15 +724,16 @@ export async function submitVlog(data: {
           ? 'photo'
           : 'video';
 
-  const cleanTitle =
-    data.title.trim().slice(0, 120) ||
-    (effectiveMediaKind === 'carousel'
-      ? 'Photo Carousel'
-      : effectiveMediaKind === 'photo'
-        ? 'Community Photo'
-        : effectiveMediaKind === 'audio'
-          ? 'Voice Post'
-          : 'Community Vlog');
+  const cleanTitle = data.allowEmptyCaption
+    ? data.title.trim().slice(0, 120)
+    : data.title.trim().slice(0, 120) ||
+      (effectiveMediaKind === 'carousel'
+        ? 'Photo Carousel'
+        : effectiveMediaKind === 'photo'
+          ? 'Community Photo'
+          : effectiveMediaKind === 'audio'
+            ? 'Voice Post'
+            : 'Community Vlog');
   const cleanDesc = (data.description || '').trim().slice(0, 400);
   const cleanCreator = data.creatorName.trim().slice(0, 80) || 'Guest';
   const vlogId = data.vlogId || `vlog_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
@@ -750,6 +752,11 @@ export async function submitVlog(data: {
   let serverMediaId: string | undefined;
   const uploadedMediaIdsForRollback: string[] = [];
 
+  let carouselFirstIsVideo = false;
+  let carouselFirstVideoBlob: Blob | null = null;
+  let carouselFirstPhotoUrl: string | null = null;
+  let carouselHasVideoItem = false;
+
   if (data.photoBlobs && data.photoBlobs.length > 0 && !cloudVideoUrl) {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
@@ -764,20 +771,68 @@ export async function submitVlog(data: {
     try {
       for (let i = 0; i < total; i += 1) {
         const blob = data.photoBlobs[i];
-        const uploaded = await uploadCarouselPhotoToCloudStorage(
-          blob,
-          effectiveUid,
-          vlogId,
-          i,
-          (pct) => {
-            const overall = Math.round(((i * 100 + pct) / total));
-            data.onUploadProgress?.(Math.min(98, overall));
-          },
-          data.uploadController
-        );
-        urls.push(uploaded.url);
-        uploadedMediaIdsForRollback.push(uploaded.storagePath || uploaded.url);
-        if (i === 0 && uploaded.storagePath) uploadedStoragePath = uploaded.storagePath;
+        const rawMime = (blob.type || '').split(';')[0].trim().toLowerCase();
+        const fileName = blob instanceof File ? blob.name : '';
+        const isVideoItem =
+          rawMime.startsWith('video/') || /\.(mp4|mov|webm|3gp|mkv)$/i.test(fileName);
+
+        if (isVideoItem) {
+          carouselHasVideoItem = true;
+          const fileForValidation =
+            blob instanceof File
+              ? blob
+              : new File([blob], `${vlogId}_${i}.mp4`, { type: rawMime || 'video/mp4' });
+          const mediaCheck = validateSelectedMediaFile(fileForValidation, 'video');
+          if (!mediaCheck.valid) {
+            throw new Error(mediaCheck.error || 'Invalid or unsupported video file.');
+          }
+          const optimized = await optimizeVideoForUpload(blob, {
+            onProgress: (pct) => {
+              const overall = Math.round(((i * 100 + pct * 0.08) / total));
+              data.onUploadProgress?.(Math.min(96, Math.max(1, overall)));
+            },
+          });
+          const uploadBlob = optimized.blob;
+          const uploadFileName = uploadBlob instanceof File ? uploadBlob.name : fileForValidation.name;
+          const controller = data.uploadController || new ChunkedUploadController();
+          const serverUpload = await controller.uploadBlob(
+            uploadBlob,
+            uploadFileName,
+            {
+              onProgress: (pct) => {
+                const clamped = Math.max(0, Math.min(100, pct));
+                const overall = Math.round(((i * 100 + (8 + clamped * 0.92)) / total));
+                data.onUploadProgress?.(Math.min(96, Math.max(1, overall)));
+              },
+              onStatusChange: (st) => data.onUploadStatusChange?.(st),
+            },
+            (uploadBlob.type || 'video/mp4').split(';')[0].trim().toLowerCase()
+          );
+          const taggedUrl = `${serverUpload.mediaUrl}#kind=video`;
+          urls.push(taggedUrl);
+          uploadedMediaIdsForRollback.push(serverUpload.mediaId);
+          if (i === 0) {
+            carouselFirstIsVideo = true;
+            carouselFirstVideoBlob = uploadBlob;
+            uploadedStoragePath = serverUpload.mediaId;
+          }
+        } else {
+          const uploaded = await uploadCarouselPhotoToCloudStorage(
+            blob,
+            effectiveUid,
+            vlogId,
+            i,
+            (pct) => {
+              const overall = Math.round(((i * 100 + pct) / total));
+              data.onUploadProgress?.(Math.min(96, overall));
+            },
+            data.uploadController
+          );
+          urls.push(uploaded.url);
+          uploadedMediaIdsForRollback.push(uploaded.storagePath || uploaded.url);
+          if (!carouselFirstPhotoUrl) carouselFirstPhotoUrl = uploaded.url;
+          if (i === 0 && uploaded.storagePath) uploadedStoragePath = uploaded.storagePath;
+        }
       }
       uploadedPhotoUrls = urls;
       cloudVideoUrl = urls[0];
@@ -951,9 +1006,12 @@ export async function submitVlog(data: {
   }
 
   let thumbnail = data.thumbnailUrl || '';
-  if (!thumbnail && data.videoBlob && typeof document !== 'undefined') {
+  const thumbSourceBlob = data.videoBlob || carouselFirstVideoBlob;
+  if (!thumbnail && carouselFirstPhotoUrl) {
+    thumbnail = carouselFirstPhotoUrl;
+  } else if (!thumbnail && thumbSourceBlob && typeof document !== 'undefined') {
     try {
-      thumbnail = await generateVideoThumbnail(data.videoBlob);
+      thumbnail = await generateVideoThumbnail(thumbSourceBlob);
     } catch {}
   }
   if (thumbnail && thumbnail.startsWith('data:image/')) {
@@ -1040,10 +1098,12 @@ export async function submitVlog(data: {
     videoVolume: typeof data.videoVolume === 'number' ? data.videoVolume : undefined,
     voiceVolume: typeof data.voiceVolume === 'number' ? data.voiceVolume : undefined,
     idempotencyKey,
-    thumbnail: isPhotoOrCarousel && cloudVideoUrl ? cloudVideoUrl : thumbnail,
+    thumbnail: isPhotoOrCarousel && !carouselFirstIsVideo && cloudVideoUrl ? cloudVideoUrl : thumbnail,
     duration:
       effectiveMediaKind === 'carousel'
-        ? `${uploadedPhotoUrls?.length || 1} Photos`
+        ? carouselHasVideoItem
+          ? `${uploadedPhotoUrls?.length || 1} Items`
+          : `${uploadedPhotoUrls?.length || 1} Photos`
         : effectiveMediaKind === 'photo'
           ? 'Photo'
           : effectiveMediaKind === 'audio'

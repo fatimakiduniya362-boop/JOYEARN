@@ -84,12 +84,12 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": "d49bcf005b5d4aad0e78cb7ecf1b1d9d"
   }, {
     "url": "index.html",
-    "revision": "6668b7b9d2c9adf6f397a1b497bbe61c"
+    "revision": "90052c59f117df065c21c070f158dd2e"
   }, {
-    "url": "assets/vlogStudioService-C1DQWU6h.js",
+    "url": "assets/vlogStudioService-4XShBC2o.js",
     "revision": null
   }, {
-    "url": "assets/videoAdminService-D6Bnz24j.js",
+    "url": "assets/videoAdminService-6MAiEs0g.js",
     "revision": null
   }, {
     "url": "assets/vendor-vision-Dotnvi3f.js",
@@ -110,7 +110,7 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "assets/use-reduced-motion-BJGvHPl0.js",
     "revision": null
   }, {
-    "url": "assets/sponsorAdsService-DUNGLqk3.js",
+    "url": "assets/sponsorAdsService-DiMLQGc4.js",
     "revision": null
   }, {
     "url": "assets/safeLogger-KDx1yNuo.js",
@@ -119,25 +119,25 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "assets/rolldown-runtime-Dwys_PaA.js",
     "revision": null
   }, {
-    "url": "assets/platformApiService-BmB0IQjR.js",
+    "url": "assets/platformApiService-DAjZh28m.js",
     "revision": null
   }, {
-    "url": "assets/index-DozikC2Z.css",
+    "url": "assets/index-CLocNMTs.css",
     "revision": null
   }, {
-    "url": "assets/index-CJfm0z8B.js",
+    "url": "assets/index-BsCypY9E.js",
     "revision": null
   }, {
     "url": "assets/haptics-DXJCfeha.js",
     "revision": null
   }, {
-    "url": "assets/googleAuth-C3HLOgLX.js",
+    "url": "assets/googleAuth-PxkzY2H9.js",
     "revision": null
   }, {
-    "url": "assets/firestoreService-D0F3uKBC.js",
+    "url": "assets/firestoreService-ETWfddOd.js",
     "revision": null
   }, {
-    "url": "assets/dataSaverService-CTiZUCYP.js",
+    "url": "assets/dataSaverService-BN02L1Wi.js",
     "revision": null
   }, {
     "url": "assets/data-videos-PjvG5uOo.js",
@@ -149,169 +149,169 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "assets/data-content-CkWCtA_X.js",
     "revision": null
   }, {
-    "url": "assets/dailyQuizService-DJJGKgUV.js",
+    "url": "assets/dailyQuizService-rSkJS1NY.js",
     "revision": null
   }, {
-    "url": "assets/dailyMissionsService-CbeS44Wl.js",
+    "url": "assets/dailyMissionsService-XYPbnXBM.js",
     "revision": null
   }, {
     "url": "assets/adPlatformValidation-48eA7Apy.js",
     "revision": null
   }, {
-    "url": "assets/WalletPage-DxM8V_S0.js",
+    "url": "assets/WalletPage-DlysSxr0.js",
     "revision": null
   }, {
-    "url": "assets/VlogsSection-D0tvlEhc.js",
+    "url": "assets/VlogsSection-2BGwvHqy.js",
     "revision": null
   }, {
-    "url": "assets/VirtualGarden-B4-jn6BZ.js",
+    "url": "assets/VirtualGarden-BCGtMNXe.js",
     "revision": null
   }, {
     "url": "assets/VirtualCurrencyDisclaimer-CSYRC1R8.js",
     "revision": null
   }, {
-    "url": "assets/UpdateNotificationModal-Bnhq1mwP.js",
+    "url": "assets/UpdateNotificationModal-D4ojLh7e.js",
     "revision": null
   }, {
-    "url": "assets/TreasureMazeGameModal-DrvddU5N.js",
+    "url": "assets/TreasureMazeGameModal-IGC58BWz.js",
     "revision": null
   }, {
     "url": "assets/ThemeSelectorModal-DeOCClZt.js",
     "revision": null
   }, {
-    "url": "assets/TasksPage-DLUii9KA.js",
+    "url": "assets/TasksPage-BGWBQrpN.js",
     "revision": null
   }, {
-    "url": "assets/StreakLeaderboardModal-1-fSzmBT.js",
+    "url": "assets/StreakLeaderboardModal-Br25kbWB.js",
     "revision": null
   }, {
-    "url": "assets/SponsorSection-E9ok6F9D.js",
+    "url": "assets/SponsorSection-Bdn_bmr9.js",
     "revision": null
   }, {
-    "url": "assets/SponsorAdvertiseModal-fcwJFiun.js",
+    "url": "assets/SponsorAdvertiseModal-SpxGHxHd.js",
     "revision": null
   }, {
-    "url": "assets/ShopMarketModal-CQycVOeX.js",
+    "url": "assets/ShopMarketModal-hcsPLeuR.js",
     "revision": null
   }, {
-    "url": "assets/SettingsModal-D2gcJN5M.js",
+    "url": "assets/SettingsModal-DW8LYauH.js",
     "revision": null
   }, {
-    "url": "assets/ProfilePage-Cs-p0YNV.js",
+    "url": "assets/ProfilePage-C8Fa4UhX.js",
     "revision": null
   }, {
-    "url": "assets/PrivacyPolicyModal-CvEfAin8.js",
+    "url": "assets/PrivacyPolicyModal-B2IR2D_7.js",
     "revision": null
   }, {
-    "url": "assets/PersonalDashboardModal-D2cuqSa1.js",
+    "url": "assets/PersonalDashboardModal-Bv9fUwLa.js",
     "revision": null
   }, {
     "url": "assets/OfflineModal-BxvxkJJS.js",
     "revision": null
   }, {
-    "url": "assets/NotificationCenterModal-6GXiix8o.js",
+    "url": "assets/NotificationCenterModal-_R-yvXIq.js",
     "revision": null
   }, {
-    "url": "assets/MiniGames-CDJOBOSs.js",
+    "url": "assets/MiniGames-DjDflRJA.js",
     "revision": null
   }, {
-    "url": "assets/MessyRoomGameModal-Dmel1Qei.js",
+    "url": "assets/MessyRoomGameModal-CAZTMYQa.js",
     "revision": null
   }, {
-    "url": "assets/LudoGame-fpabuXru.js",
+    "url": "assets/LudoGame-Bt8Ex6MB.js",
     "revision": null
   }, {
-    "url": "assets/LuckyWheelModal-DdJANYL0.js",
+    "url": "assets/LuckyWheelModal-q6cLeWbv.js",
     "revision": null
   }, {
-    "url": "assets/LiveStreamModal-Tv5C7uKg.js",
+    "url": "assets/LiveStreamModal-CeBpPmvK.js",
     "revision": null
   }, {
-    "url": "assets/LearnPage-CmIcqz7K.js",
+    "url": "assets/LearnPage-d9N2Poq3.js",
     "revision": null
   }, {
-    "url": "assets/KidsZone-Cx6NJEnD.js",
+    "url": "assets/KidsZone-T6i5x_I8.js",
     "revision": null
   }, {
-    "url": "assets/JoyEarnTradingView-gOpI1Nuh.js",
+    "url": "assets/JoyEarnTradingView-CbeZsLoW.js",
     "revision": null
   }, {
-    "url": "assets/InviteModal-yzA4reDe.js",
+    "url": "assets/InviteModal-Bz-z4Vul.js",
     "revision": null
   }, {
-    "url": "assets/GoogleAuthModal-C9zK5ODr.js",
+    "url": "assets/GoogleAuthModal-CKTVSRIK.js",
     "revision": null
   }, {
-    "url": "assets/GamesPage-C4vOc4QD.js",
+    "url": "assets/GamesPage-hmDRkgN3.js",
     "revision": null
   }, {
-    "url": "assets/GalleryUploadModal-AJB0sZ8j.js",
+    "url": "assets/GalleryUploadModal-DhJz5jn0.js",
     "revision": null
   }, {
-    "url": "assets/EngagementModals-Br6QZguI.js",
+    "url": "assets/EngagementModals-B6hn1OvM.js",
     "revision": null
   }, {
-    "url": "assets/EngagementHubCard-Duao026-.js",
+    "url": "assets/EngagementHubCard-CTBcu2ER.js",
     "revision": null
   }, {
-    "url": "assets/EarningDashboardsSection-8_aJv2j4.js",
+    "url": "assets/EarningDashboardsSection-BfQEtQtI.js",
     "revision": null
   }, {
-    "url": "assets/DailyTasksCard-BAzvje03.js",
+    "url": "assets/DailyTasksCard-BbUFV2nH.js",
     "revision": null
   }, {
-    "url": "assets/DailyMissionsModal-F1zbP5HO.js",
+    "url": "assets/DailyMissionsModal-GcG77e4q.js",
     "revision": null
   }, {
-    "url": "assets/DailyMissionsCard-CfgxxBTi.js",
+    "url": "assets/DailyMissionsCard-CeKPBsXJ.js",
     "revision": null
   }, {
-    "url": "assets/DailyGoalsCalendarModal-CO2Vi7L_.js",
+    "url": "assets/DailyGoalsCalendarModal-BZHfOdqD.js",
     "revision": null
   }, {
-    "url": "assets/DailyChestModal-D2zo-DHH.js",
+    "url": "assets/DailyChestModal-DSZbEOKk.js",
     "revision": null
   }, {
-    "url": "assets/CreatorChannelModal-6XMYgmzZ.js",
+    "url": "assets/CreatorChannelModal-CIYAWU2n.js",
     "revision": null
   }, {
-    "url": "assets/CreatorAgencyModal-CZs2JF6A.js",
+    "url": "assets/CreatorAgencyModal-B_aTtQ7A.js",
     "revision": null
   }, {
-    "url": "assets/CommunitySafetyModal-BUgIBryn.js",
+    "url": "assets/CommunitySafetyModal-Cl3Rb2Cv.js",
     "revision": null
   }, {
-    "url": "assets/CommunityChatModal-DGtdDHol.js",
+    "url": "assets/CommunityChatModal-Dre-BesX.js",
     "revision": null
   }, {
-    "url": "assets/CarRacingGameModal-lAkMJzqx.js",
+    "url": "assets/CarRacingGameModal-LbcGfDqA.js",
     "revision": null
   }, {
-    "url": "assets/CannonBlastGameModal-Q_Wp_-tr.js",
+    "url": "assets/CannonBlastGameModal-BbdGA7I7.js",
     "revision": null
   }, {
-    "url": "assets/CameraStudioModal-9m-hIP4B.js",
+    "url": "assets/CameraStudioModal-CRjbsvlv.js",
     "revision": null
   }, {
-    "url": "assets/BlockBlastGameModal-YW70kDU1.js",
+    "url": "assets/BlockBlastGameModal-Bx8I5bhu.js",
     "revision": null
   }, {
-    "url": "assets/AppRateModal-wZFjfURW.js",
+    "url": "assets/AppRateModal-CBIwRTFP.js",
     "revision": null
   }, {
-    "url": "assets/AndroidOAuthBridgePage-B5Pttx8S.js",
+    "url": "assets/AndroidOAuthBridgePage-Dnab3ZIA.js",
     "revision": null
   }, {
-    "url": "assets/AdvertiserPortalModal-BMvbsrPL.js",
+    "url": "assets/AdvertiserPortalModal-PfHaw8vU.js",
     "revision": null
   }, {
-    "url": "assets/AdminWithdrawalModal-AtRKDO2s.js",
+    "url": "assets/AdminWithdrawalModal-DrHo6KjR.js",
     "revision": null
   }, {
-    "url": "assets/AdMobRewardedModal-bDfH0kdB.js",
+    "url": "assets/AdMobRewardedModal-CshKuNZB.js",
     "revision": null
   }, {
-    "url": "assets/AdMobInterstitialModal-aGiztqJE.js",
+    "url": "assets/AdMobInterstitialModal-CKFCS0R4.js",
     "revision": null
   }, {
     "url": "app-ads.txt",

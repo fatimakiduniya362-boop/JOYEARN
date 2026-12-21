@@ -24,6 +24,7 @@ import { AppUser } from '../types';
 import {
   deleteVlog,
   getUserVlogs,
+  submitVlog,
   updateCreatorChannelProfile,
   updateUserVlog,
   uploadProfilePhotoToCloudStorage,
@@ -40,6 +41,7 @@ import {
 import { validateSelectedMediaFile } from '../services/cameraPermissionService';
 import { soundService } from '../services/soundService';
 import { AdBannerSlot } from './AdBannerSlot';
+import { MediaPostCarousel } from './MediaPostCarousel';
 
 export type ProfileContentTab = 'reels' | 'videos' | 'photos' | 'audio';
 
@@ -112,6 +114,223 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
   const [deletingPostId, setDeletingPostId] = useState<string | null>(null);
   const [deleteInFlight, setDeleteInFlight] = useState<boolean>(false);
+
+  // Simple Profile "+" -> Native Gallery -> Preview (Next) -> Optional Caption -> Publish flow
+  type QuickMediaItem = {
+    id: string;
+    file: File;
+    previewUrl: string;
+    kind: 'photo' | 'video';
+  };
+  const quickGalleryInputRef = useRef<HTMLInputElement | null>(null);
+  const quickAppendModeRef = useRef<boolean>(false);
+  const quickPublishLockRef = useRef<boolean>(false);
+  const quickAttemptIdRef = useRef<string | null>(null);
+  const [quickItems, setQuickItems] = useState<QuickMediaItem[]>([]);
+  const [quickStep, setQuickStep] = useState<'closed' | 'preview' | 'caption'>('closed');
+  const [quickCaption, setQuickCaption] = useState<string>('');
+  const [quickUploading, setQuickUploading] = useState<boolean>(false);
+  const [quickProgress, setQuickProgress] = useState<number>(0);
+  const [quickError, setQuickError] = useState<string | null>(null);
+  const [viewingPost, setViewingPost] = useState<VlogItem | null>(null);
+
+  const revokeQuickItems = useCallback((items: QuickMediaItem[]) => {
+    items.forEach((it) => {
+      if (it.previewUrl.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(it.previewUrl);
+        } catch {}
+      }
+    });
+  }, []);
+
+  const closeQuickFlow = useCallback(() => {
+    if (quickPublishLockRef.current) return;
+    setQuickItems((prev) => {
+      revokeQuickItems(prev);
+      return [];
+    });
+    setQuickStep('closed');
+    setQuickCaption('');
+    setQuickProgress(0);
+    setQuickError(null);
+    quickAttemptIdRef.current = null;
+  }, [revokeQuickItems]);
+
+  const handleOpenQuickGallery = (append = false) => {
+    soundService.playClick();
+    setQuickError(null);
+    quickAppendModeRef.current = append;
+    if (quickGalleryInputRef.current) {
+      quickGalleryInputRef.current.value = '';
+      quickGalleryInputRef.current.click();
+    }
+  };
+
+  const handleQuickFilesSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    e.target.value = '';
+    if (!fileList || fileList.length === 0) return;
+
+    const incoming = Array.from(fileList);
+    const maxItems = 10;
+    const isAppend = quickAppendModeRef.current;
+    const baseItems = isAppend ? quickItems : [];
+    const available = maxItems - baseItems.length;
+    if (available <= 0) {
+      setQuickError(`You can select up to ${maxItems} items per post.`);
+      setQuickStep('preview');
+      return;
+    }
+
+    const accepted: QuickMediaItem[] = [];
+    let firstReject: string | null = null;
+    for (const file of incoming.slice(0, available)) {
+      const mime = (file.type || '').split(';')[0].trim().toLowerCase();
+      const isVideo = mime.startsWith('video/') || /\.(mp4|mov|webm|3gp|mkv)$/i.test(file.name);
+      const isPhoto = mime.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(file.name);
+      if (!isVideo && !isPhoto) {
+        if (!firstReject) firstReject = 'Please select photo (JPG, PNG, WebP) or video (MP4, MOV, WebM, 3GP) files.';
+        continue;
+      }
+      const check = validateSelectedMediaFile(file, isVideo ? 'video' : 'photo', isVideo ? undefined : 10);
+      if (!check.valid) {
+        if (!firstReject) firstReject = check.error || 'Selected file could not be added.';
+        continue;
+      }
+      accepted.push({
+        id: `qm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+        kind: isVideo ? 'video' : 'photo',
+      });
+    }
+
+    if (accepted.length === 0) {
+      if (baseItems.length === 0) {
+        setStatusMsg({
+          type: 'error',
+          text: firstReject || 'No supported photo or video files were selected.',
+        });
+      } else {
+        setQuickError(firstReject || 'No supported photo or video files were added.');
+        setQuickStep('preview');
+      }
+      return;
+    }
+
+    if (!isAppend) {
+      revokeQuickItems(quickItems);
+      quickAttemptIdRef.current = null;
+    }
+    setQuickItems(isAppend ? [...baseItems, ...accepted] : accepted);
+    setQuickError(firstReject);
+    setQuickStep('preview');
+  };
+
+  const handleRemoveQuickItem = (itemId: string) => {
+    if (quickPublishLockRef.current) return;
+    setQuickItems((prev) => {
+      const target = prev.find((it) => it.id === itemId);
+      if (target && target.previewUrl.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(target.previewUrl);
+        } catch {}
+      }
+      const next = prev.filter((it) => it.id !== itemId);
+      if (next.length === 0) {
+        setQuickStep('closed');
+        setQuickCaption('');
+        setQuickError(null);
+      }
+      return next;
+    });
+  };
+
+  const handleQuickPublish = async () => {
+    if (quickPublishLockRef.current || quickItems.length === 0) return;
+    quickPublishLockRef.current = true;
+    setQuickUploading(true);
+    setQuickProgress(2);
+    setQuickError(null);
+
+    try {
+      const guestRes = await ensureGuestOrAuthenticatedSession();
+      if (!guestRes.ok || !guestRes.uid) {
+        setQuickError(guestRes.error || 'Unable to establish a Cloudflare guest session right now.');
+        setQuickUploading(false);
+        quickPublishLockRef.current = false;
+        return;
+      }
+
+      if (!quickAttemptIdRef.current) {
+        quickAttemptIdRef.current = `vlog_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      }
+      const vlogId = quickAttemptIdRef.current;
+      const verifiedUid = guestRes.uid;
+      const caption = quickCaption.trim().slice(0, 120);
+      const isSingle = quickItems.length === 1;
+      const singleItem = quickItems[0];
+
+      const res = await submitVlog({
+        uid: verifiedUid,
+        creatorName: displayName || currentUser?.displayName || 'Guest',
+        creatorPhotoURL: photoURL || currentUser?.photoURL || '',
+        title: caption,
+        description: '',
+        category: 'other',
+        vlogId,
+        idempotencyKey: `pub_${verifiedUid}_${vlogId}`,
+        allowEmptyCaption: true,
+        mediaKind: isSingle
+          ? singleItem.kind === 'video'
+            ? 'video'
+            : 'photo'
+          : 'carousel',
+        videoType: isSingle
+          ? singleItem.kind === 'video'
+            ? 'upload'
+            : 'photo'
+          : 'carousel',
+        videoBlob: isSingle && singleItem.kind === 'video' ? singleItem.file : undefined,
+        photoBlob: isSingle && singleItem.kind === 'photo' ? singleItem.file : undefined,
+        photoBlobs: !isSingle ? quickItems.map((it) => it.file) : undefined,
+        isShort: isSingle && singleItem.kind === 'video',
+        visibility: 'public',
+        commentPrivacy: 'public',
+        onUploadProgress: (pct) => setQuickProgress(pct),
+      });
+
+      if (!res.success || !res.vlog) {
+        setQuickError(res.error || 'Upload failed. Please tap Publish to retry.');
+        setQuickUploading(false);
+        quickPublishLockRef.current = false;
+        return;
+      }
+
+      soundService.playFanfare();
+      const targetTab: ProfileContentTab =
+        isSingle && singleItem.kind === 'video' ? 'reels' : 'photos';
+      setContentTab(targetTab);
+      setPosts((prev) => [res.vlog!, ...prev.filter((p) => p.id !== res.vlog!.id)]);
+      setStatusMsg({ type: 'success', text: 'Published to your profile and public feed.' });
+      setQuickItems((prev) => {
+        revokeQuickItems(prev);
+        return [];
+      });
+      setQuickStep('closed');
+      setQuickCaption('');
+      setQuickProgress(0);
+      quickAttemptIdRef.current = null;
+      onPostMutated?.();
+      void loadPosts();
+    } catch (err: any) {
+      setQuickError(err?.message || 'Upload failed. Please tap Publish to retry.');
+    } finally {
+      setQuickUploading(false);
+      quickPublishLockRef.current = false;
+    }
+  };
 
   useEffect(() => {
     const local = readLocalProfilePrefs(prefsScopeUid);
@@ -457,6 +676,16 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         className="hidden"
       />
 
+      {/* Hidden Native Mobile Gallery Picker (Single, Multi-Photo, Multi-Video & Mixed; NO capture) */}
+      <input
+        ref={quickGalleryInputRef}
+        type="file"
+        multiple
+        accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm,video/3gpp,image/*,video/*"
+        onChange={handleQuickFilesSelected}
+        className="hidden"
+      />
+
       {/* Profile Hero */}
       <section className="px-4 pt-6 pb-4 text-center space-y-3">
         <div className="relative inline-block">
@@ -685,8 +914,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 isCarousel || post.mediaKind === 'photo' || post.videoType === 'photo';
               const isAudio = post.mediaKind === 'audio' || post.videoType === 'audio';
               const coverPhoto =
-                (Array.isArray(post.photoUrls) && post.photoUrls[0]) ||
-                post.videoUrl ||
+                (Array.isArray(post.photoUrls)
+                  ? post.photoUrls.find((u) => !/#kind=video\b|[?&]kind=video\b/i.test(u))
+                  : undefined) ||
+                (!/#kind=video\b|[?&]kind=video\b/i.test(post.videoUrl || '') ? post.videoUrl : undefined) ||
                 post.thumbnail;
               const isOwner = Boolean(effectiveUid && post.uid === effectiveUid);
               const isConfirmingDelete = deletingPostId === post.id;
@@ -696,7 +927,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   key={post.id}
                   className="rounded-2xl overflow-hidden bg-slate-900 border border-white/10 flex flex-col"
                 >
-                  <div className="relative aspect-[4/5] bg-black overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setViewingPost(post)}
+                    className="relative aspect-[4/5] w-full bg-black overflow-hidden text-left"
+                    aria-label={post.title || 'Open post'}
+                  >
                     {isAudio ? (
                       <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#2b0933] via-purple-950 to-slate-950 px-3 text-center">
                         <div className="w-12 h-12 rounded-full bg-[#ec0078]/25 border border-pink-400/50 flex items-center justify-center">
@@ -709,14 +945,14 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     ) : isPhoto && coverPhoto ? (
                       <img
                         src={coverPhoto}
-                        alt={post.title}
+                        alt={post.title || 'Post media'}
                         loading="lazy"
                         className="w-full h-full object-cover"
                       />
                     ) : post.thumbnail ? (
                       <img
                         src={post.thumbnail}
-                        alt={post.title}
+                        alt={post.title || 'Post media'}
                         loading="lazy"
                         className="w-full h-full object-cover"
                       />
@@ -741,10 +977,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                         {post.viewCount || 0}
                       </span>
                     </div>
-                  </div>
+                  </button>
                   <div className="p-2.5 space-y-2 flex-1 flex flex-col justify-between">
                     <div>
-                      <p className="text-xs font-bold text-white line-clamp-1">{post.title}</p>
+                      <p className="text-xs font-bold text-white line-clamp-1">
+                        {post.title || (isCarousel ? `${post.photoUrls?.length || 1} items` : isPhoto ? 'Photo' : isAudio ? 'Voice Post' : 'Video')}
+                      </p>
                       <p className="text-[10px] text-slate-400 capitalize">{post.visibility || 'public'}</p>
                     </div>
                     {isOwner && (
@@ -955,6 +1193,274 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           </form>
         </div>
       )}
+
+      {/* Simple 3-Step Profile Gallery Upload Sheet (Preview -> Optional Caption -> Publish) */}
+      {quickStep !== 'closed' && (
+        <div
+          className="fixed inset-0 z-[90] bg-black/85 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={closeQuickFlow}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-slate-900 border border-pink-500/35 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+          >
+            {/* Header */}
+            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
+              <h3 className="text-sm font-black text-white">
+                {quickStep === 'preview'
+                  ? `Selected Media (${quickItems.length})`
+                  : 'Add Caption (Optional)'}
+              </h3>
+              <button
+                type="button"
+                disabled={quickUploading}
+                onClick={closeQuickFlow}
+                aria-label="Close upload"
+                className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-slate-200 disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-4 overflow-y-auto space-y-3 flex-1">
+              {quickStep === 'preview' ? (
+                <>
+                  <div className="grid grid-cols-3 gap-2">
+                    {quickItems.map((item, idx) => (
+                      <div
+                        key={item.id}
+                        className="relative aspect-square rounded-xl overflow-hidden bg-black border border-white/15"
+                      >
+                        {item.kind === 'video' ? (
+                          <video
+                            src={item.previewUrl}
+                            muted
+                            playsInline
+                            preload="metadata"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <img
+                            src={item.previewUrl}
+                            alt={`Selected media ${idx + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                        )}
+                        <span className="absolute top-1 left-1 min-w-[20px] h-5 px-1 rounded-md bg-black/75 text-[10px] font-black text-white flex items-center justify-center">
+                          {idx + 1}
+                        </span>
+                        {item.kind === 'video' && (
+                          <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded-md bg-black/75 text-[9px] font-black text-pink-300 inline-flex items-center gap-0.5">
+                            <Video className="w-2.5 h-2.5" /> Video
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveQuickItem(item.id)}
+                          aria-label={`Remove item ${idx + 1}`}
+                          className="absolute top-1 right-1 w-6 h-6 rounded-full bg-black/80 text-white flex items-center justify-center"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    {quickItems.length < 10 && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenQuickGallery(true)}
+                        className="flex-1 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white"
+                      >
+                        Add More
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleOpenQuickGallery(false)}
+                      className="flex-1 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-slate-200"
+                    >
+                      Change Selection
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-3">
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                    {quickItems.map((item, idx) => (
+                      <div
+                        key={item.id}
+                        className="relative w-16 h-16 shrink-0 rounded-xl overflow-hidden bg-black border border-white/15"
+                      >
+                        {item.kind === 'video' ? (
+                          <video
+                            src={item.previewUrl}
+                            muted
+                            playsInline
+                            preload="metadata"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <img
+                            src={item.previewUrl}
+                            alt={`Selected media ${idx + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  <textarea
+                    rows={3}
+                    maxLength={120}
+                    disabled={quickUploading}
+                    value={quickCaption}
+                    onChange={(e) => setQuickCaption(e.target.value)}
+                    placeholder="Write a caption (optional)"
+                    className="w-full rounded-2xl bg-slate-950 border border-white/15 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 resize-none focus:outline-none focus:border-[#ec0078]"
+                  />
+                  {quickUploading && (
+                    <div className="rounded-xl bg-white/5 border border-pink-500/30 p-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-pink-300">
+                        <span>Uploading &amp; publishing...</span>
+                        <span className="tabular-nums">{quickProgress}%</span>
+                      </div>
+                      <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-[#ec0078] transition-all duration-200"
+                          style={{ width: `${Math.max(4, quickProgress)}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {quickError && (
+                <div className="rounded-xl bg-rose-950/70 border border-rose-500/40 px-3 py-2 text-xs text-rose-200 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+                  <span>{quickError}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="px-4 py-3 border-t border-white/10 flex items-center gap-2">
+              {quickStep === 'preview' ? (
+                <button
+                  type="button"
+                  disabled={quickItems.length === 0}
+                  onClick={() => {
+                    soundService.playClick();
+                    setQuickError(null);
+                    setQuickStep('caption');
+                  }}
+                  className="w-full py-3 rounded-2xl bg-[#ec0078] hover:bg-pink-500 text-sm font-black text-white disabled:opacity-50"
+                >
+                  Next
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={quickUploading}
+                    onClick={() => {
+                      setQuickError(null);
+                      setQuickStep('preview');
+                    }}
+                    className="px-4 py-3 rounded-2xl bg-white/10 text-xs font-bold text-slate-200 disabled:opacity-50"
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    disabled={quickUploading || quickItems.length === 0}
+                    onClick={() => void handleQuickPublish()}
+                    className="flex-1 py-3 rounded-2xl bg-[#ec0078] hover:bg-pink-500 text-sm font-black text-white disabled:opacity-50 inline-flex items-center justify-center gap-2"
+                  >
+                    {quickUploading && <Loader2 className="w-4 h-4 animate-spin" />}
+                    <span>{quickUploading ? 'Publishing...' : 'Publish'}</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Post Media Preview Modal (Photo / Mixed Carousel / Video / Audio) */}
+      {viewingPost && (
+        <div
+          className="fixed inset-0 z-[95] bg-black/95 flex flex-col"
+          onClick={() => setViewingPost(null)}
+        >
+          <div
+            className="px-4 py-3 flex items-center justify-between border-b border-white/10"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="text-sm font-bold text-white truncate pr-3">
+              {viewingPost.title || viewingPost.creatorName || 'Post'}
+            </p>
+            <button
+              type="button"
+              onClick={() => setViewingPost(null)}
+              aria-label="Close preview"
+              className="w-9 h-9 rounded-full bg-white/10 text-white flex items-center justify-center"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div
+            className="flex-1 min-h-0 flex items-center justify-center p-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {viewingPost.mediaKind === 'audio' || viewingPost.videoType === 'audio' ? (
+              <div className="w-full max-w-sm rounded-2xl bg-slate-900 border border-white/15 p-6 space-y-4 text-center">
+                <Mic className="w-10 h-10 text-pink-400 mx-auto" />
+                <audio
+                  src={viewingPost.audioUrl || viewingPost.videoUrl}
+                  controls
+                  className="w-full"
+                />
+              </div>
+            ) : viewingPost.mediaKind === 'carousel' ||
+              viewingPost.videoType === 'carousel' ||
+              viewingPost.mediaKind === 'photo' ||
+              viewingPost.videoType === 'photo' ? (
+              <MediaPostCarousel
+                photoUrls={
+                  Array.isArray(viewingPost.photoUrls) && viewingPost.photoUrls.length > 0
+                    ? viewingPost.photoUrls
+                    : viewingPost.videoUrl
+                    ? [viewingPost.videoUrl]
+                    : []
+                }
+                alt={viewingPost.title || 'Post media'}
+              />
+            ) : (
+              <video
+                src={(viewingPost.videoUrl || '').replace(/#kind=video$/i, '')}
+                poster={viewingPost.thumbnail}
+                controls
+                playsInline
+                preload="metadata"
+                className="w-full h-full max-h-[82vh] object-contain bg-black"
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ONE Floating Pink "+" Button on Profile Page (Opens Actual Mobile Gallery) */}
+      <button
+        type="button"
+        onClick={() => handleOpenQuickGallery(false)}
+        aria-label="Upload from Gallery"
+        className="fixed bottom-20 right-4 z-30 w-14 h-14 rounded-full bg-[#ec0078] hover:bg-pink-500 text-white shadow-xl shadow-pink-600/40 flex items-center justify-center active:scale-95 transition-transform"
+      >
+        <Plus className="w-7 h-7 stroke-[2.6]" />
+      </button>
     </div>
   );
 };
