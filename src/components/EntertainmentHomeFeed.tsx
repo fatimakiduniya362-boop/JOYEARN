@@ -263,6 +263,7 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
   const touchPullStartYRef = useRef<number | null>(null);
   const watchSecondsByVideoRef = useRef<Record<string, number>>({});
   const rewardedIdsRef = useRef<Set<string>>(new Set());
+  const likingIdsRef = useRef<Set<string>>(new Set());
   const reelsGalleryInputRef = useRef<HTMLInputElement | null>(null);
   const [documentHidden, setDocumentHidden] = useState(
     typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false
@@ -719,36 +720,38 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
   };
 
   const handleToggleLike = async (vid: VlogItem) => {
+    if (likingIdsRef.current.has(vid.id)) return;
     const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'like videos');
     if (!authCheck.ok || !authCheck.user) {
       showToast(
-        authCheck.error || 'Unable to save like right now. Please check your connection and try again.'
+        authCheck.error || 'Please sign in to like posts.'
       );
       return;
     }
     const activeUid = authCheck.user.uid;
+    likingIdsRef.current.add(vid.id);
     soundService.playClick();
     light();
-    const baseCount = likeCounts[vid.id] ?? vid.likeCount ?? 0;
-    const res = await toggleVlogLike(vid.id, activeUid, {
-      allowCatalogFallback: true,
-      baseCount,
-    });
-    if (res.error) {
-      warning();
-      showToast(res.error);
-      return;
-    }
-    setLikedIds((prev) => {
-      const next = new Set(prev);
-      if (res.liked) next.add(vid.id);
-      else next.delete(vid.id);
-      return next;
-    });
-    setLikeCounts((prev) => ({ ...prev, [vid.id]: res.likeCount }));
-    if (res.liked) {
-      recordUserCategoryInterest(uid, inferEntertainmentCategory(vid) || vid.category, 3);
-      setInterestWeights(loadUserInterestWeights(uid));
+    try {
+      const res = await toggleVlogLike(vid.id, activeUid);
+      if (res.error) {
+        warning();
+        showToast(res.error);
+        return;
+      }
+      setLikedIds((prev) => {
+        const next = new Set(prev);
+        if (res.liked) next.add(vid.id);
+        else next.delete(vid.id);
+        return next;
+      });
+      setLikeCounts((prev) => ({ ...prev, [vid.id]: res.likeCount }));
+      if (res.liked) {
+        recordUserCategoryInterest(uid, inferEntertainmentCategory(vid) || vid.category, 3);
+        setInterestWeights(loadUserInterestWeights(uid));
+      }
+    } finally {
+      likingIdsRef.current.delete(vid.id);
     }
   };
 
@@ -807,6 +810,7 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
   const handleShare = async (vid: VlogItem) => {
     soundService.playClick();
     const shareUrl = `${window.location.origin}/?vlog=${encodeURIComponent(vid.id)}`;
+    let shared = false;
     try {
       if (navigator.share) {
         await navigator.share({
@@ -814,13 +818,18 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
           text: `Watch "${vid.title}" on JoyEarn!`,
           url: shareUrl,
         });
+        shared = true;
       } else if (navigator.clipboard) {
         await navigator.clipboard.writeText(shareUrl);
+        shared = true;
       }
     } catch {}
+    if (!shared) return;
     const nextShareCount = await incrementVlogShare(vid.id);
-    setShareCounts((prev) => ({ ...prev, [vid.id]: nextShareCount }));
-    showToast('Video link copied to share!');
+    if (typeof nextShareCount === 'number') {
+      setShareCounts((prev) => ({ ...prev, [vid.id]: nextShareCount }));
+    }
+    showToast('Link ready to share.');
   };
 
   const handleSendGift = (gift: (typeof GIFT_ITEMS)[number]) => {
@@ -845,17 +854,30 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
       const res = await getVlogComments(vid.id, currentUser?.uid, vid);
       setCommentsMeta(res);
       setCommentsList(res.comments);
+      const nextLikeState: Record<string, { liked: boolean; count: number }> = {};
+      res.comments.forEach((c) => {
+        nextLikeState[c.id] = {
+          liked: Boolean(c.likedByMe),
+          count: Math.max(0, Number(c.likeCount || 0)),
+        };
+      });
+      setCommentLikesMap(nextLikeState);
+      if (res.canView && !res.deniedMessage) {
+        setFeedVideos((prev) =>
+          prev.map((v) => (v.id === vid.id ? { ...v, commentCount: res.totalCount } : v))
+        );
+      }
     } finally {
       setLoadingComments(false);
     }
   };
 
   const handleSubmitComment = async () => {
-    if (!commentVlog) return;
+    if (!commentVlog || submittingComment) return;
     const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'comment');
     if (!authCheck.ok || !authCheck.user) {
       setCommentError(
-        authCheck.error || 'Unable to post comment right now. Please check your connection and try again.'
+        authCheck.error || 'Please sign in to post a comment.'
       );
       return;
     }
@@ -878,11 +900,19 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
         return;
       }
       setCommentsList((prev) => [res.comment!, ...prev]);
+      setCommentLikesMap((prev) => ({
+        ...prev,
+        [res.comment!.id]: { liked: false, count: Math.max(0, Number(res.comment!.likeCount || 0)) },
+      }));
       setCommentInput('');
       setReplyParent(null);
-      setFeedVideos((prev) =>
-        prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: res.commentCount } : v))
-      );
+      if (typeof res.commentCount === 'number') {
+        const confirmed = res.commentCount;
+        setCommentsMeta((prev) => (prev ? { ...prev, totalCount: confirmed } : prev));
+        setFeedVideos((prev) =>
+          prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: confirmed } : v))
+        );
+      }
       success();
     } finally {
       setSubmittingComment(false);
@@ -891,7 +921,16 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
 
   const handleLikeComment = async (c: ReelComment) => {
     if (!commentVlog) return;
-    const res = await toggleCommentLike(commentVlog.id, c.id, currentUser?.uid);
+    const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'like comments');
+    if (!authCheck.ok || !authCheck.user) {
+      showToast(authCheck.error || 'Please sign in to like comments.');
+      return;
+    }
+    const res = await toggleCommentLike(commentVlog.id, c.id, authCheck.user.uid);
+    if (res.error) {
+      showToast(res.error);
+      return;
+    }
     setCommentLikesMap((prev) => ({
       ...prev,
       [c.id]: { liked: res.liked, count: res.likeCount },
@@ -905,8 +944,17 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
       commentId,
       requesterUid: currentUser.uid,
     });
-    if (res.success) {
-      setCommentsList((prev) => prev.filter((c) => c.id !== commentId));
+    if (!res.success) {
+      setCommentError(res.error || 'Could not delete comment.');
+      return;
+    }
+    setCommentsList((prev) => prev.filter((c) => c.id !== commentId));
+    if (typeof res.commentCount === 'number') {
+      const confirmed = res.commentCount;
+      setCommentsMeta((prev) => (prev ? { ...prev, totalCount: confirmed } : prev));
+      setFeedVideos((prev) =>
+        prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: confirmed } : v))
+      );
     }
   };
 

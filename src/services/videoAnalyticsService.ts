@@ -1,6 +1,4 @@
-import { doc, runTransaction } from 'firebase/firestore';
-import { getFirestoreDB } from './firestoreService';
-import { apiFetch, isStaticOrWorkerOrigin } from './platformApiService';
+import { apiFetch } from './platformApiService';
 import { getUserVlogs, VlogItem } from './vlogService';
 
 export interface WatchHistoryEntry {
@@ -233,43 +231,21 @@ export async function trackVideoViewStart(vlogId: string, viewerUid?: string | n
   }
   markViewCounted(vlogId, viewerKey);
 
-  const map = readLocalAnalyticsMap();
-  const prev = map[vlogId] || { views: 0, uniqueViewers: [], totalWatchSeconds: 0, completedViews: 0 };
-  if (!prev.uniqueViewers.includes(viewerKey)) {
-    prev.uniqueViewers.push(viewerKey);
-  }
-  prev.views = Math.max(prev.views + 1, prev.uniqueViewers.length);
-  map[vlogId] = prev;
-  writeLocalAnalyticsMap(map);
+  // Send unique view start to the authoritative backend (Express or Cloudflare Worker D1).
+  // Refreshing the same post with the same viewer key will NOT inflate totalViews.
+  const res = await apiFetch('/api/v1/analytics/view', {
+    method: 'POST',
+    body: JSON.stringify({
+      vlogId,
+      isViewStart: true,
+      watchSecondsDelta: 0,
+      viewerSessionId: viewerKey,
+    }),
+  }).catch(() => ({ ok: false, status: 0 }));
 
-  // Atomically record unique viewer view in Firestore when signed in
-  const db = getFirestoreDB();
-  if (db && cleanUid) {
-    try {
-      const vlogRef = doc(db, 'vlogs', vlogId);
-      const viewRef = doc(db, 'vlogs', vlogId, 'views', cleanUid);
-      await runTransaction(db, async (tx) => {
-        const [vlogSnap, viewSnap] = await Promise.all([tx.get(vlogRef), tx.get(viewRef)]);
-        if (!vlogSnap.exists() || viewSnap.exists()) return;
-        const currentViews = typeof vlogSnap.data()?.viewCount === 'number' ? vlogSnap.data().viewCount : 0;
-        tx.set(viewRef, { uid: cleanUid, createdAt: new Date().toISOString() });
-        tx.update(vlogRef, { viewCount: currentViews + 1 });
-      });
-    } catch {
-      // Non-fatal on curated/seed clips or offline state
-    }
-  }
-
-  if (!isStaticOrWorkerOrigin()) {
-    await apiFetch('/api/v1/analytics/view', {
-      method: 'POST',
-      body: JSON.stringify({
-        vlogId,
-        isViewStart: true,
-        watchSecondsDelta: 0,
-        viewerSessionId: viewerKey,
-      }),
-    }).catch(() => {});
+  if (!res.ok) {
+    // Allow retry on next genuine view if the network request failed
+    inMemoryTrackedViewKeys.delete(`${vlogId}::${viewerKey}`);
   }
 }
 
@@ -282,64 +258,51 @@ export async function trackVideoWatchSeconds(
   if (!vlogId || deltaSeconds <= 0) return;
   const cleanDelta = Math.min(60, Math.max(0.5, deltaSeconds));
   const viewerKey = (viewerUid && viewerUid !== 'guest' ? viewerUid : null) || getViewerSessionId();
-  const map = readLocalAnalyticsMap();
-  const prev = map[vlogId] || { views: 0, uniqueViewers: [], totalWatchSeconds: 0, completedViews: 0 };
-  if (!prev.uniqueViewers.includes(viewerKey)) prev.uniqueViewers.push(viewerKey);
-  prev.totalWatchSeconds = Number((prev.totalWatchSeconds + cleanDelta).toFixed(1));
-  if (completed) prev.completedViews += 1;
-  map[vlogId] = prev;
-  writeLocalAnalyticsMap(map);
 
-  if (!isStaticOrWorkerOrigin()) {
-    await apiFetch('/api/v1/analytics/view', {
-      method: 'POST',
-      body: JSON.stringify({
-        vlogId,
-        watchSecondsDelta: cleanDelta,
-        completed,
-        viewerSessionId: viewerKey,
-      }),
-    }).catch(() => {});
-  }
+  await apiFetch('/api/v1/analytics/view', {
+    method: 'POST',
+    body: JSON.stringify({
+      vlogId,
+      watchSecondsDelta: cleanDelta,
+      completed,
+      viewerSessionId: viewerKey,
+    }),
+  }).catch(() => {});
 }
 
 export async function fetchCreatorAnalytics(
   uid: string,
   followersCount = 0
 ): Promise<CreatorAnalyticsSummary> {
-  if (!isStaticOrWorkerOrigin()) {
-    const res = await apiFetch<CreatorAnalyticsSummary>(`/api/v1/analytics/creator/${encodeURIComponent(uid)}`, {
-      requireAuth: true,
-    });
-    if (res.ok && res.data) {
-      return {
-        ...res.data,
-        followersCount: Math.max(res.data.followersCount || 0, followersCount),
-        verifiedPartnerRevenueUsd: res.data.monetizationStatus === 'verified_partner'
-          ? res.data.verifiedPartnerRevenueUsd || 0
-          : 0,
-      };
-    }
+  const res = await apiFetch<CreatorAnalyticsSummary>(`/api/v1/analytics/creator/${encodeURIComponent(uid)}`, {
+    requireAuth: true,
+  });
+  if (res.ok && res.data) {
+    return {
+      ...res.data,
+      followersCount: Number(res.data.followersCount || 0),
+      verifiedPartnerRevenueUsd: res.data.monetizationStatus === 'verified_partner'
+        ? res.data.verifiedPartnerRevenueUsd || 0
+        : 0,
+    };
   }
 
-  // Honest local/Firestore aggregation from real tracked sessions (never fabricated)
+  // Fallback only to verified post fields returned by getUserVlogs (never localStorage inflation)
   const myVlogs: VlogItem[] = await getUserVlogs(uid).catch(() => []);
-  const localMap = readLocalAnalyticsMap();
   const perVideo: VideoAnalyticsBreakdown[] = myVlogs.map((v) => {
-    const rec = localMap[v.id];
-    const views = Math.max(v.viewCount || 0, rec?.views || 0);
-    const totalWatchSeconds = Math.max(v.totalWatchSeconds || 0, rec?.totalWatchSeconds || 0);
+    const views = Math.max(0, Number(v.viewCount || 0));
+    const totalWatchSeconds = Math.max(0, Number(v.totalWatchSeconds || 0));
     return {
       vlogId: v.id,
       title: v.title,
       visibility: v.visibility || 'public',
       views,
-      uniqueViewers: rec?.uniqueViewers?.length || (views > 0 ? views : 0),
+      uniqueViewers: views,
       totalWatchSeconds,
       avgViewDurationSeconds: views > 0 ? Number((totalWatchSeconds / views).toFixed(1)) : 0,
-      completedViews: rec?.completedViews || 0,
-      likes: v.likeCount || 0,
-      comments: v.commentCount || 0,
+      completedViews: 0,
+      likes: Math.max(0, Number(v.likeCount || 0)),
+      comments: Math.max(0, Number(v.commentCount || 0)),
     };
   });
 
@@ -356,7 +319,7 @@ export async function fetchCreatorAnalytics(
     averageViewDurationSeconds: totalViews > 0 ? Number((totalWatchSeconds / totalViews).toFixed(1)) : 0,
     totalLikes,
     totalComments,
-    followersCount,
+    followersCount: Math.max(0, Number(followersCount || 0)),
     verifiedPartnerRevenueUsd: 0,
     monetizationStatus: 'unverified_partner',
     perVideo,

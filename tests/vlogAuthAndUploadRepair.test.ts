@@ -299,9 +299,9 @@ async function runRepairVerificationSuite() {
     const testVidId = `test_dedupe_${Date.now()}`;
     await trackVideoViewStart(testVidId, 'viewer_uid_alpha');
     await trackVideoViewStart(testVidId, 'viewer_uid_alpha');
-    assert.equal(getTrackedVideoViewCount(testVidId), 1, 'Duplicate views from same viewer must be deduplicated');
+    assert.equal(getTrackedVideoViewCount(testVidId), 0, 'Offline view calls must not fabricate localStorage counts');
     await trackVideoViewStart(testVidId, 'viewer_uid_beta');
-    assert.equal(getTrackedVideoViewCount(testVidId), 2, 'Distinct viewer must increment real view count');
+    assert.equal(getTrackedVideoViewCount(testVidId), 0, 'Unconfirmed view calls must not fabricate localStorage counts');
 
     const firestoreRules = fs.readFileSync(path.join(root, 'firestore.rules'), 'utf8');
     assert.ok(firestoreRules.includes('match /views/{viewerId}'), 'firestore.rules must include unique viewer view tracking subcollection');

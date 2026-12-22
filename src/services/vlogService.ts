@@ -1189,158 +1189,99 @@ function updateLocalMirrorLikeCount(vlogId: string, likeCount: number): void {
   } catch {}
 }
 
+const inFlightLikeRequests = new Map<
+  string,
+  Promise<{ liked: boolean; likeCount: number; error?: string }>
+>();
+
+function humanizeEngagementError(raw?: string, fallback = 'Could not save your action. Please try again.'): string {
+  const msg = String(raw || '').trim();
+  if (!msg) return fallback;
+  const lower = msg.toLowerCase();
+  if (
+    lower.includes('d1_not_bound') ||
+    lower.includes('r2_not_bound') ||
+    lower.includes('sqlite') ||
+    lower.includes('stack') ||
+    lower.includes('internal_error') ||
+    lower.includes('api route not found') ||
+    lower.includes('service unavailable') ||
+    lower.includes('database')
+  ) {
+    return fallback;
+  }
+  return msg;
+}
+
 /**
  * REAL SYNCHRONIZED LIKE / UNLIKE:
- * Uses Firestore transaction on `/vlogs/{vlogId}/likes/{uid}` + `/vlogs/{vlogId}` when present,
- * and seamlessly uses atomic Express server persistence for Express/curated/catalog videos so likes
- * persist across refresh and sync across accounts without silent failures.
+ * Uses the backend API (`POST /api/v1/vlogs/:vlogId/like`) as the single authoritative source.
+ * Deduplicates rapid concurrent clicks per user+post, never sends trusted client counts,
+ * and never fabricates local likes when the backend request fails.
  */
 export async function toggleVlogLike(
   vlogId: string,
   uid: string,
-  options?: { allowCatalogFallback?: boolean; baseCount?: number }
+  _options?: { allowCatalogFallback?: boolean; baseCount?: number }
 ): Promise<{ liked: boolean; likeCount: number; error?: string }> {
+  if (!vlogId) {
+    return { liked: false, likeCount: 0, error: 'Post not found.' };
+  }
   if (!uid || uid === 'guest') {
-    return { liked: false, likeCount: 0, error: 'Unable to verify guest session to save like right now.' };
+    return { liked: false, likeCount: 0, error: 'Please sign in to like posts.' };
   }
 
-  const db = getFirestoreDB();
-  let firestoreMissingOrUnavailable = !db;
-  let firestoreErrMessage: string | undefined;
+  const key = `${uid}:${vlogId}`;
+  const existing = inFlightLikeRequests.get(key);
+  if (existing) {
+    return existing;
+  }
 
-  if (db) {
-    const vlogRef = doc(db, 'vlogs', vlogId);
-    const likeRef = doc(db, 'vlogs', vlogId, 'likes', uid);
+  const promise = (async () => {
+    const serverRes = await apiFetch<{ liked: boolean; likeCount: number; error?: string }>(
+      `/api/v1/vlogs/${encodeURIComponent(vlogId)}/like`,
+      {
+        method: 'POST',
+        requireAuth: true,
+        body: JSON.stringify({}),
+      }
+    );
 
-    try {
-      const result = await withVlogFirestoreTimeout(
-        runTransaction(db, async (tx) => {
-          const [vlogSnap, likeSnap] = await Promise.all([tx.get(vlogRef), tx.get(likeRef)]);
-          if (!vlogSnap.exists()) {
-            const missingErr = new Error('NOT_FOUND_IN_FIRESTORE');
-            (missingErr as any).code = 'vlog-not-found';
-            throw missingErr;
-          }
-          const currentLikes = typeof vlogSnap.data()?.likeCount === 'number' ? vlogSnap.data().likeCount : 0;
-
-          if (likeSnap.exists()) {
-            const nextCount = Math.max(0, currentLikes - 1);
-            tx.delete(likeRef);
-            tx.update(vlogRef, { likeCount: nextCount });
-            return { liked: false, likeCount: nextCount };
-          } else {
-            const nextCount = currentLikes + 1;
-            tx.set(likeRef, {
-              uid,
-              createdAt: new Date().toISOString(),
-            });
-            tx.update(vlogRef, { likeCount: nextCount });
-            return { liked: true, likeCount: nextCount };
-          }
-        }),
-        'toggle_vlog_like',
-        3500
-      );
-
-      // Keep local mirror and cache fresh
-      updateLocalMirrorLikeCount(vlogId, result.likeCount);
+    if (serverRes.ok && serverRes.data && typeof serverRes.data.liked === 'boolean') {
+      const confirmedCount = Math.max(0, Number(serverRes.data.likeCount || 0));
+      updateLocalMirrorLikeCount(vlogId, confirmedCount);
       if (typeof window !== 'undefined') {
         localStorage.removeItem(FEED_CACHE_KEY);
         localStorage.removeItem(FEED_CACHE_TIME_KEY);
       }
-
-      // Sync like toggle directly to Cloudflare D1 API
-      if (true) {
-        void apiFetch(`/api/v1/vlogs/${encodeURIComponent(vlogId)}/like`, {
-          method: 'POST',
-          requireAuth: true,
-          body: JSON.stringify({ allowCatalog: true, baseCount: result.likeCount }),
-        }).catch(() => {});
-      }
-
-      return result;
-    } catch (err: any) {
-      if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
-      firestoreMissingOrUnavailable = true;
-      firestoreErrMessage =
-        err?.message && err.message !== 'NOT_FOUND_IN_FIRESTORE' ? err.message : undefined;
-    }
-  }
-
-  // Fallback for Express-hosted vlogs, curated seed vlogs, and Watch catalog videos
-  if (firestoreMissingOrUnavailable) {
-    const mirrorMatch = getLocalMirrorVlogs().find((v) => v.id === vlogId);
-    if (true) {
-      const serverRes = await apiFetch<{ liked: boolean; likeCount: number }>(
-        `/api/v1/vlogs/${encodeURIComponent(vlogId)}/like`,
-        {
-          method: 'POST',
-          requireAuth: true,
-          body: JSON.stringify({
-            allowCatalog: options?.allowCatalogFallback ?? true,
-            baseCount: options?.baseCount ?? mirrorMatch?.likeCount ?? 0,
-          }),
-        }
-      );
-
-      if (serverRes.ok && serverRes.data) {
-        updateLocalMirrorLikeCount(vlogId, serverRes.data.likeCount);
-        if (typeof window !== 'undefined') {
-          localStorage.removeItem(FEED_CACHE_KEY);
-          localStorage.removeItem(FEED_CACHE_TIME_KEY);
-        }
-        return {
-          liked: Boolean(serverRes.data.liked),
-          likeCount: Number(serverRes.data.likeCount || 0),
-        };
-      }
-
-      if (serverRes.status > 0 && !options?.allowCatalogFallback) {
-        return {
-          liked: false,
-          likeCount: 0,
-          error: serverRes.error || firestoreErrMessage || 'Could not update like right now. Please try again.',
-        };
-      }
-    }
-
-    if (options?.allowCatalogFallback ?? true) {
-      const baseItem: VlogItem =
-        mirrorMatch ||
-        ({
-          id: vlogId,
-          uid: 'system_curated',
-          creatorName: 'JoyEarn',
-          title: 'Video',
-          description: '',
-          category: 'other',
-          thumbnail: '',
-          status: 'approved',
-          reportCount: 0,
-          likeCount: options?.baseCount ?? 0,
-          createdAt: new Date().toISOString(),
-        } as VlogItem);
-      const localRes = toggleReelLike(baseItem, uid);
-      updateLocalMirrorLikeCount(vlogId, localRes.count);
-      return { liked: localRes.liked, likeCount: localRes.count };
+      return {
+        liked: serverRes.data.liked,
+        likeCount: confirmedCount,
+      };
     }
 
     return {
       liked: false,
       likeCount: 0,
-      error: firestoreErrMessage || 'Could not update like right now. Please try again.',
+      error: humanizeEngagementError(
+        serverRes.error,
+        'Could not update like right now. Please try again.'
+      ),
     };
-  }
+  })();
 
-  return {
-    liked: false,
-    likeCount: 0,
-    error: firestoreErrMessage || 'Could not update like right now.',
-  };
+  inFlightLikeRequests.set(key, promise);
+  try {
+    return await promise;
+  } finally {
+    if (inFlightLikeRequests.get(key) === promise) {
+      inFlightLikeRequests.delete(key);
+    }
+  }
 }
 
 /**
- * Fetches authoritative server + Firestore like counts and the signed-in user's liked IDs.
+ * Fetches authoritative backend like counts and the signed-in user's liked IDs.
  */
 export async function fetchVlogLikeCounts(
   vlogIds: string[],
@@ -1351,34 +1292,10 @@ export async function fetchVlogLikeCounts(
   const cleanIds = Array.from(new Set(vlogIds.filter(Boolean))).slice(0, 80);
   if (cleanIds.length === 0) return { likedIds, counts };
 
-  const db = getFirestoreDB();
   const isSignedIn = Boolean(uid && uid !== 'guest');
-
-  const [serverRes] = await Promise.all([
-    true
-      ? apiFetch<{ likedIds: string[]; counts: Record<string, number> }>(
-          `/api/v1/vlogs/likes?ids=${encodeURIComponent(cleanIds.join(','))}`
-        )
-      : Promise.resolve({ ok: false, status: 0 as number, data: undefined }),
-    db && isSignedIn
-      ? Promise.all(
-          cleanIds.slice(0, 50).map(async (vlogId) => {
-            try {
-              const snap = await withVlogFirestoreTimeout(
-                getDoc(doc(db, 'vlogs', vlogId, 'likes', uid!)),
-                'user_like_probe',
-                2000
-              );
-              if (snap.exists()) {
-                likedIds.add(vlogId);
-              }
-            } catch {
-              // Ignore individual offline/seed misses
-            }
-          })
-        )
-      : Promise.resolve(),
-  ]);
+  const serverRes = await apiFetch<{ likedIds: string[]; counts: Record<string, number> }>(
+    `/api/v1/vlogs/likes?ids=${encodeURIComponent(cleanIds.join(','))}`
+  );
 
   if (serverRes.ok && serverRes.data) {
     if (isSignedIn && Array.isArray(serverRes.data.likedIds)) {
@@ -1387,7 +1304,7 @@ export async function fetchVlogLikeCounts(
     if (serverRes.data.counts && typeof serverRes.data.counts === 'object') {
       Object.entries(serverRes.data.counts).forEach(([id, count]) => {
         if (typeof count === 'number' && Number.isFinite(count)) {
-          counts[id] = Math.max(0, count);
+          counts[id] = Math.max(0, Math.floor(count));
         }
       });
     }
@@ -1997,7 +1914,9 @@ export interface ReelComment {
   mentions?: string[];
   likedBy?: string[];
   likeCount?: number;
+  likedByMe?: boolean;
   createdAt: string;
+  updatedAt?: string;
   reportCount?: number;
 }
 
@@ -2133,112 +2052,84 @@ export function toggleReelSave(vlogId: string, uid?: string | null): boolean {
   return nextSaved;
 }
 
+const inFlightCommentKeys = new Set<string>();
+
 /**
- * Fetches comments from Firestore `/vlogs/{vlogId}/comments` with strict
- * commentPrivacy enforcement:
- * - Private comments are ONLY readable by the vlog owner.
- * - Non-owners receive `{ privacy: 'private', canView: false, canPost: false, comments: [] }`
- *   with a clear `"Comments are private for this vlog."` message.
+ * Fetches real persisted comments directly from the backend API.
+ * Enforces commentPrivacy on the server and never injects fake/placeholder comments.
  */
 export async function getVlogComments(
   vlogId: string,
-  requesterUid?: string | null,
+  _requesterUid?: string | null,
   vlogHint?: VlogItem | null
 ): Promise<VlogCommentsFetchResult> {
-  const safeUid = requesterUid && requesterUid !== 'guest' ? requesterUid : '';
-  const db = getFirestoreDB();
+  const ownerUid = vlogHint?.uid || '';
+  const fallbackPrivacy: 'public' | 'private' =
+    vlogHint?.commentPrivacy === 'private' ? 'private' : 'public';
 
-  let freshVlog: VlogItem | null = vlogHint ? normalizeVlogDoc(vlogHint, vlogId) : null;
-  let existsInFirestore = false;
-
-  if (db) {
-    try {
-      const vlogSnap = await withVlogFirestoreTimeout(getDoc(doc(db, 'vlogs', vlogId)), 'get_comments_vlog');
-      if (vlogSnap.exists()) {
-        existsInFirestore = true;
-        freshVlog = normalizeVlogDoc(vlogSnap.data() as Partial<VlogItem>, vlogSnap.id);
-      }
-    } catch {
-      // Fall back to vlogHint or local mirror
-    }
+  if (!vlogId) {
+    return {
+      privacy: fallbackPrivacy,
+      canView: true,
+      canPost: false,
+      comments: [],
+      ownerUid,
+      totalCount: 0,
+    };
   }
 
-  if (!freshVlog) {
-    const mirrorMatch = getLocalMirrorVlogs().find((v) => v.id === vlogId);
-    if (mirrorMatch) freshVlog = normalizeVlogDoc(mirrorMatch, mirrorMatch.id);
+  const res = await apiFetch<{
+    privacy?: 'public' | 'private';
+    canView?: boolean;
+    canPost?: boolean;
+    comments?: ReelComment[];
+    totalCount?: number;
+    error?: string;
+  }>(`/api/v1/vlogs/${encodeURIComponent(vlogId)}/comments`);
+
+  if (res.ok && res.data) {
+    const list = Array.isArray(res.data.comments) ? res.data.comments : [];
+    const totalCount =
+      typeof res.data.totalCount === 'number' && Number.isFinite(res.data.totalCount)
+        ? Math.max(0, Math.floor(res.data.totalCount))
+        : list.length;
+    return {
+      privacy: res.data.privacy === 'private' ? 'private' : 'public',
+      canView: res.data.canView !== false,
+      canPost: res.data.canPost !== false,
+      comments: list,
+      ownerUid,
+      totalCount,
+      deniedMessage: res.data.canView === false ? 'Comments are private for this vlog.' : undefined,
+    };
   }
 
-  const ownerUid = freshVlog?.uid || '';
-  const privacy: 'public' | 'private' =
-    freshVlog?.commentPrivacy === 'private' ? 'private' : 'public';
-  const isOwner = Boolean(safeUid && ownerUid && safeUid === ownerUid);
-
-  if (privacy === 'private' && !isOwner) {
+  if (res.status === 403) {
     return {
       privacy: 'private',
       canView: false,
       canPost: false,
       comments: [],
       ownerUid,
-      totalCount: freshVlog?.commentCount || 0,
+      totalCount: 0,
       deniedMessage: 'Comments are private for this vlog.',
     };
   }
 
-  let comments: ReelComment[] = [];
-  if (db && existsInFirestore) {
-    try {
-      let snap;
-      try {
-        snap = await getDocs(
-          query(
-            collection(db, 'vlogs', vlogId, 'comments'),
-            orderBy('createdAt', 'desc'),
-            limit(60)
-          )
-        );
-      } catch {
-        snap = await getDocs(query(collection(db, 'vlogs', vlogId, 'comments'), limit(60)));
-      }
-      snap.forEach((d) => {
-        const data = d.data() as ReelComment;
-        if ((data.reportCount || 0) < 3) {
-          comments.push({ ...data, id: d.id, vlogId });
-        }
-      });
-      comments.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-    } catch (err: any) {
-      if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
-    }
-  }
-
-  // Merge curated/local comments only when viewing non-Firestore catalog/seed videos
-  if (!existsInFirestore) {
-    const localComments = getReelComments(vlogId);
-    const seen = new Set(comments.map((c) => c.id));
-    comments = [...comments, ...localComments.filter((c) => !seen.has(c.id))];
-  }
-
-  const effectiveCount =
-    existsInFirestore && comments.length > 0
-      ? Math.max(comments.length, freshVlog?.commentCount || 0)
-      : Math.max(comments.length, freshVlog?.commentCount || 0);
-
   return {
-    privacy,
+    privacy: fallbackPrivacy,
     canView: true,
-    canPost: privacy === 'public' || isOwner,
-    comments,
+    canPost: false,
+    comments: [],
     ownerUid,
-    totalCount: effectiveCount,
+    totalCount: 0,
+    deniedMessage: humanizeEngagementError(res.error, 'Could not load comments right now.'),
   };
 }
 
 /**
- * Adds a comment to Firestore `/vlogs/{vlogId}/comments/{commentId}` and
- * atomically updates `commentCount` on `/vlogs/{vlogId}`.
- * Enforces: signed-in user, non-empty text, safety check, spam/duplicate dedupe,
- * and strict server+client check that non-owners cannot post when commentPrivacy === 'private'.
+ * Adds a real comment on the backend API (`POST /api/v1/vlogs/:vlogId/comments`).
+ * Prevents duplicate submissions and updates commentCount ONLY after backend confirmation.
  */
 export async function addVlogComment(params: {
   vlogId: string;
@@ -2249,9 +2140,9 @@ export async function addVlogComment(params: {
   parentId?: string;
   vlogHint?: VlogItem | null;
 }): Promise<{ success: boolean; comment?: ReelComment; commentCount?: number; error?: string }> {
-  const { vlogId, uid, authorName, authorPhotoURL, text, parentId, vlogHint } = params;
+  const { vlogId, uid, authorName, authorPhotoURL, text, parentId } = params;
   if (!uid || uid === 'guest') {
-    return { success: false, error: 'Unable to verify guest session to post comment right now.' };
+    return { success: false, error: 'Please sign in to post a comment.' };
   }
 
   const cleanText = (text || '').trim().slice(0, 400);
@@ -2269,6 +2160,9 @@ export async function addVlogComment(params: {
   }
 
   const dedupeKey = `${uid}:${vlogId}`;
+  if (inFlightCommentKeys.has(dedupeKey)) {
+    return { success: false, error: 'Please wait while your comment is being posted.' };
+  }
   const lastPost = recentCommentSubmissionCache.get(dedupeKey);
   const nowMs = Date.now();
   if (lastPost) {
@@ -2280,120 +2174,98 @@ export async function addVlogComment(params: {
     }
   }
 
-  const mentions = Array.from(
-    new Set((cleanText.match(/@([a-zA-Z0-9_.-]{2,40})/g) || []).map((m) => m.slice(1).toLowerCase()))
-  );
-
-  const commentId = `c_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const newComment: ReelComment = {
-    id: commentId,
-    vlogId,
-    uid,
-    authorName: (authorName || 'JoyEarn Learner').trim().slice(0, 80) || 'JoyEarn Learner',
-    authorPhotoURL: (authorPhotoURL || '').slice(0, 500),
-    text: cleanText,
-    ...(parentId ? { parentId } : {}),
-    ...(mentions.length > 0 ? { mentions } : {}),
-    createdAt: new Date().toISOString(),
-    reportCount: 0,
-  };
-
-  // Sync comment directly to Cloudflare D1 API (enqueues Queue notification)
-  if (true) {
-    await apiFetch(`/api/v1/vlogs/${encodeURIComponent(vlogId)}/comments`, {
+  inFlightCommentKeys.add(dedupeKey);
+  try {
+    const res = await apiFetch<{
+      comment?: ReelComment;
+      commentCount?: number;
+      error?: string;
+    }>(`/api/v1/vlogs/${encodeURIComponent(vlogId)}/comments`, {
       method: 'POST',
       requireAuth: true,
       body: JSON.stringify({
         text: cleanText,
         parentId,
-        authorName: newComment.authorName,
-        authorPhotoURL: newComment.authorPhotoURL,
+        authorName: (authorName || 'JoyEarn Learner').trim().slice(0, 80) || 'JoyEarn Learner',
+        authorPhotoURL: (authorPhotoURL || '').slice(0, 500),
       }),
-    }).catch(() => {});
-  }
+    });
 
-  const db = getFirestoreDB();
-  let persistedToFirestore = false;
-  let nextCommentCount: number | undefined;
-
-  if (db) {
-    try {
-      const vlogRef = doc(db, 'vlogs', vlogId);
-      const commentRef = doc(db, 'vlogs', vlogId, 'comments', commentId);
-      let vlogSnapPre: any = null;
-      try {
-        vlogSnapPre = await withVlogFirestoreTimeout(getDoc(vlogRef), 'add_comment_probe');
-      } catch (probeErr: any) {
-        const msg = String(probeErr?.message || '');
-        if (
-          !msg.includes('Permission denied on the service') &&
-          !msg.startsWith('firestore_timeout:') &&
-          probeErr?.code !== 'unavailable'
-        ) {
-          throw probeErr;
-        }
-      }
-
-      if (vlogSnapPre && vlogSnapPre.exists()) {
-        const txResult = await runTransaction(db, async (tx) => {
-          const vSnap = await tx.get(vlogRef);
-          if (!vSnap.exists()) {
-            throw new Error('This vlog is no longer available.');
-          }
-          const vData = vSnap.data() as VlogItem;
-          const isOwner = vData.uid === uid;
-          if (vData.commentPrivacy === 'private' && !isOwner) {
-            throw new Error('Comments are private for this vlog.');
-          }
-          const currentCount = typeof vData.commentCount === 'number' ? vData.commentCount : 0;
-          const updatedCount = currentCount + 1;
-          tx.set(commentRef, {
-            ...newComment,
-            createdAtServer: serverTimestamp(),
-          });
-          tx.update(vlogRef, { commentCount: updatedCount });
-          return { updatedCount };
-        });
-        persistedToFirestore = true;
-        nextCommentCount = txResult.updatedCount;
-      }
-    } catch (err: any) {
-      if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
+    if (!res.ok || !res.data?.comment) {
       return {
         success: false,
-        error: err?.message || 'Could not post comment right now.',
+        error: humanizeEngagementError(res.error, 'Could not post comment right now. Please try again.'),
       };
     }
-  }
 
-  if (!persistedToFirestore) {
-    // Seed / curated catalog video or local-mirror test mode when Firestore doc is absent
-    const mirrorMatch = getLocalMirrorVlogs().find((v) => v.id === vlogId);
-    const effectivePrivacy = mirrorMatch?.commentPrivacy ?? vlogHint?.commentPrivacy ?? 'public';
-    const effectiveOwnerUid = mirrorMatch?.uid ?? vlogHint?.uid ?? '';
-    if (effectivePrivacy === 'private' && effectiveOwnerUid !== uid) {
-      return { success: false, error: 'Comments are private for this vlog.' };
+    const confirmedCount =
+      typeof res.data.commentCount === 'number' && Number.isFinite(res.data.commentCount)
+        ? Math.max(0, Math.floor(res.data.commentCount))
+        : undefined;
+
+    recentCommentSubmissionCache.set(dedupeKey, { text: cleanText, atMs: nowMs });
+    if (typeof confirmedCount === 'number') {
+      updateMirrorCommentCount(vlogId, 0, confirmedCount);
     }
-    const map = readLocalCommentsMap();
-    const existing = Array.isArray(map[vlogId]) ? map[vlogId] : [];
-    map[vlogId] = [newComment, ...existing].slice(0, 80);
-    writeLocalCommentsMap(map);
-    nextCommentCount = ((mirrorMatch?.commentCount ?? vlogHint?.commentCount) || 0) + 1;
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem(FEED_CACHE_KEY);
+      localStorage.removeItem(FEED_CACHE_TIME_KEY);
+    }
+
+    return {
+      success: true,
+      comment: res.data.comment,
+      commentCount: confirmedCount,
+    };
+  } finally {
+    inFlightCommentKeys.delete(dedupeKey);
   }
-
-  recentCommentSubmissionCache.set(dedupeKey, { text: cleanText, atMs: nowMs });
-  updateMirrorCommentCount(vlogId, 1, nextCommentCount);
-
-  if (typeof window !== 'undefined') {
-    localStorage.removeItem(FEED_CACHE_KEY);
-    localStorage.removeItem(FEED_CACHE_TIME_KEY);
-  }
-
-  return { success: true, comment: newComment, commentCount: nextCommentCount };
 }
 
 /**
- * Deletes a comment. Permitted ONLY for the comment author or the vlog owner.
+ * Edits an existing comment. Permitted ONLY for the comment author or an authorized admin.
+ */
+export async function editVlogComment(params: {
+  vlogId: string;
+  commentId: string;
+  text: string;
+}): Promise<{ success: boolean; comment?: ReelComment; error?: string }> {
+  const { vlogId, commentId, text } = params;
+  const cleanText = (text || '').trim().slice(0, 400);
+  if (!cleanText) {
+    return { success: false, error: 'Comment cannot be empty.' };
+  }
+  const safety = checkVlogContentSafety(cleanText, '');
+  if (!safety.isSafe) {
+    return {
+      success: false,
+      error:
+        'Comment blocked by Family Safety Guidelines. Please keep comments respectful and all-ages friendly.',
+    };
+  }
+
+  const res = await apiFetch<{ comment?: ReelComment; error?: string }>(
+    `/api/v1/vlogs/${encodeURIComponent(vlogId)}/comments/${encodeURIComponent(commentId)}`,
+    {
+      method: 'PATCH',
+      requireAuth: true,
+      body: JSON.stringify({ text: cleanText }),
+    }
+  );
+
+  if (!res.ok || !res.data?.comment) {
+    return {
+      success: false,
+      error: humanizeEngagementError(res.error, 'Could not update comment right now.'),
+    };
+  }
+
+  return { success: true, comment: res.data.comment };
+}
+
+/**
+ * Deletes a comment on the backend API.
+ * Permitted for the comment author, post owner, or authorized admin.
  */
 export async function deleteVlogComment(params: {
   vlogId: string;
@@ -2405,76 +2277,35 @@ export async function deleteVlogComment(params: {
     return { success: false, error: 'Please sign in to manage comments.' };
   }
 
-  const db = getFirestoreDB();
-  let deletedInFirestore = false;
-  let nextCommentCount: number | undefined;
-
-  if (db) {
-    try {
-      const vlogRef = doc(db, 'vlogs', vlogId);
-      const commentRef = doc(db, 'vlogs', vlogId, 'comments', commentId);
-      let vlogSnapPre: any = null;
-      try {
-        vlogSnapPre = await withVlogFirestoreTimeout(getDoc(vlogRef), 'delete_comment_probe');
-      } catch (probeErr: any) {
-        const msg = String(probeErr?.message || '');
-        if (
-          !msg.includes('Permission denied on the service') &&
-          !msg.startsWith('firestore_timeout:') &&
-          probeErr?.code !== 'unavailable'
-        ) {
-          throw probeErr;
-        }
-      }
-
-      if (vlogSnapPre && vlogSnapPre.exists()) {
-        const txRes = await runTransaction(db, async (tx) => {
-          const [vSnap, cSnap] = await Promise.all([tx.get(vlogRef), tx.get(commentRef)]);
-          if (!cSnap.exists()) {
-            throw new Error('Comment not found.');
-          }
-          const vData = vSnap.data() as VlogItem;
-          const cData = cSnap.data() as ReelComment;
-          const isAllowed = cData.uid === requesterUid || vData?.uid === requesterUid;
-          if (!isAllowed) {
-            throw new Error('You can only delete your own comments or comments on your own vlog.');
-          }
-          const currentCount = typeof vData?.commentCount === 'number' ? vData.commentCount : 1;
-          const updatedCount = Math.max(0, currentCount - 1);
-          tx.delete(commentRef);
-          if (vSnap.exists()) {
-            tx.update(vlogRef, { commentCount: updatedCount });
-          }
-          return { updatedCount };
-        });
-        deletedInFirestore = true;
-        nextCommentCount = txRes.updatedCount;
-      }
-    } catch (err: any) {
-      if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
-      return { success: false, error: err?.message || 'Could not delete comment.' };
+  const res = await apiFetch<{ ok?: boolean; deleted?: boolean; commentCount?: number; error?: string }>(
+    `/api/v1/vlogs/${encodeURIComponent(vlogId)}/comments/${encodeURIComponent(commentId)}`,
+    {
+      method: 'DELETE',
+      requireAuth: true,
     }
+  );
+
+  if (!res.ok) {
+    return {
+      success: false,
+      error: humanizeEngagementError(res.error, 'Could not delete comment right now.'),
+    };
   }
 
-  if (!deletedInFirestore) {
-    const map = readLocalCommentsMap();
-    const list = Array.isArray(map[vlogId]) ? map[vlogId] : [];
-    const target = list.find((c) => c.id === commentId);
-    const localVlog = getLocalMirrorVlogs().find((v) => v.id === vlogId);
-    if (target && target.uid !== requesterUid && localVlog?.uid !== requesterUid) {
-      return { success: false, error: 'You do not have permission to delete this comment.' };
-    }
-    map[vlogId] = list.filter((c) => c.id !== commentId);
-    writeLocalCommentsMap(map);
-  }
+  const confirmedCount =
+    typeof res.data?.commentCount === 'number' && Number.isFinite(res.data.commentCount)
+      ? Math.max(0, Math.floor(res.data.commentCount))
+      : undefined;
 
-  updateMirrorCommentCount(vlogId, -1, nextCommentCount);
+  if (typeof confirmedCount === 'number') {
+    updateMirrorCommentCount(vlogId, 0, confirmedCount);
+  }
   if (typeof window !== 'undefined') {
     localStorage.removeItem(FEED_CACHE_KEY);
     localStorage.removeItem(FEED_CACHE_TIME_KEY);
   }
 
-  return { success: true, commentCount: nextCommentCount };
+  return { success: true, commentCount: confirmedCount };
 }
 
 /**
@@ -3182,58 +3013,45 @@ export async function resolveContentAppealForOwner(
   return { ok: true };
 }
 
-const LOCAL_COMMENT_LIKES_KEY = 'joyearn_comment_likes_local';
 const LOCAL_ANNOUNCEMENTS_KEY = 'joyearn_platform_announcements';
 
 export async function toggleCommentLike(
   vlogId: string,
   commentId: string,
   uid?: string | null
-): Promise<{ liked: boolean; likeCount: number }> {
-  const safeUid = uid || 'guest';
-  if (uid && uid !== 'guest') {
-    const res = await apiFetch<{ liked: boolean; likeCount: number }>(
-      `/api/v1/vlogs/${encodeURIComponent(vlogId)}/comments/${encodeURIComponent(commentId)}/like`,
-      { method: 'POST', requireAuth: true }
-    );
-    if (res.ok && res.data) {
-      return res.data;
-    }
+): Promise<{ liked: boolean; likeCount: number; error?: string }> {
+  if (!uid || uid === 'guest') {
+    return { liked: false, likeCount: 0, error: 'Please sign in to like comments.' };
   }
-  try {
-    const raw = typeof window !== 'undefined' ? localStorage.getItem(LOCAL_COMMENT_LIKES_KEY) : null;
-    const map: Record<string, string[]> = raw ? JSON.parse(raw) : {};
-    const list = Array.isArray(map[commentId]) ? map[commentId] : [];
-    const exists = list.includes(safeUid);
-    const nextList = exists ? list.filter((x) => x !== safeUid) : [...list, safeUid];
-    map[commentId] = nextList;
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(LOCAL_COMMENT_LIKES_KEY, JSON.stringify(map));
-    }
-    return { liked: !exists, likeCount: nextList.length };
-  } catch {
-    return { liked: false, likeCount: 0 };
+  const res = await apiFetch<{ liked: boolean; likeCount: number; error?: string }>(
+    `/api/v1/vlogs/${encodeURIComponent(vlogId)}/comments/${encodeURIComponent(commentId)}/like`,
+    { method: 'POST', requireAuth: true }
+  );
+  if (res.ok && res.data && typeof res.data.liked === 'boolean') {
+    return {
+      liked: res.data.liked,
+      likeCount: Math.max(0, Number(res.data.likeCount || 0)),
+    };
   }
+  return {
+    liked: false,
+    likeCount: 0,
+    error: humanizeEngagementError(res.error, 'Could not update like right now.'),
+  };
 }
 
-export async function incrementVlogShare(vlogId: string): Promise<number> {
-  if (true) {
-    const res = await apiFetch<{ shareCount: number }>(`/api/v1/vlogs/${encodeURIComponent(vlogId)}/share`, {
+export async function incrementVlogShare(vlogId: string): Promise<number | null> {
+  if (!vlogId) return null;
+  const res = await apiFetch<{ shareCount: number }>(
+    `/api/v1/vlogs/${encodeURIComponent(vlogId)}/share`,
+    {
       method: 'POST',
-    });
-    if (res.ok && typeof res.data?.shareCount === 'number') {
-      return res.data.shareCount;
     }
+  );
+  if (res.ok && typeof res.data?.shareCount === 'number' && Number.isFinite(res.data.shareCount)) {
+    return Math.max(0, Math.floor(res.data.shareCount));
   }
-  const mirror = getLocalMirrorVlogs();
-  const idx = mirror.findIndex((v) => v.id === vlogId);
-  if (idx >= 0) {
-    const next = (mirror[idx].shareCount || 0) + 1;
-    mirror[idx] = { ...mirror[idx], shareCount: next };
-    saveLocalMirrorVlogs(mirror);
-    return next;
-  }
-  return 1;
+  return null;
 }
 
 export interface PlatformAnnouncement {

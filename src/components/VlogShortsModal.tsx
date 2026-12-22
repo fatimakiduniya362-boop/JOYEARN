@@ -106,6 +106,7 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
   const [reportedIds, setReportedIds] = useState<Record<string, boolean>>({});
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const likingIdsRef = useRef<Set<string>>(new Set());
   const { light, success, warning } = useHaptics();
 
   const loadFeed = async (forceRefresh = true) => {
@@ -122,9 +123,7 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
         );
         setFeedVlogs(
           page.vlogs.map((v) =>
-            typeof counts[v.id] === 'number'
-              ? { ...v, likeCount: Math.max(v.likeCount || 0, counts[v.id]) }
-              : v
+            typeof counts[v.id] === 'number' ? { ...v, likeCount: counts[v.id] } : v
           )
         );
         setLikedIds(liked);
@@ -158,9 +157,7 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
         if (Object.keys(counts).length > 0) {
           setFeedVlogs((prev) =>
             prev.map((v) =>
-              typeof counts[v.id] === 'number'
-                ? { ...v, likeCount: Math.max(v.likeCount || 0, counts[v.id]) }
-                : v
+              typeof counts[v.id] === 'number' ? { ...v, likeCount: counts[v.id] } : v
             )
           );
         }
@@ -232,21 +229,19 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
   };
 
   const handleToggleLike = async (vlog: VlogItem) => {
-    if (likingId === vlog.id) return;
+    if (likingIdsRef.current.has(vlog.id)) return;
     const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'like vlogs');
     if (!authCheck.ok || !authCheck.user) {
       setUploadError(null);
       onOpenAuth?.();
       return;
     }
+    likingIdsRef.current.add(vlog.id);
     soundService.playClick();
     light();
     setLikingId(vlog.id);
     try {
-      const res = await toggleVlogLike(vlog.id, authCheck.user.uid, {
-        allowCatalogFallback: true,
-        baseCount: vlog.likeCount || 0,
-      });
+      const res = await toggleVlogLike(vlog.id, authCheck.user.uid);
       if (res.error) {
         warning();
         setUploadError(res.error);
@@ -264,7 +259,8 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
         )
       );
     } finally {
-      setLikingId(null);
+      likingIdsRef.current.delete(vlog.id);
+      setLikingId((curr) => (curr === vlog.id ? null : curr));
     }
   };
 
@@ -312,14 +308,15 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
       }
       success();
       setCommentInput('');
-      const updatedCount =
-        typeof res.commentCount === 'number' ? res.commentCount : commentsList.length + 1;
       setCommentsList((prev) => [res.comment!, ...prev]);
-      setCommentsMeta((prev) => (prev ? { ...prev, totalCount: updatedCount } : prev));
-      setFeedVlogs((prev) =>
-        prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
-      );
-      setCommentVlog((curr) => (curr ? { ...curr, commentCount: updatedCount } : curr));
+      if (typeof res.commentCount === 'number') {
+        const updatedCount = res.commentCount;
+        setCommentsMeta((prev) => (prev ? { ...prev, totalCount: updatedCount } : prev));
+        setFeedVlogs((prev) =>
+          prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
+        );
+        setCommentVlog((curr) => (curr ? { ...curr, commentCount: updatedCount } : curr));
+      }
     } finally {
       setSubmittingComment(false);
     }
@@ -340,13 +337,14 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
       setCommentError(res.error || 'Could not delete comment.');
       return;
     }
-    const updatedCount =
-      typeof res.commentCount === 'number' ? res.commentCount : Math.max(0, commentsList.length - 1);
     setCommentsList((prev) => prev.filter((c) => c.id !== comment.id));
-    setCommentsMeta((prev) => (prev ? { ...prev, totalCount: updatedCount } : prev));
-    setFeedVlogs((prev) =>
-      prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
-    );
+    if (typeof res.commentCount === 'number') {
+      const updatedCount = res.commentCount;
+      setCommentsMeta((prev) => (prev ? { ...prev, totalCount: updatedCount } : prev));
+      setFeedVlogs((prev) =>
+        prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
+      );
+    }
   };
 
   const handleReportComment = async (comment: ReelComment) => {

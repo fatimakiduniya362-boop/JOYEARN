@@ -35,8 +35,6 @@ import {
   detectVideoHasAudio,
   hasAudioGestureUnlocked,
   markAudioGestureUnlocked,
-  getLikedReelIds,
-  getEffectiveReelLikeCount,
   toggleVlogLike,
   fetchVlogLikeCounts,
   getSavedReelIds,
@@ -119,7 +117,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   );
 
   // Persistent engagement states
-  const [likedIds, setLikedIds] = useState<string[]>(() => getLikedReelIds(uid));
+  const [likedIds, setLikedIds] = useState<string[]>([]);
   const [likeCounts, setLikeCounts] = useState<Record<string, number>>({});
   const [savedIds, setSavedIds] = useState<string[]>(() => getSavedReelIds(uid));
   const [rewardedTodayIds, setRewardedTodayIds] = useState<string[]>(() => getReelsRewardedToday(uid));
@@ -147,25 +145,25 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   const slideRefs = useRef<(HTMLDivElement | null)[]>([]);
   const videoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
   const lastTapRef = useRef<{ id: string; time: number } | null>(null);
+  const likingIdsRef = useRef<Set<string>>(new Set());
   const userGestureUnlockedRef = useRef<boolean>(hasAudioGestureUnlocked());
 
   // Sync user engagement states when account changes
   useEffect(() => {
-    setLikedIds(getLikedReelIds(uid));
+    setLikedIds([]);
     setSavedIds(getSavedReelIds(uid));
     setRewardedTodayIds(getReelsRewardedToday(uid));
     setFollowedCreators(getFollowedCreators(uid));
   }, [uid]);
 
-  // Seed initial like counts, comment counts, and privacy map
+  // Seed initial like counts, comment counts, and privacy map from real post payload
   useEffect(() => {
     const nextCounts: Record<string, number> = {};
     const nextCommentCounts: Record<string, number> = {};
     const nextPrivacy: Record<string, 'public' | 'private'> = {};
     reels.forEach((r) => {
-      nextCounts[r.id] =
-        typeof r.likeCount === 'number' ? r.likeCount : getEffectiveReelLikeCount(r);
-      nextCommentCounts[r.id] = typeof r.commentCount === 'number' ? r.commentCount : 0;
+      nextCounts[r.id] = Math.max(0, Number(r.likeCount || 0));
+      nextCommentCounts[r.id] = Math.max(0, Number(r.commentCount || 0));
       nextPrivacy[r.id] = r.commentPrivacy === 'private' ? 'private' : 'public';
     });
     setLikeCounts(nextCounts);
@@ -436,24 +434,27 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   }, [uid, visibleReels]);
 
   const handleToggleLike = async (reel: VlogItem) => {
+    if (likingIdsRef.current.has(reel.id)) return;
     light();
     const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'like videos');
     if (!authCheck.ok || !authCheck.user) {
-      showToast(authCheck.error || 'Please sign in to your JoyEarn account to like videos.');
+      showToast(authCheck.error || 'Please sign in to like posts.');
       onOpenAuth?.();
       return;
     }
-    const cloudRes = await toggleVlogLike(reel.id, authCheck.user.uid, {
-      allowCatalogFallback: true,
-      baseCount: likeCounts[reel.id] ?? reel.likeCount ?? 0,
-    });
-    if (!cloudRes.error) {
-      setLikedIds((prev) =>
-        cloudRes.liked ? Array.from(new Set([...prev, reel.id])) : prev.filter((id) => id !== reel.id)
-      );
-      setLikeCounts((prev) => ({ ...prev, [reel.id]: cloudRes.likeCount }));
-    } else {
-      showToast(cloudRes.error);
+    likingIdsRef.current.add(reel.id);
+    try {
+      const cloudRes = await toggleVlogLike(reel.id, authCheck.user.uid);
+      if (!cloudRes.error) {
+        setLikedIds((prev) =>
+          cloudRes.liked ? Array.from(new Set([...prev, reel.id])) : prev.filter((id) => id !== reel.id)
+        );
+        setLikeCounts((prev) => ({ ...prev, [reel.id]: cloudRes.likeCount }));
+      } else {
+        showToast(cloudRes.error);
+      }
+    } finally {
+      likingIdsRef.current.delete(reel.id);
     }
   };
 
@@ -580,11 +581,12 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
 
       success();
       setCommentInput('');
-      const nextCount =
-        typeof res.commentCount === 'number' ? res.commentCount : commentsList.length + 1;
+      if (typeof res.commentCount === 'number') {
+        const nextCount = res.commentCount;
+        setCommentsMeta((prev) => (prev ? { ...prev, totalCount: nextCount } : prev));
+        setCommentCountMap((prev) => ({ ...prev, [commentReel.id]: nextCount }));
+      }
       setCommentsList((prev) => [res.comment!, ...prev]);
-      setCommentsMeta((prev) => (prev ? { ...prev, totalCount: nextCount } : prev));
-      setCommentCountMap((prev) => ({ ...prev, [commentReel.id]: nextCount }));
     } finally {
       setSubmittingComment(false);
     }
@@ -605,11 +607,12 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
       setCommentError(res.error || 'Could not delete comment.');
       return;
     }
-    const nextCount =
-      typeof res.commentCount === 'number' ? res.commentCount : Math.max(0, commentsList.length - 1);
     setCommentsList((prev) => prev.filter((c) => c.id !== comment.id));
-    setCommentsMeta((prev) => (prev ? { ...prev, totalCount: nextCount } : prev));
-    setCommentCountMap((prev) => ({ ...prev, [commentReel.id]: nextCount }));
+    if (typeof res.commentCount === 'number') {
+      const nextCount = res.commentCount;
+      setCommentsMeta((prev) => (prev ? { ...prev, totalCount: nextCount } : prev));
+      setCommentCountMap((prev) => ({ ...prev, [commentReel.id]: nextCount }));
+    }
     showToast('Comment deleted.');
   };
 

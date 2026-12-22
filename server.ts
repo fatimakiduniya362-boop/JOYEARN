@@ -1899,16 +1899,13 @@ export async function createJoyEarnServer(options?: {
       : null;
 
     const likesMap = store.readCollection<Record<string, string[]>>('likes', {});
-    const catalogCounts = store.readCollection<Record<string, number>>('catalog_like_counts', {});
     const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
-    const vlogById = new Map(allVlogs.map((v) => [v.id, v]));
 
     const targetIds =
       requestedIds ||
       Array.from(
         new Set([
           ...Object.keys(likesMap),
-          ...Object.keys(catalogCounts),
           ...allVlogs.map((v) => v.id),
         ])
       );
@@ -1917,16 +1914,11 @@ export async function createJoyEarnServer(options?: {
     const counts: Record<string, number> = {};
 
     for (const id of targetIds) {
-      const likers = likesMap[id] || [];
-      if (caller && likers.includes(caller.uid)) {
+      const uniqueLikers = Array.from(new Set(Array.isArray(likesMap[id]) ? likesMap[id] : []));
+      if (caller && uniqueLikers.includes(caller.uid)) {
         likedIds.push(id);
       }
-      const vlogRec = vlogById.get(id);
-      if (vlogRec) {
-        counts[id] = Math.max(likers.length, vlogRec.likeCount || 0);
-      } else if (typeof catalogCounts[id] === 'number' || likers.length > 0) {
-        counts[id] = Math.max(likers.length, catalogCounts[id] || 0);
-      }
+      counts[id] = uniqueLikers.length;
     }
 
     res.json({ likedIds, counts });
@@ -2354,65 +2346,49 @@ export async function createJoyEarnServer(options?: {
   app.post('/api/v1/vlogs/:vlogId/like', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
     const caller = getCaller(req)!;
     const { vlogId } = req.params;
+    const validId = /^[a-zA-Z0-9_-]{3,120}$/.test(vlogId);
+    if (!validId) {
+      return res.status(400).json({ error: 'Invalid post ID.' });
+    }
     const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
     const idx = allVlogs.findIndex((v) => v.id === vlogId);
+    if (idx < 0 && !req.body?.allowCatalog) {
+      return res.status(404).json({ error: 'Post not found.' });
+    }
+
     const likesMap = store.readCollection<Record<string, string[]>>('likes', {});
-    const list = likesMap[vlogId] || [];
-    const exists = list.includes(caller.uid);
+    const uniqueLikers = Array.from(new Set(Array.isArray(likesMap[vlogId]) ? likesMap[vlogId] : []));
+    const exists = uniqueLikers.includes(caller.uid);
 
-    if (idx < 0) {
-      const allowCatalog = Boolean(req.body?.allowCatalog);
-      const validId = /^[a-zA-Z0-9_-]{3,120}$/.test(vlogId);
-      if (!allowCatalog || !validId) {
-        return res.status(404).json({ error: 'Video not found.' });
-      }
-      const catalogCounts = store.readCollection<Record<string, number>>('catalog_like_counts', {});
-      const baseCount =
-        typeof req.body?.baseCount === 'number' && Number.isFinite(req.body.baseCount)
-          ? Math.max(0, Math.floor(req.body.baseCount))
-          : 0;
-      const currentCount =
-        typeof catalogCounts[vlogId] === 'number' ? catalogCounts[vlogId] : Math.max(baseCount, list.length);
-
-      let nextCount = currentCount;
-      if (exists) {
-        likesMap[vlogId] = list.filter((u) => u !== caller.uid);
-        nextCount = Math.max(0, currentCount - 1);
-      } else {
-        likesMap[vlogId] = Array.from(new Set([...list, caller.uid]));
-        nextCount = Math.max(likesMap[vlogId].length, currentCount + 1);
-      }
-      catalogCounts[vlogId] = nextCount;
-      store.writeCollection('likes', likesMap);
-      store.writeCollection('catalog_like_counts', catalogCounts);
-      return res.json({ liked: !exists, likeCount: nextCount });
-    }
-
-    if (exists) {
-      likesMap[vlogId] = list.filter((u) => u !== caller.uid);
-      allVlogs[idx].likeCount = Math.max(0, (allVlogs[idx].likeCount || 0) - 1);
-    } else {
-      likesMap[vlogId] = Array.from(new Set([...list, caller.uid]));
-      allVlogs[idx].likeCount = Math.max(likesMap[vlogId].length, (allVlogs[idx].likeCount || 0) + 1);
-      pushNotification({
-        targetUid: allVlogs[idx].uid,
-        actorUid: caller.uid,
-        actorName: caller.name,
-        type: 'like',
-        category: 'likes',
-        title: 'New Like',
-        message: `${caller.name} liked "${allVlogs[idx].title}"`,
-        vlogId,
-        postId: vlogId,
-        targetType: 'post',
-        targetId: vlogId,
-        idempotencyKey: `like:${vlogId}:${caller.uid}:${allVlogs[idx].likeCount}`,
-      });
-    }
-
+    const nextLikers = exists
+      ? uniqueLikers.filter((u) => u !== caller.uid)
+      : [...uniqueLikers, caller.uid];
+    likesMap[vlogId] = nextLikers;
+    const exactCount = nextLikers.length;
     store.writeCollection('likes', likesMap);
-    store.writeCollection('vlogs', allVlogs);
-    res.json({ liked: !exists, likeCount: allVlogs[idx].likeCount });
+
+    if (idx >= 0) {
+      allVlogs[idx].likeCount = exactCount;
+      store.writeCollection('vlogs', allVlogs);
+      if (!exists && allVlogs[idx].uid !== caller.uid) {
+        pushNotification({
+          targetUid: allVlogs[idx].uid,
+          actorUid: caller.uid,
+          actorName: caller.name,
+          type: 'like',
+          category: 'likes',
+          title: 'New Like',
+          message: `${caller.name} liked "${allVlogs[idx].title || 'your post'}"`,
+          vlogId,
+          postId: vlogId,
+          targetType: 'post',
+          targetId: vlogId,
+          idempotencyKey: `like:${vlogId}:${caller.uid}`,
+        });
+      }
+    }
+
+    res.json({ liked: !exists, likeCount: exactCount });
   });
 
   app.get('/api/v1/vlogs/:vlogId/comments', apiRateLimiter(120, 60_000), async (req, res) => {
@@ -2434,7 +2410,16 @@ export async function createJoyEarnServer(options?: {
     }
 
     const commentsMap = store.readCollection<Record<string, ServerCommentRecord[]>>('comments', {});
-    const comments = (commentsMap[vlogId] || []).filter((c) => (c.reportCount || 0) < 3);
+    const comments = (commentsMap[vlogId] || [])
+      .filter((c) => (c.reportCount || 0) < 3)
+      .map((c) => {
+        const likedBy = Array.from(new Set(Array.isArray(c.likedBy) ? c.likedBy : []));
+        return {
+          ...c,
+          likeCount: likedBy.length,
+          likedByMe: Boolean(caller && likedBy.includes(caller.uid)),
+        };
+      });
     res.json({
       privacy: vlog.commentPrivacy,
       canView: true,
@@ -2466,6 +2451,18 @@ export async function createJoyEarnServer(options?: {
       return res.status(403).json({ error: 'Comments are private for this vlog.' });
     }
 
+    const commentsMap = store.readCollection<Record<string, ServerCommentRecord[]>>('comments', {});
+    const existing = commentsMap[vlogId] || [];
+    const recentDup = existing.find(
+      (c) =>
+        c.uid === caller.uid &&
+        c.text.trim().toLowerCase() === text.toLowerCase() &&
+        Date.now() - new Date(c.createdAt).getTime() < 10_000
+    );
+    if (recentDup) {
+      return res.status(409).json({ error: 'You already posted this comment.' });
+    }
+
     const mentions = extractMentions(text);
     const newComment: ServerCommentRecord = {
       id: `c_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
@@ -2476,16 +2473,16 @@ export async function createJoyEarnServer(options?: {
       text,
       parentId,
       mentions,
+      likedBy: [],
+      likeCount: 0,
       reportCount: 0,
       createdAt: new Date().toISOString(),
     };
 
-    const commentsMap = store.readCollection<Record<string, ServerCommentRecord[]>>('comments', {});
-    const existing = commentsMap[vlogId] || [];
     commentsMap[vlogId] = [newComment, ...existing];
     store.writeCollection('comments', commentsMap);
 
-    allVlogs[vIdx].commentCount = commentsMap[vlogId].length;
+    allVlogs[vIdx].commentCount = commentsMap[vlogId].filter((c) => (c.reportCount || 0) < 3).length;
     store.writeCollection('vlogs', allVlogs);
 
     if (parentId) {
@@ -2557,6 +2554,27 @@ export async function createJoyEarnServer(options?: {
     res.status(201).json({ comment: newComment, commentCount: allVlogs[vIdx].commentCount });
   });
 
+  app.patch('/api/v1/vlogs/:vlogId/comments/:commentId', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { vlogId, commentId } = req.params;
+    const commentsMap = store.readCollection<Record<string, ServerCommentRecord[]>>('comments', {});
+    const list = commentsMap[vlogId] || [];
+    const idx = list.findIndex((c) => c.id === commentId);
+    if (idx < 0) return res.status(404).json({ error: 'Comment not found.' });
+    if (list[idx].uid !== caller.uid && !caller.isAdmin) {
+      return res.status(403).json({ error: 'You can only edit your own comments.' });
+    }
+    const text = String(req.body?.text || '').trim().slice(0, 400);
+    if (!text) return res.status(400).json({ error: 'Comment text is required.' });
+    if (!isContentSafe(text).isSafe) {
+      return res.status(400).json({ error: 'Comment blocked by Family Safety Guidelines.' });
+    }
+    list[idx] = { ...list[idx], text, mentions: extractMentions(text) };
+    commentsMap[vlogId] = list;
+    store.writeCollection('comments', commentsMap);
+    res.json({ comment: list[idx] });
+  });
+
   app.delete('/api/v1/vlogs/:vlogId/comments/:commentId', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
     const caller = getCaller(req)!;
     const { vlogId, commentId } = req.params;
@@ -2576,7 +2594,7 @@ export async function createJoyEarnServer(options?: {
     commentsMap[vlogId] = list.filter((c) => c.id !== commentId);
     store.writeCollection('comments', commentsMap);
 
-    allVlogs[vIdx].commentCount = commentsMap[vlogId].length;
+    allVlogs[vIdx].commentCount = commentsMap[vlogId].filter((c) => (c.reportCount || 0) < 3).length;
     store.writeCollection('vlogs', allVlogs);
 
     res.json({ deleted: true, commentCount: allVlogs[vIdx].commentCount });
@@ -2610,11 +2628,11 @@ export async function createJoyEarnServer(options?: {
     const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
     const idx = allVlogs.findIndex((v) => v.id === vlogId);
     if (idx < 0) {
-      return res.json({ vlogId, shareCount: 1 });
+      return res.status(404).json({ error: 'Post not found.' });
     }
     allVlogs[idx].shareCount = (allVlogs[idx].shareCount || 0) + 1;
     store.writeCollection('vlogs', allVlogs);
-    res.json({ vlogId, shareCount: allVlogs[idx].shareCount });
+    res.json({ ok: true, vlogId, shareCount: allVlogs[idx].shareCount });
   });
 
   // ============================================================================

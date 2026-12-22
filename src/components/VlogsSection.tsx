@@ -153,6 +153,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
   const activeInlineVideoRef = React.useRef<HTMLVideoElement | null>(null);
   const submittingLockRef = React.useRef<boolean>(false);
   const retryVlogIdRef = React.useRef<string | undefined>(undefined);
+  const likingIdsRef = React.useRef<Set<string>>(new Set());
   const uploadedMediaCacheRef = React.useRef<{
     vlogId: string;
     videoUrl: string;
@@ -210,7 +211,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
         );
         const syncedItems = items.map((v) =>
           typeof counts[v.id] === 'number'
-            ? { ...v, likeCount: Math.max(v.likeCount || 0, counts[v.id]) }
+            ? { ...v, likeCount: counts[v.id] }
             : v
         );
         setVlogs(syncedItems);
@@ -227,21 +228,19 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
   };
 
   const handleToggleLike = async (vlog: VlogItem) => {
-    if (likingId === vlog.id) return;
+    if (likingIdsRef.current.has(vlog.id)) return;
     const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'like vlogs');
     if (!authCheck.ok || !authCheck.user) {
-      showToast(authCheck.error || 'Please sign in to your JoyEarn account to like vlogs.');
+      showToast(authCheck.error || 'Please sign in to like posts.');
       onOpenAuth?.();
       return;
     }
     const activeUid = authCheck.user.uid;
+    likingIdsRef.current.add(vlog.id);
     soundService.playClick();
     setLikingId(vlog.id);
     try {
-      const res = await toggleVlogLike(vlog.id, activeUid, {
-        allowCatalogFallback: true,
-        baseCount: vlog.likeCount || 0,
-      });
+      const res = await toggleVlogLike(vlog.id, activeUid);
       if (res.error) {
         warning();
         showToast(res.error);
@@ -267,7 +266,8 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
         recordDailyFeatureActivity(activeUid, 'feature_vlog_engage');
       }
     } finally {
-      setLikingId(null);
+      likingIdsRef.current.delete(vlog.id);
+      setLikingId((curr) => (curr === vlog.id ? null : curr));
     }
   };
 
@@ -323,17 +323,18 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
       }
       success();
       setCommentInput('');
-      const updatedCount =
-        typeof res.commentCount === 'number' ? res.commentCount : commentsList.length + 1;
       setCommentsList((prev) => [res.comment!, ...prev]);
-      setCommentsMeta((prev) => (prev ? { ...prev, totalCount: updatedCount } : prev));
-      setVlogs((prev) =>
-        prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
-      );
-      setMyVlogs((prev) =>
-        prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
-      );
-      setCommentVlog((curr) => (curr ? { ...curr, commentCount: updatedCount } : curr));
+      if (typeof res.commentCount === 'number') {
+        const updatedCount = res.commentCount;
+        setCommentsMeta((prev) => (prev ? { ...prev, totalCount: updatedCount } : prev));
+        setVlogs((prev) =>
+          prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
+        );
+        setMyVlogs((prev) =>
+          prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
+        );
+        setCommentVlog((curr) => (curr ? { ...curr, commentCount: updatedCount } : curr));
+      }
       recordDailyFeatureActivity(activeUid, 'feature_vlog_engage');
     } finally {
       setSubmittingComment(false);
@@ -355,16 +356,17 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
       setCommentError(res.error || 'Could not delete comment.');
       return;
     }
-    const updatedCount =
-      typeof res.commentCount === 'number' ? res.commentCount : Math.max(0, commentsList.length - 1);
     setCommentsList((prev) => prev.filter((c) => c.id !== comment.id));
-    setCommentsMeta((prev) => (prev ? { ...prev, totalCount: updatedCount } : prev));
-    setVlogs((prev) =>
-      prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
-    );
-    setMyVlogs((prev) =>
-      prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
-    );
+    if (typeof res.commentCount === 'number') {
+      const updatedCount = res.commentCount;
+      setCommentsMeta((prev) => (prev ? { ...prev, totalCount: updatedCount } : prev));
+      setVlogs((prev) =>
+        prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
+      );
+      setMyVlogs((prev) =>
+        prev.map((v) => (v.id === commentVlog.id ? { ...v, commentCount: updatedCount } : v))
+      );
+    }
     showToast('Comment deleted.');
   };
 

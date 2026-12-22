@@ -742,6 +742,7 @@ export async function dispatchCloudflareSocialApi(params: {
     pathname.startsWith('/api/v1/wallet') ||
     pathname.startsWith('/api/v1/admin/withdrawals') ||
     pathname.startsWith('/api/v1/admin/announcements') ||
+    pathname === '/api/v1/analytics/view' ||
     pathname === '/api/v1/health/cloudflare';
 
   if (!handled) return null;
@@ -1028,12 +1029,44 @@ export async function dispatchCloudflareSocialApi(params: {
 
   if (pathname === '/api/v1/vlogs/likes' && method === 'GET') {
     const caller = await resolveCfCaller(request, env);
-    if (!caller) return json({ likedIds: [] }, 200, corsHeaders);
-    const res = await db
-      .prepare('SELECT post_id FROM post_likes WHERE uid = ?')
-      .bind(caller.uid)
-      .all<{ post_id: string }>();
-    return json({ likedIds: (res.results || []).map((r) => String(r.post_id)) }, 200, corsHeaders);
+    const idsParam = String(url.searchParams.get('ids') || '').trim();
+    const requestedIds = idsParam
+      ? Array.from(new Set(idsParam.split(',').map((s) => s.trim()).filter(Boolean))).slice(0, 100)
+      : null;
+
+    let likedIds: string[] = [];
+    if (caller) {
+      const likedRes = await db
+        .prepare('SELECT post_id FROM post_likes WHERE uid = ?')
+        .bind(caller.uid)
+        .all<{ post_id: string }>();
+      const allLiked = (likedRes.results || []).map((r) => String(r.post_id));
+      likedIds = requestedIds ? allLiked.filter((id) => requestedIds.includes(id)) : allLiked;
+    }
+
+    const counts: Record<string, number> = {};
+    if (requestedIds && requestedIds.length > 0) {
+      const placeholders = requestedIds.map(() => '?').join(',');
+      const countRes = await db
+        .prepare(
+          `SELECT post_id, COUNT(*) AS cnt FROM post_likes WHERE post_id IN (${placeholders}) GROUP BY post_id`
+        )
+        .bind(...requestedIds)
+        .all<{ post_id: string; cnt: number }>();
+      for (const id of requestedIds) counts[id] = 0;
+      for (const row of countRes.results || []) {
+        counts[String(row.post_id)] = Number(row.cnt || 0);
+      }
+    } else {
+      const countRes = await db
+        .prepare('SELECT post_id, COUNT(*) AS cnt FROM post_likes GROUP BY post_id')
+        .all<{ post_id: string; cnt: number }>();
+      for (const row of countRes.results || []) {
+        counts[String(row.post_id)] = Number(row.cnt || 0);
+      }
+    }
+
+    return json({ likedIds, counts }, 200, corsHeaders);
   }
 
   const vlogGetMatch = pathname.match(/^\/api\/v1\/vlogs\/([A-Za-z0-9_-]{4,120})$/);
@@ -1057,17 +1090,53 @@ export async function dispatchCloudflareSocialApi(params: {
     const caller = await resolveCfCaller(request, env);
     const isOwnerOrAdmin = Boolean(caller && (caller.uid === String(post.uid) || caller.isAdmin));
     if (String(post.comment_privacy) === 'private' && !isOwnerOrAdmin) {
-      return json({ comments: [], privateComments: true }, 200, corsHeaders);
+      return json(
+        {
+          privacy: 'private',
+          canView: false,
+          canPost: false,
+          comments: [],
+          totalCount: 0,
+          privateComments: true,
+          deniedMessage: 'Comments are private for this post.',
+        },
+        200,
+        corsHeaders
+      );
     }
     const res = await db
-      .prepare('SELECT * FROM comments WHERE post_id = ? ORDER BY created_at DESC LIMIT 100')
+      .prepare(
+        `SELECT c.*,
+                (SELECT COUNT(*) FROM comment_likes cl WHERE cl.comment_id = c.id) AS exact_like_count
+         FROM comments c
+         WHERE c.post_id = ? AND c.report_count < 3
+         ORDER BY c.created_at DESC
+         LIMIT 100`
+      )
       .bind(postId)
       .all<Record<string, any>>();
+
+    const likedCommentIds = new Set<string>();
+    if (caller && (res.results || []).length > 0) {
+      try {
+        const myLikes = await db
+          .prepare(
+            `SELECT cl.comment_id FROM comment_likes cl
+             INNER JOIN comments c ON c.id = cl.comment_id
+             WHERE c.post_id = ? AND cl.uid = ?`
+          )
+          .bind(postId, caller.uid)
+          .all<{ comment_id: string }>();
+        for (const r of myLikes.results || []) likedCommentIds.add(String(r.comment_id));
+      } catch {}
+    }
+
     const comments = (res.results || []).map((c) => {
       let mentions: string[] = [];
       try { mentions = JSON.parse(String(c.mentions_json || '[]')); } catch {}
+      const id = String(c.id);
       return {
-        id: String(c.id),
+        id,
         vlogId: String(c.post_id),
         uid: String(c.uid),
         parentId: c.parent_id ? String(c.parent_id) : undefined,
@@ -1075,19 +1144,100 @@ export async function dispatchCloudflareSocialApi(params: {
         authorPhotoURL: String(c.author_photo_url || ''),
         text: String(c.text || ''),
         mentions,
-        likeCount: Number(c.like_count || 0),
+        likeCount: Number(c.exact_like_count ?? c.like_count ?? 0),
+        likedByMe: likedCommentIds.has(id),
         createdAt: String(c.created_at),
       };
     });
-    return json({ comments }, 200, corsHeaders);
+    return json(
+      {
+        privacy: String(post.comment_privacy || 'public'),
+        canView: true,
+        canPost: String(post.comment_privacy || 'public') === 'public' || isOwnerOrAdmin,
+        comments,
+        totalCount: comments.length,
+      },
+      200,
+      corsHeaders
+    );
   }
 
   const shareMatch = pathname.match(/^\/api\/v1\/vlogs\/([A-Za-z0-9_-]{4,120})\/share$/);
   if (shareMatch && method === 'POST') {
     const postId = shareMatch[1];
+    const exists = await db.prepare('SELECT id FROM posts WHERE id = ?').bind(postId).first<{ id: string }>();
+    if (!exists) return json({ error: 'Post not found.' }, 404, corsHeaders);
+    const caller = await resolveCfCaller(request, env);
+    try {
+      await db
+        .prepare('INSERT INTO post_shares (id, post_id, actor_key, created_at) VALUES (?, ?, ?, ?)')
+        .bind(randomId('shr'), postId, caller?.uid || null, new Date().toISOString())
+        .run();
+    } catch {
+      // Safe fallback if migration 0005 not applied yet
+    }
     await db.prepare('UPDATE posts SET share_count = share_count + 1 WHERE id = ?').bind(postId).run();
     const row = await db.prepare('SELECT share_count FROM posts WHERE id = ?').bind(postId).first<{ share_count: number }>();
-    return json({ ok: true, shareCount: Number(row?.share_count || 0) }, 200, corsHeaders);
+    return json({ ok: true, vlogId: postId, shareCount: Number(row?.share_count || 0) }, 200, corsHeaders);
+  }
+
+  // Unique View & Watch-Time Analytics (one view per viewer per post; refresh never inflates)
+  if (pathname === '/api/v1/analytics/view' && method === 'POST') {
+    let body: any = {};
+    try { body = await request.json(); } catch { return json({ error: 'Invalid JSON.' }, 400, corsHeaders); }
+    const postId = typeof body.vlogId === 'string' ? body.vlogId.trim() : '';
+    if (!postId) return json({ error: 'Post ID is required.' }, 400, corsHeaders);
+    const post = await db.prepare('SELECT id, view_count FROM posts WHERE id = ?').bind(postId).first<{ id: string; view_count: number }>();
+    if (!post) return json({ error: 'Post not found.' }, 404, corsHeaders);
+
+    const caller = await resolveCfCaller(request, env);
+    const viewerKey =
+      caller?.uid ||
+      (typeof body.viewerSessionId === 'string' && body.viewerSessionId.trim().slice(0, 64)) ||
+      request.headers.get('cf-connecting-ip') ||
+      'anon';
+    const deltaSec = Math.max(0, Math.min(300, Number(body.watchSecondsDelta || 0)));
+    const completed = body.completed ? 1 : 0;
+    const now = new Date().toISOString();
+
+    let totalViews = Number(post.view_count || 0);
+    let uniqueViewers = totalViews;
+    let totalWatchSeconds = 0;
+
+    try {
+      const insertRes = await db
+        .prepare(
+          `INSERT OR IGNORE INTO post_views (post_id, viewer_key, watch_seconds, completed, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        )
+        .bind(postId, viewerKey, deltaSec, completed, now, now)
+        .run();
+      if (!Number(insertRes.meta?.changes || 0) && (deltaSec > 0 || completed)) {
+        await db
+          .prepare(
+            `UPDATE post_views
+             SET watch_seconds = watch_seconds + ?, completed = MAX(completed, ?), updated_at = ?
+             WHERE post_id = ? AND viewer_key = ?`
+          )
+          .bind(deltaSec, completed, now, postId, viewerKey)
+          .run();
+      }
+      const agg = await db
+        .prepare(
+          `SELECT COUNT(*) AS unique_cnt, COALESCE(SUM(watch_seconds), 0) AS watch_sec
+           FROM post_views WHERE post_id = ?`
+        )
+        .bind(postId)
+        .first<{ unique_cnt: number; watch_sec: number }>();
+      totalViews = Number(agg?.unique_cnt || 0);
+      uniqueViewers = totalViews;
+      totalWatchSeconds = Number(Number(agg?.watch_sec || 0).toFixed(2));
+      await db.prepare('UPDATE posts SET view_count = ? WHERE id = ?').bind(totalViews, postId).run();
+    } catch {
+      // Safe no-op if migration 0005 has not been applied yet
+    }
+
+    return json({ vlogId: postId, totalViews, uniqueViewers, totalWatchSeconds }, 200, corsHeaders);
   }
 
   // ---------------------------------------------------------------------------
@@ -1634,59 +1784,63 @@ export async function dispatchCloudflareSocialApi(params: {
     return json({ ok: true, deletedId: postId }, 200, corsHeaders);
   }
 
-  // Like / Unlike Post
+  // Like / Unlike Post — Atomic & race-proof (one unique row per user per post; exact COUNT(*))
   const likeMatch = pathname.match(/^\/api\/v1\/vlogs\/([A-Za-z0-9_-]{4,120})\/like$/);
   if (likeMatch && method === 'POST') {
     const postId = likeMatch[1];
-    const post = await db.prepare('SELECT * FROM posts WHERE id = ?').bind(postId).first<Record<string, any>>();
+    const post = await db.prepare('SELECT id, uid, title FROM posts WHERE id = ?').bind(postId).first<Record<string, any>>();
     if (!post) return json({ error: 'Post not found.' }, 404, corsHeaders);
 
-    const existing = await db
-      .prepare('SELECT 1 AS hit FROM post_likes WHERE post_id = ? AND uid = ?')
+    const delRes = await db
+      .prepare('DELETE FROM post_likes WHERE post_id = ? AND uid = ?')
       .bind(postId, caller.uid)
-      .first();
+      .run();
+
     let liked = false;
-    if (existing) {
-      await db.prepare('DELETE FROM post_likes WHERE post_id = ? AND uid = ?').bind(postId, caller.uid).run();
-      await db.prepare('UPDATE posts SET like_count = MAX(0, like_count - 1) WHERE id = ?').bind(postId).run();
-    } else {
-      await db
-        .prepare('INSERT INTO post_likes (post_id, uid, created_at) VALUES (?, ?, ?)')
+    if (Number(delRes.meta?.changes || 0) === 0) {
+      const insRes = await db
+        .prepare('INSERT OR IGNORE INTO post_likes (post_id, uid, created_at) VALUES (?, ?, ?)')
         .bind(postId, caller.uid, new Date().toISOString())
         .run();
-      await db.prepare('UPDATE posts SET like_count = like_count + 1 WHERE id = ?').bind(postId).run();
       liked = true;
-      await enqueueOrRunNotification(
-        {
-          kind: 'single',
-          notification: {
-            targetUid: String(post.uid),
-            actorUid: caller.uid,
-            actorName: caller.name,
-            type: 'like',
-            category: 'likes',
-            title: 'New Like',
-            message: `${caller.name} liked "${String(post.title)}"`,
-            postId,
-            targetType: 'post',
-            targetId: postId,
-            idempotencyKey: `like:${postId}:${caller.uid}`,
+      if (Number(insRes.meta?.changes || 0) > 0 && String(post.uid) !== caller.uid) {
+        await enqueueOrRunNotification(
+          {
+            kind: 'single',
+            notification: {
+              targetUid: String(post.uid),
+              actorUid: caller.uid,
+              actorName: caller.name,
+              type: 'like',
+              category: 'likes',
+              title: 'New Like',
+              message: `${caller.name} liked "${String(post.title || 'your post')}"`,
+              postId,
+              targetType: 'post',
+              targetId: postId,
+              idempotencyKey: `like:${postId}:${caller.uid}`,
+            },
           },
-        },
-        env,
-        waitUntil
-      );
+          env,
+          waitUntil
+        );
+      }
     }
 
-    const updated = await db.prepare('SELECT like_count FROM posts WHERE id = ?').bind(postId).first<{ like_count: number }>();
-    return json({ liked, likeCount: Number(updated?.like_count || 0) }, 200, corsHeaders);
+    const cntRow = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM post_likes WHERE post_id = ?')
+      .bind(postId)
+      .first<{ cnt: number }>();
+    const exactCount = Number(cntRow?.cnt || 0);
+    await db.prepare('UPDATE posts SET like_count = ? WHERE id = ?').bind(exactCount, postId).run();
+    return json({ liked, likeCount: exactCount }, 200, corsHeaders);
   }
 
-  // Create Comment / Reply
+  // Create Comment / Reply (duplicate-submission guard + exact COUNT(*))
   const commentPostMatch = pathname.match(/^\/api\/v1\/vlogs\/([A-Za-z0-9_-]{4,120})\/comments$/);
   if (commentPostMatch && method === 'POST') {
     const postId = commentPostMatch[1];
-    const post = await db.prepare('SELECT * FROM posts WHERE id = ?').bind(postId).first<Record<string, any>>();
+    const post = await db.prepare('SELECT id, uid, title, comment_privacy FROM posts WHERE id = ?').bind(postId).first<Record<string, any>>();
     if (!post) return json({ error: 'Post not found.' }, 404, corsHeaders);
     const isOwner = caller.uid === String(post.uid) || caller.isAdmin;
     if (String(post.comment_privacy) === 'private' && !isOwner) {
@@ -1699,6 +1853,19 @@ export async function dispatchCloudflareSocialApi(params: {
     if (!text) return json({ error: 'Comment text is required.' }, 400, corsHeaders);
     if (!checkContentSafety([text]).ok) {
       return json({ error: 'Comment blocked by Family Safety Guidelines.' }, 400, corsHeaders);
+    }
+
+    // Prevent rapid duplicate identical comment submissions from the same user
+    const recentDup = await db
+      .prepare(
+        `SELECT id, created_at FROM comments
+         WHERE post_id = ? AND uid = ? AND LOWER(text) = LOWER(?)
+         ORDER BY created_at DESC LIMIT 1`
+      )
+      .bind(postId, caller.uid, text)
+      .first<{ id: string; created_at: string }>();
+    if (recentDup && Date.now() - new Date(recentDup.created_at).getTime() < 10_000) {
+      return json({ error: 'You already posted this comment.' }, 409, corsHeaders);
     }
 
     const parentId = typeof body.parentId === 'string' && body.parentId.trim() ? body.parentId.trim().slice(0, 120) : null;
@@ -1715,11 +1882,17 @@ export async function dispatchCloudflareSocialApi(params: {
       )
       .bind(commentId, postId, caller.uid, parentId, authorName, authorPhotoURL, text, JSON.stringify(mentions), now)
       .run();
-    await db.prepare('UPDATE posts SET comment_count = comment_count + 1 WHERE id = ?').bind(postId).run();
+
+    const cntRow = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM comments WHERE post_id = ? AND report_count < 3')
+      .bind(postId)
+      .first<{ cnt: number }>();
+    const commentCount = Number(cntRow?.cnt || 0);
+    await db.prepare('UPDATE posts SET comment_count = ? WHERE id = ?').bind(commentCount, postId).run();
 
     if (parentId) {
       const parent = await db.prepare('SELECT uid FROM comments WHERE id = ?').bind(parentId).first<{ uid: string }>();
-      if (parent) {
+      if (parent && String(parent.uid) !== caller.uid) {
         await enqueueOrRunNotification(
           {
             kind: 'single',
@@ -1730,7 +1903,7 @@ export async function dispatchCloudflareSocialApi(params: {
               type: 'reply',
               category: 'replies',
               title: 'New Reply',
-              message: `${authorName} replied to your comment on "${String(post.title)}"`,
+              message: `${authorName} replied to your comment on "${String(post.title || 'a post')}"`,
               postId,
               commentId,
               targetType: 'comment',
@@ -1742,7 +1915,7 @@ export async function dispatchCloudflareSocialApi(params: {
           waitUntil
         );
       }
-    } else {
+    } else if (String(post.uid) !== caller.uid) {
       await enqueueOrRunNotification(
         {
           kind: 'single',
@@ -1753,7 +1926,7 @@ export async function dispatchCloudflareSocialApi(params: {
             type: 'comment',
             category: 'comments',
             title: 'New Comment',
-            message: `${authorName} commented on "${String(post.title)}"`,
+            message: `${authorName} commented on "${String(post.title || 'your post')}"`,
             postId,
             commentId,
             targetType: 'comment',
@@ -1768,25 +1941,150 @@ export async function dispatchCloudflareSocialApi(params: {
 
     return json(
       {
-        comment: { id: commentId, vlogId: postId, uid: caller.uid, parentId, authorName, authorPhotoURL, text, mentions, likeCount: 0, createdAt: now },
+        comment: {
+          id: commentId,
+          vlogId: postId,
+          uid: caller.uid,
+          parentId,
+          authorName,
+          authorPhotoURL,
+          text,
+          mentions,
+          likeCount: 0,
+          likedByMe: false,
+          createdAt: now,
+        },
+        commentCount,
       },
       201,
       corsHeaders
     );
   }
 
-  // Delete Comment
+  // Edit Comment (author or admin only)
+  const commentPatchMatch = pathname.match(/^\/api\/v1\/vlogs\/([A-Za-z0-9_-]{4,120})\/comments\/([A-Za-z0-9_-]{4,120})$/);
+  if (commentPatchMatch && method === 'PATCH') {
+    const [, postId, commentId] = commentPatchMatch;
+    const row = await db.prepare('SELECT * FROM comments WHERE id = ? AND post_id = ?').bind(commentId, postId).first<Record<string, any>>();
+    if (!row) return json({ error: 'Comment not found.' }, 404, corsHeaders);
+    if (String(row.uid) !== caller.uid && !caller.isAdmin) {
+      return json({ error: 'You can only edit your own comments.' }, 403, corsHeaders);
+    }
+    let body: any = {};
+    try { body = await request.json(); } catch { return json({ error: 'Invalid JSON.' }, 400, corsHeaders); }
+    const text = String(body.text || '').trim().slice(0, 400);
+    if (!text) return json({ error: 'Comment text is required.' }, 400, corsHeaders);
+    if (!checkContentSafety([text]).ok) {
+      return json({ error: 'Comment blocked by Family Safety Guidelines.' }, 400, corsHeaders);
+    }
+    const mentions = Array.from(new Set((text.match(/@([a-zA-Z0-9_.-]{2,32})/g) || []).map((m) => m.slice(1))));
+    await db
+      .prepare('UPDATE comments SET text = ?, mentions_json = ? WHERE id = ? AND post_id = ?')
+      .bind(text, JSON.stringify(mentions), commentId, postId)
+      .run();
+    const likeRow = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM comment_likes WHERE comment_id = ?')
+      .bind(commentId)
+      .first<{ cnt: number }>();
+    return json(
+      {
+        comment: {
+          id: commentId,
+          vlogId: postId,
+          uid: String(row.uid),
+          parentId: row.parent_id ? String(row.parent_id) : undefined,
+          authorName: String(row.author_name || 'Learner'),
+          authorPhotoURL: String(row.author_photo_url || ''),
+          text,
+          mentions,
+          likeCount: Number(likeRow?.cnt || 0),
+          createdAt: String(row.created_at),
+        },
+      },
+      200,
+      corsHeaders
+    );
+  }
+
+  // Toggle Comment Like (atomic, unique per user per comment)
+  const commentLikeMatch = pathname.match(/^\/api\/v1\/vlogs\/([A-Za-z0-9_-]{4,120})\/comments\/([A-Za-z0-9_-]{4,120})\/like$/);
+  if (commentLikeMatch && method === 'POST') {
+    const [, postId, commentId] = commentLikeMatch;
+    const exists = await db
+      .prepare('SELECT id FROM comments WHERE id = ? AND post_id = ?')
+      .bind(commentId, postId)
+      .first<{ id: string }>();
+    if (!exists) return json({ error: 'Comment not found.' }, 404, corsHeaders);
+
+    const delRes = await db
+      .prepare('DELETE FROM comment_likes WHERE comment_id = ? AND uid = ?')
+      .bind(commentId, caller.uid)
+      .run();
+    let liked = false;
+    if (Number(delRes.meta?.changes || 0) === 0) {
+      await db
+        .prepare('INSERT OR IGNORE INTO comment_likes (comment_id, uid, created_at) VALUES (?, ?, ?)')
+        .bind(commentId, caller.uid, new Date().toISOString())
+        .run();
+      liked = true;
+    }
+    const cntRow = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM comment_likes WHERE comment_id = ?')
+      .bind(commentId)
+      .first<{ cnt: number }>();
+    const likeCount = Number(cntRow?.cnt || 0);
+    await db.prepare('UPDATE comments SET like_count = ? WHERE id = ?').bind(likeCount, commentId).run();
+    return json({ liked, likeCount }, 200, corsHeaders);
+  }
+
+  // Delete Comment (comment author, post owner, or admin)
   const commentDelMatch = pathname.match(/^\/api\/v1\/vlogs\/([A-Za-z0-9_-]{4,120})\/comments\/([A-Za-z0-9_-]{4,120})$/);
   if (commentDelMatch && method === 'DELETE') {
     const [, postId, commentId] = commentDelMatch;
     const row = await db.prepare('SELECT uid FROM comments WHERE id = ? AND post_id = ?').bind(commentId, postId).first<{ uid: string }>();
     if (!row) return json({ error: 'Comment not found.' }, 404, corsHeaders);
-    if (String(row.uid) !== caller.uid && !caller.isAdmin) {
+    const post = await db.prepare('SELECT uid FROM posts WHERE id = ?').bind(postId).first<{ uid: string }>();
+    if (String(row.uid) !== caller.uid && String(post?.uid || '') !== caller.uid && !caller.isAdmin) {
       return json({ error: 'Forbidden.' }, 403, corsHeaders);
     }
     await db.prepare('DELETE FROM comments WHERE id = ?').bind(commentId).run();
-    await db.prepare('UPDATE posts SET comment_count = MAX(0, comment_count - 1) WHERE id = ?').bind(postId).run();
-    return json({ ok: true }, 200, corsHeaders);
+    const cntRow = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM comments WHERE post_id = ? AND report_count < 3')
+      .bind(postId)
+      .first<{ cnt: number }>();
+    const commentCount = Number(cntRow?.cnt || 0);
+    await db.prepare('UPDATE posts SET comment_count = ? WHERE id = ?').bind(commentCount, postId).run();
+    return json({ ok: true, deleted: true, commentCount }, 200, corsHeaders);
+  }
+
+  // Real Follow / Unfollow Toggle (backed by user_follows)
+  const followMatch = pathname.match(/^\/api\/v1\/channels\/([A-Za-z0-9_-]{3,120})\/follow$/);
+  if (followMatch && method === 'POST') {
+    const targetUid = followMatch[1];
+    if (targetUid === caller.uid) {
+      return json({ error: 'You cannot follow yourself.' }, 400, corsHeaders);
+    }
+    try {
+      const delRes = await db
+        .prepare('DELETE FROM user_follows WHERE follower_uid = ? AND target_uid = ?')
+        .bind(caller.uid, targetUid)
+        .run();
+      let following = false;
+      if (Number(delRes.meta?.changes || 0) === 0) {
+        await db
+          .prepare('INSERT OR IGNORE INTO user_follows (follower_uid, target_uid, created_at) VALUES (?, ?, ?)')
+          .bind(caller.uid, targetUid, new Date().toISOString())
+          .run();
+        following = true;
+      }
+      const followerRow = await db
+        .prepare('SELECT COUNT(*) AS cnt FROM user_follows WHERE target_uid = ?')
+        .bind(targetUid)
+        .first<{ cnt: number }>();
+      return json({ following, followersCount: Number(followerRow?.cnt || 0) }, 200, corsHeaders);
+    } catch {
+      return json({ error: 'Follow service is not configured yet.' }, 503, corsHeaders);
+    }
   }
 
   // Notifications Center

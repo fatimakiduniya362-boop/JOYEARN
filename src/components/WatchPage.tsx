@@ -733,11 +733,11 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         const res = await getVlogComments(targetId, currentUser?.uid, video.vlogRef || null);
         setCommentsMeta(res);
         setVideoComments(res.comments);
-        if (video.vlogRef) {
+        if (video.vlogRef && res.canView && !res.deniedMessage) {
           setCommunityVlogs((prev) =>
             prev.map((v) =>
               v.id === video.vlogRef!.id
-                ? { ...v, commentPrivacy: res.privacy, commentCount: Math.max(res.totalCount, res.comments.length) }
+                ? { ...v, commentPrivacy: res.privacy, commentCount: res.totalCount }
                 : v
             )
           );
@@ -746,12 +746,13 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         setCommentsMeta({
           privacy: video.commentPrivacy || 'public',
           canView: true,
-          canPost: true,
-          comments: getReelComments(targetId),
+          canPost: false,
+          comments: [],
           ownerUid: video.vlogRef?.uid || '',
-          totalCount: video.commentCount || 0,
+          totalCount: 0,
+          deniedMessage: 'Could not load comments right now.',
         });
-        setVideoComments(getReelComments(targetId));
+        setVideoComments([]);
       } finally {
         setLoadingComments(false);
       }
@@ -969,8 +970,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({
         mediaUrl: validDirect ? rawUrl : DEFAULT_FALLBACK_VIDEO_STREAM,
         fallbackMediaUrl: vid.fallbackMediaUrl || DEFAULT_FALLBACK_VIDEO_STREAM,
         youtubeId: ytId,
-        likeCount: Math.max(catalogLikeCounts[vid.id] || 0, 0),
-        commentCount: catalogCommentCounts[vid.id] ?? getReelComments(vid.id).length,
+        likeCount: Math.max(0, Number(catalogLikeCounts[vid.id] || 0)),
+        commentCount: Math.max(0, Number(catalogCommentCounts[vid.id] || 0)),
         commentPrivacy: 'public',
       });
       seenIds.add(vid.id);
@@ -1416,15 +1417,17 @@ export const WatchPage: React.FC<WatchPageProps> = ({
       setCommentInput('');
       setReplyingToComment(null);
       setVideoComments((prev) => [res.comment!, ...prev]);
-      const nextCount = typeof res.commentCount === 'number' ? res.commentCount : videoComments.length + 1;
-      if (targetVideo.vlogRef) {
-        setCommunityVlogs((prev) =>
-          prev.map((v) =>
-            v.id === targetVideo.vlogRef!.id ? { ...v, commentCount: nextCount } : v
-          )
-        );
-      } else {
-        setCatalogCommentCounts((prev) => ({ ...prev, [targetVideo.id]: nextCount }));
+      if (typeof res.commentCount === 'number') {
+        const nextCount = res.commentCount;
+        if (targetVideo.vlogRef) {
+          setCommunityVlogs((prev) =>
+            prev.map((v) =>
+              v.id === targetVideo.vlogRef!.id ? { ...v, commentCount: nextCount } : v
+            )
+          );
+        } else {
+          setCatalogCommentCounts((prev) => ({ ...prev, [targetVideo.id]: nextCount }));
+        }
       }
       recordDailyFeatureActivity(authCheck.user.uid, 'feature_vlog_engage');
     } finally {
@@ -1446,13 +1449,17 @@ export const WatchPage: React.FC<WatchPageProps> = ({
       return;
     }
     setVideoComments((prev) => prev.filter((c) => c.id !== comment.id));
-    if (targetVideo.vlogRef) {
-      const nextCount = typeof res.commentCount === 'number' ? res.commentCount : Math.max(0, videoComments.length - 1);
-      setCommunityVlogs((prev) =>
-        prev.map((v) =>
-          v.id === targetVideo.vlogRef!.id ? { ...v, commentCount: nextCount } : v
-        )
-      );
+    if (typeof res.commentCount === 'number') {
+      const nextCount = res.commentCount;
+      if (targetVideo.vlogRef) {
+        setCommunityVlogs((prev) =>
+          prev.map((v) =>
+            v.id === targetVideo.vlogRef!.id ? { ...v, commentCount: nextCount } : v
+          )
+        );
+      } else {
+        setCatalogCommentCounts((prev) => ({ ...prev, [targetVideo.id]: nextCount }));
+      }
     }
     showToast('Comment deleted.');
   };

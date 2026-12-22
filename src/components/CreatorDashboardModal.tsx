@@ -247,13 +247,14 @@ export const CreatorDashboardModal: React.FC<CreatorDashboardModalProps> = ({
     });
     if (res.success) {
       setModComments((prev) => prev.filter((c) => c.id !== commentId));
-      setMyVlogs((prev) =>
-        prev.map((v) =>
-          v.id === moderatingVlog.id
-            ? { ...v, commentCount: Math.max(0, (v.commentCount || 1) - 1) }
-            : v
-        )
-      );
+      if (typeof res.commentCount === 'number') {
+        const confirmedCount = res.commentCount;
+        setMyVlogs((prev) =>
+          prev.map((v) =>
+            v.id === moderatingVlog.id ? { ...v, commentCount: confirmedCount } : v
+          )
+        );
+      }
     }
   };
 
