@@ -73,6 +73,9 @@ const ALLOWED_IMAGE_MIMES = new Map<string, string>([
   ['image/jpg', 'jpg'],
   ['image/png', 'png'],
   ['image/webp', 'webp'],
+  ['image/gif', 'gif'],
+  ['image/heic', 'heic'],
+  ['image/heif', 'heif'],
 ]);
 
 const ALLOWED_AUDIO_MIMES = new Map<string, string>([
@@ -88,8 +91,55 @@ const ALLOWED_AUDIO_MIMES = new Map<string, string>([
   ['audio/aac', 'aac'],
 ]);
 
-function resolveAllowedUploadSpec(rawMime: string): { kind: 'video' | 'image' | 'audio'; ext: string; maxBytes: number; cleanMime: string } | null {
-  const cleanMime = String(rawMime || '').split(';')[0].trim().toLowerCase();
+function inferMimeFromFileName(fileName?: string): string {
+  const lower = String(fileName || '').toLowerCase().split('?')[0].trim();
+  const ext = lower.includes('.') ? lower.slice(lower.lastIndexOf('.') + 1) : '';
+  switch (ext) {
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'png':
+      return 'image/png';
+    case 'webp':
+      return 'image/webp';
+    case 'gif':
+      return 'image/gif';
+    case 'heic':
+      return 'image/heic';
+    case 'heif':
+      return 'image/heif';
+    case 'mp4':
+    case 'm4v':
+      return 'video/mp4';
+    case 'webm':
+      return 'video/webm';
+    case 'mov':
+      return 'video/quicktime';
+    case '3gp':
+      return 'video/3gpp';
+    case '3g2':
+      return 'video/3gpp2';
+    case 'mp3':
+      return 'audio/mpeg';
+    case 'm4a':
+      return 'audio/mp4';
+    case 'ogg':
+      return 'audio/ogg';
+    case 'wav':
+      return 'audio/wav';
+    case 'aac':
+      return 'audio/aac';
+    default:
+      return '';
+  }
+}
+
+function resolveAllowedUploadSpec(rawMime: string, fileName?: string): { kind: 'video' | 'image' | 'audio'; ext: string; maxBytes: number; cleanMime: string } | null {
+  let cleanMime = String(rawMime || '').split(';')[0].trim().toLowerCase();
+  if (!cleanMime || cleanMime === 'application/octet-stream') {
+    const inferred = inferMimeFromFileName(fileName);
+    if (inferred) cleanMime = inferred;
+  }
   if (ALLOWED_VIDEO_MIMES.has(cleanMime)) {
     return { kind: 'video', ext: ALLOWED_VIDEO_MIMES.get(cleanMime)!, maxBytes: MAX_VIDEO_UPLOAD_BYTES, cleanMime };
   }
@@ -763,6 +813,7 @@ export async function createJoyEarnServer(options?: {
   };
 
   app.use('/api/v1/uploads/:uploadId/chunk', express.raw({ type: '*/*', limit: '25mb' }));
+  app.use('/api/v1/media/upload', express.raw({ type: '*/*', limit: '25mb' }));
   app.use(express.json({ limit: '6mb' }));
 
   const requireAuth = async (req: Request, res: Response, next: NextFunction) => {
@@ -1124,6 +1175,21 @@ export async function createJoyEarnServer(options?: {
     res.json({ ok: true, storageReady: true, timestamp: new Date().toISOString() });
   });
 
+  app.get('/api/v1/health/cloudflare', (_req, res) => {
+    res.json({
+      ok: true,
+      backend: 'express_local',
+      d1Bound: false,
+      r2Bound: false,
+      queueBound: false,
+      hmacSecretConfigured: true,
+      storageReady: true,
+      pushProvider: 'in_app_only',
+      pushConfigured: false,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
   // Exchange a verified Firebase ID token for a scoped JoyEarn API session token
   app.post('/api/v1/auth/session', apiRateLimiter(30, 60_000), async (req, res) => {
     const caller = await resolveCaller(req);
@@ -1157,15 +1223,21 @@ export async function createJoyEarnServer(options?: {
       }
     }
 
-    // Parse existing signed guest cookie if present
+    // Parse existing signed guest cookie (or Bearer token) if present
     let existingCaller: VerifiedCaller | null = null;
     const rawCookie = typeof req.headers.cookie === 'string' ? req.headers.cookie : '';
     const cookieMatch = rawCookie.match(/(?:^|;\s*)joyearn_guest_sid=([^;]+)/);
-    if (cookieMatch && cookieMatch[1]) {
-      const candidate = decodeURIComponent(cookieMatch[1]);
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const bearerCandidate = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const candidates = [
+      cookieMatch && cookieMatch[1] ? decodeURIComponent(cookieMatch[1]) : '',
+      bearerCandidate,
+    ].filter(Boolean);
+    for (const candidate of candidates) {
       const verified = verifySignedSessionToken(candidate);
       if (verified && verified.isGuest && /^guest_[a-zA-Z0-9_-]{8,64}$/.test(verified.uid)) {
         existingCaller = verified;
+        break;
       }
     }
 
@@ -1200,6 +1272,35 @@ export async function createJoyEarnServer(options?: {
       displayName: guestName,
       photoURL: guestPhoto,
     });
+  });
+
+  app.get('/api/v1/auth/me', apiRateLimiter(120, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const channel = ensureChannel(caller.uid, caller.name, caller.photoURL);
+    res.json({
+      uid: caller.uid,
+      email: caller.email,
+      displayName: channel.channelName || caller.name,
+      photoURL: channel.photoURL || caller.photoURL,
+      isGuest: Boolean(caller.isGuest),
+      isAdmin: Boolean(caller.isAdmin),
+      authSource: caller.authSource,
+    });
+  });
+
+  app.post('/api/v1/auth/logout', apiRateLimiter(60, 60_000), (req, res) => {
+    const isSecureReq =
+      req.secure ||
+      String(req.headers['x-forwarded-proto'] || '').toLowerCase().includes('https');
+    const cookieParts = [
+      'joyearn_guest_sid=',
+      'Path=/',
+      'HttpOnly',
+      'Max-Age=0',
+      ...(isSecureReq ? ['Secure', 'SameSite=None', 'Partitioned'] : ['SameSite=Lax']),
+    ];
+    res.setHeader('Set-Cookie', cookieParts.join('; '));
+    res.json({ ok: true });
   });
 
   // ============================================================================
@@ -1368,11 +1469,11 @@ export async function createJoyEarnServer(options?: {
     const caller = getCaller(req)!;
     const { fileName, mimeType, totalBytes } = req.body || {};
     const size = Number(totalBytes || 0);
-    const rawMime = typeof mimeType === 'string' && mimeType.trim() ? mimeType : 'video/mp4';
-    const spec = resolveAllowedUploadSpec(rawMime);
+    const rawMime = typeof mimeType === 'string' && mimeType.trim() ? mimeType : '';
+    const spec = resolveAllowedUploadSpec(rawMime || 'video/mp4', typeof fileName === 'string' ? fileName : undefined);
     if (!spec) {
       return res.status(400).json({
-        error: 'Unsupported media type. Allowed: MP4/MOV/WebM/3GP video, JPG/PNG/WebP image, MP3/M4A/WAV/OGG/AAC/WebM audio.',
+        error: 'Unsupported media type. Allowed: MP4/MOV/WebM/3GP video, JPG/PNG/WebP/GIF/HEIC/HEIF image, MP3/M4A/WAV/OGG/AAC/WebM audio.',
       });
     }
     if (!Number.isFinite(size) || size <= 0 || size > spec.maxBytes) {
@@ -1495,11 +1596,16 @@ export async function createJoyEarnServer(options?: {
     sessions[uploadId] = session;
     store.writeCollection('uploads', sessions);
 
+    const mediaUrl = `/api/v1/media/${mediaId}`;
     res.json({
       uploadId,
       mediaId,
       processingStatus: 'ready',
-      videoUrl: `/api/v1/media/${mediaId}`,
+      videoUrl: mediaUrl,
+      mediaUrl,
+      url: mediaUrl,
+      mimeType: mediaMeta[mediaId].mimeType,
+      size: mediaMeta[mediaId].sizeBytes,
       sizeBytes: mediaMeta[mediaId].sizeBytes,
     });
   });
@@ -1550,6 +1656,54 @@ export async function createJoyEarnServer(options?: {
     res.sendFile(filePath);
   });
 
+  // Single-shot upload for photos/avatars/audio (<= 25 MB) — parity with Cloudflare Worker
+  app.put('/api/v1/media/upload', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const headerMime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const queryMime = String(req.query.mimeType || '').split(';')[0].trim().toLowerCase();
+    const queryFileName = String(req.query.fileName || '');
+    const rawMime = headerMime && headerMime !== 'application/octet-stream' ? headerMime : queryMime;
+    const spec = resolveAllowedUploadSpec(rawMime, queryFileName);
+    if (!spec) {
+      return res.status(400).json({ error: 'Unsupported media type.' });
+    }
+
+    const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (bodyBuf.length === 0) {
+      return res.status(400).json({ error: 'Empty media upload body.' });
+    }
+    const maxSingleBytes = Math.min(spec.maxBytes, 25 * 1024 * 1024);
+    if (bodyBuf.length > maxSingleBytes) {
+      const limitMb = Math.round(maxSingleBytes / (1024 * 1024));
+      return res.status(413).json({ error: `Media file exceeds ${limitMb} MB limit.` });
+    }
+
+    const mediaId = `med_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
+    const finalFileName = `${mediaId}.${spec.ext}`;
+    const finalPath = store.resolveConfined(store.mediaDir, finalFileName);
+    fs.writeFileSync(finalPath, bodyBuf);
+
+    const mediaMeta = store.readCollection<Record<string, { fileName: string; mimeType: string; uid: string; sizeBytes: number }>>('media_manifest', {});
+    mediaMeta[mediaId] = {
+      fileName: finalFileName,
+      mimeType: spec.cleanMime,
+      uid: caller.uid,
+      sizeBytes: bodyBuf.length,
+    };
+    store.writeCollection('media_manifest', mediaMeta);
+
+    const mediaUrl = `/api/v1/media/${mediaId}`;
+    res.status(201).json({
+      mediaId,
+      mediaUrl,
+      videoUrl: mediaUrl,
+      url: mediaUrl,
+      mimeType: spec.cleanMime,
+      size: bodyBuf.length,
+      sizeBytes: bodyBuf.length,
+    });
+  });
+
   app.get('/api/v1/media/:mediaId', (req, res) => {
     const { mediaId } = req.params;
     if (!SAFE_ID_REGEX.test(mediaId)) {
@@ -1594,6 +1748,43 @@ export async function createJoyEarnServer(options?: {
     }
   });
 
+  // Delete orphaned uploaded media (owner or admin only; refuses if referenced by a published post)
+  app.delete('/api/v1/media/:mediaId', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { mediaId } = req.params;
+    if (!SAFE_ID_REGEX.test(mediaId)) {
+      return res.status(400).json({ error: 'Invalid media ID' });
+    }
+    const manifest = store.readCollection<Record<string, { fileName: string; mimeType: string; uid: string; sizeBytes: number }>>('media_manifest', {});
+    const entry = manifest[mediaId];
+    if (!entry) return res.status(404).json({ error: 'Media not found' });
+    if (entry.uid !== caller.uid && !caller.isAdmin) {
+      return res.status(403).json({ error: 'Not authorized to delete this media.' });
+    }
+
+    const mediaUrlRef = `/api/v1/media/${mediaId}`;
+    const allVlogs = store.readCollection<ServerVlogRecord[]>('vlogs', []);
+    const isReferenced = allVlogs.some(
+      (v) =>
+        v.mediaId === mediaId ||
+        v.videoUrl === mediaUrlRef ||
+        v.audioUrl === mediaUrlRef ||
+        v.thumbnail === mediaUrlRef ||
+        (Array.isArray(v.photoUrls) && v.photoUrls.includes(mediaUrlRef))
+    );
+    if (isReferenced) {
+      return res.status(409).json({ error: 'Media is still referenced by a published post.' });
+    }
+
+    const filePath = store.resolveConfined(store.mediaDir, entry.fileName);
+    if (fs.existsSync(filePath)) {
+      try { fs.unlinkSync(filePath); } catch {}
+    }
+    delete manifest[mediaId];
+    store.writeCollection('media_manifest', manifest);
+    res.json({ ok: true, mediaId, deleted: true });
+  });
+
   // ============================================================================
   // VLOGS CRUD & DISCOVERY FEEDS
   // ============================================================================
@@ -1604,7 +1795,7 @@ export async function createJoyEarnServer(options?: {
     const category = String(req.query.category || '').trim().toLowerCase();
     const q = String(req.query.q || '').trim().toLowerCase();
     const hashtag = String(req.query.hashtag || '').trim().toLowerCase().replace(/^#+/, '');
-    const creatorUid = String(req.query.creatorUid || '').trim();
+    const creatorUid = String(req.query.creatorUid || req.query.uid || '').trim();
     const includeOwn = req.query.includeOwn === 'true';
     const limitNum = Math.min(50, Math.max(1, Number(req.query.limit || 20)));
     const offsetNum = Math.max(0, Number(req.query.offset || 0));
@@ -1763,7 +1954,15 @@ export async function createJoyEarnServer(options?: {
     const body = req.body || {};
     const title = String(body.title || '').trim().slice(0, 120);
     const description = String(body.description || '').trim().slice(0, 400);
-    if (!title) return res.status(400).json({ error: 'Post title or caption is required.' });
+    const hasMediaAttachment = Boolean(
+      isSafeMediaUrl(body.videoUrl) ||
+      isSafeMediaUrl(body.audioUrl) ||
+      (Array.isArray(body.photoUrls) && body.photoUrls.some(isSafeMediaUrl)) ||
+      (typeof body.videoId === 'string' && body.videoId.trim().length === 11)
+    );
+    if (!title && body.allowEmptyCaption !== true && !hasMediaAttachment) {
+      return res.status(400).json({ error: 'Post title or caption is required.' });
+    }
 
     const idempotencyKey =
       typeof body.idempotencyKey === 'string' && /^[a-zA-Z0-9_:-]{6,120}$/.test(body.idempotencyKey.trim())

@@ -651,3 +651,77 @@ export function validateSelectedMediaFile(
     },
   };
 }
+
+/**
+ * Identifies image/video MIME types by inspecting the first 16 bytes of a File.
+ * Used as a fallback for Android Photo Picker / GET_CONTENT files that arrive
+ * with an empty MIME type or an extensionless numeric filename (e.g. "1000012345").
+ */
+export async function sniffMediaMimeFromFile(file: File): Promise<string | null> {
+  if (!file || file.size <= 0 || typeof file.slice !== 'function') return null;
+  try {
+    const header = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    if (header.length < 4) return null;
+
+    // JPEG: FF D8 FF
+    if (header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) {
+      return 'image/jpeg';
+    }
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (
+      header.length >= 8 &&
+      header[0] === 0x89 &&
+      header[1] === 0x50 &&
+      header[2] === 0x4e &&
+      header[3] === 0x47
+    ) {
+      return 'image/png';
+    }
+    // GIF: 47 49 46 38
+    if (header[0] === 0x47 && header[1] === 0x49 && header[2] === 0x46 && header[3] === 0x38) {
+      return 'image/gif';
+    }
+    // WEBP: RIFF....WEBP
+    if (
+      header.length >= 12 &&
+      header[0] === 0x52 &&
+      header[1] === 0x49 &&
+      header[2] === 0x46 &&
+      header[3] === 0x46 &&
+      header[8] === 0x57 &&
+      header[9] === 0x45 &&
+      header[10] === 0x42 &&
+      header[11] === 0x50
+    ) {
+      return 'image/webp';
+    }
+    // EBML (WebM / MKV): 1A 45 DF A3
+    if (header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3) {
+      return 'video/webm';
+    }
+    // ISO BMFF (MP4 / MOV / 3GP / HEIC / HEIF): offset 4..7 == "ftyp"
+    if (
+      header.length >= 12 &&
+      header[4] === 0x66 &&
+      header[5] === 0x74 &&
+      header[6] === 0x79 &&
+      header[7] === 0x70
+    ) {
+      const brand = String.fromCharCode(header[8], header[9], header[10], header[11]).toLowerCase();
+      if (brand === 'heic' || brand === 'heix' || brand === 'hevc' || brand === 'hevx' || brand === 'mif1' || brand === 'msf1') {
+        return 'image/heic';
+      }
+      if (brand === 'qt  ') {
+        return 'video/quicktime';
+      }
+      if (brand.startsWith('3g')) {
+        return 'video/3gpp';
+      }
+      return 'video/mp4';
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+

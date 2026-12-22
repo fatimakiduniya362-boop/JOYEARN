@@ -2945,18 +2945,6 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                           type="button"
                           onClick={() => {
                             setOpenMenuVideoId(null);
-                            handleTopGalleryClick();
-                          }}
-                          className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:bg-pink-50 flex items-center gap-2.5"
-                        >
-                          <Film className="w-4 h-4 text-[#ec0078]" />
-                          <span>Upload from Gallery</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenMenuVideoId(null);
                             setReportingVideo(video);
                           }}
                           className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-rose-600 hover:bg-rose-50 flex items-center gap-2.5"

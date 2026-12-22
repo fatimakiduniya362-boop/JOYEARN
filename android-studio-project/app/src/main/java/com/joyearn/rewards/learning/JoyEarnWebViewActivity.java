@@ -6,14 +6,17 @@ import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebResourceError;
@@ -38,12 +41,19 @@ import androidx.core.content.FileProvider;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -94,6 +104,10 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
 
     private final Map<String, CapturedMediaEntry> capturedMediaRegistry = new ConcurrentHashMap<>();
 
+    private static final long MAX_GALLERY_CACHE_BYTES = 105L * 1024L * 1024L;
+    private static final long GALLERY_CACHE_TTL_MS = 2L * 60L * 60L * 1000L;
+    private final ExecutorService galleryPickerExecutor = Executors.newSingleThreadExecutor();
+
     @Nullable
     private ValueCallback<Uri[]> pendingFileCallback;
     @Nullable
@@ -103,32 +117,171 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
     @Nullable
     protected Uri lastCapturedNativeMediaUri;
 
+    private void resolvePendingFileCallback(@Nullable Uri[] results) {
+        ValueCallback<Uri[]> callback = pendingFileCallback;
+        pendingFileCallback = null;
+        pendingCameraOutputUri = null;
+        if (callback == null) {
+            return;
+        }
+        try {
+            callback.onReceiveValue(results);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void cleanupOldGalleryPicks(@NonNull File picksDir) {
+        try {
+            File[] existing = picksDir.listFiles();
+            if (existing == null) return;
+            long cutoff = System.currentTimeMillis() - GALLERY_CACHE_TTL_MS;
+            for (File f : existing) {
+                if (f != null && f.isFile() && f.lastModified() < cutoff) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    @NonNull
+    private String resolveGalleryPickExtension(@NonNull Uri uri) {
+        String mimeType = null;
+        try {
+            mimeType = getContentResolver().getType(uri);
+        } catch (Exception ignored) {
+        }
+        if (mimeType != null && !mimeType.trim().isEmpty()) {
+            String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType.toLowerCase(Locale.US));
+            if (ext != null && !ext.trim().isEmpty()) {
+                if ("jpeg".equalsIgnoreCase(ext)) return ".jpg";
+                if ("qt".equalsIgnoreCase(ext)) return ".mov";
+                return "." + ext.toLowerCase(Locale.US);
+            }
+        }
+        String displayName = null;
+        try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    displayName = cursor.getString(idx);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        if (displayName != null) {
+            int dot = displayName.lastIndexOf('.');
+            if (dot >= 0 && dot < displayName.length() - 1) {
+                String ext = displayName.substring(dot + 1).toLowerCase(Locale.US).replaceAll("[^a-z0-9]", "");
+                if (ext.matches("jpg|jpeg|png|webp|gif|heic|heif|mp4|mov|m4v|webm|3gp|mkv|mp3|m4a|wav|ogg|aac")) {
+                    return "." + ("jpeg".equals(ext) ? "jpg" : ext);
+                }
+            }
+        }
+        return "";
+    }
+
+    @NonNull
+    private Uri persistSingleGalleryUri(@NonNull Uri rawUri, @NonNull File picksDir) {
+        String ownAuthority = getPackageName() + ".fileprovider";
+        if ("file".equalsIgnoreCase(rawUri.getScheme()) || ownAuthority.equals(rawUri.getAuthority())) {
+            return rawUri;
+        }
+        try {
+            getContentResolver().takePersistableUriPermission(rawUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {
+        }
+        String ext = resolveGalleryPickExtension(rawUri);
+        File target = null;
+        long total = 0L;
+        try (InputStream in = getContentResolver().openInputStream(rawUri)) {
+            if (in == null) {
+                return rawUri;
+            }
+            if (!picksDir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                picksDir.mkdirs();
+            }
+            target = File.createTempFile("joyearn_pick_", ext.isEmpty() ? ".bin" : ext, picksDir);
+            try (OutputStream out = new FileOutputStream(target)) {
+                byte[] buffer = new byte[64 * 1024];
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    total += read;
+                    if (total > MAX_GALLERY_CACHE_BYTES) {
+                        //noinspection ResultOfMethodCallIgnored
+                        target.delete();
+                        return rawUri;
+                    }
+                    out.write(buffer, 0, read);
+                }
+                out.flush();
+            }
+            if (total <= 0L) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+                return rawUri;
+            }
+            return FileProvider.getUriForFile(this, ownAuthority, target);
+        } catch (Exception ignored) {
+            if (target != null && target.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+            }
+            return rawUri;
+        }
+    }
+
+    private void deliverPersistedGalleryUris(@NonNull List<Uri> rawUris) {
+        galleryPickerExecutor.execute(() -> {
+            File picksDir = new File(getCacheDir(), "gallery_picks");
+            cleanupOldGalleryPicks(picksDir);
+            List<Uri> resolved = new ArrayList<>(rawUris.size());
+            for (Uri uri : rawUris) {
+                resolved.add(persistSingleGalleryUri(uri, picksDir));
+            }
+            final Uri[] finalArray = resolved.isEmpty() ? null : resolved.toArray(new Uri[0]);
+            mainHandler.post(() -> resolvePendingFileCallback(finalArray));
+        });
+    }
+
     private final ActivityResultLauncher<Intent> fileChooserLauncher =
         registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
             if (pendingFileCallback == null) return;
-            Uri[] results = null;
-            if (result.getResultCode() == RESULT_OK) {
-                Intent data = result.getData();
-                if (data != null && data.getClipData() != null && data.getClipData().getItemCount() > 0) {
-                    ClipData clip = data.getClipData();
-                    int count = Math.min(clip.getItemCount(), 10);
-                    List<Uri> uris = new ArrayList<>();
-                    for (int i = 0; i < count; i++) {
-                        Uri u = clip.getItemAt(i).getUri();
-                        if (u != null) uris.add(u);
-                    }
-                    if (!uris.isEmpty()) {
-                        results = uris.toArray(new Uri[0]);
-                    }
-                } else if (data != null && data.getData() != null) {
-                    results = new Uri[]{data.getData()};
-                } else if (pendingCameraOutputUri != null) {
-                    results = new Uri[]{pendingCameraOutputUri};
+            Uri cameraFallback = pendingCameraOutputUri;
+            if (result.getResultCode() != RESULT_OK) {
+                resolvePendingFileCallback(null);
+                return;
+            }
+
+            Intent data = result.getData();
+            Set<Uri> uniqueUris = new LinkedHashSet<>();
+            if (data != null && data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+                ClipData clip = data.getClipData();
+                int count = Math.min(clip.getItemCount(), 10);
+                for (int i = 0; i < count; i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null) uniqueUris.add(u);
                 }
             }
-            pendingFileCallback.onReceiveValue(results);
-            pendingFileCallback = null;
-            pendingCameraOutputUri = null;
+            if (uniqueUris.isEmpty() && data != null && data.getData() != null) {
+                uniqueUris.add(data.getData());
+            }
+            if (uniqueUris.isEmpty() && cameraFallback != null) {
+                uniqueUris.add(cameraFallback);
+            }
+            if (uniqueUris.isEmpty()) {
+                resolvePendingFileCallback(null);
+                return;
+            }
+
+            List<Uri> collected = new ArrayList<>(uniqueUris);
+            if (cameraFallback != null && collected.size() == 1 && cameraFallback.equals(collected.get(0))) {
+                resolvePendingFileCallback(collected.toArray(new Uri[0]));
+            } else {
+                deliverPersistedGalleryUris(collected);
+            }
         });
 
     private final ActivityResultLauncher<String> postNotificationPermissionLauncher =
@@ -377,6 +530,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         settings.setUseWideViewPort(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setAllowFileAccess(true);
+        settings.setAllowContentAccess(true);
         settings.setAllowFileAccessFromFileURLs(false);
         settings.setAllowUniversalAccessFromFileURLs(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
@@ -981,7 +1135,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         if (controller.canRequestAds()) {
             controller.preloadAllFormats(getApplicationContext());
             attachBannerWhenContainerReady();
-        } else {
+        } else if (pendingFileCallback == null) {
             controller.retryConsentIfNeeded(this);
         }
     }
@@ -1009,9 +1163,9 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
             }
             pendingPermissionRequest = null;
         }
-        if (pendingFileCallback != null) {
-            pendingFileCallback.onReceiveValue(null);
-            pendingFileCallback = null;
+        resolvePendingFileCallback(null);
+        if (isFinishing()) {
+            galleryPickerExecutor.shutdownNow();
         }
         capturedMediaRegistry.clear();
         JoyEarnAdsController.getInstance().destroyBanner();
@@ -1027,9 +1181,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
 
     @Override
     public void launchCameraCapture(@NonNull ValueCallback<Uri[]> callback, boolean isVideo) {
-        if (pendingFileCallback != null) {
-            pendingFileCallback.onReceiveValue(null);
-        }
+        resolvePendingFileCallback(null);
         pendingFileCallback = callback;
         pendingCameraOutputUri = null;
         try {
@@ -1057,9 +1209,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
                     : JoyEarnWebChromeClient.buildSystemPhotoCameraIntent(pendingCameraOutputUri);
                 fileChooserLauncher.launch(fallbackIntent);
             } catch (Exception ignored) {
-                pendingFileCallback.onReceiveValue(null);
-                pendingFileCallback = null;
-                pendingCameraOutputUri = null;
+                resolvePendingFileCallback(null);
             }
         }
     }
@@ -1075,34 +1225,34 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         @NonNull String[] acceptTypes,
         boolean allowMultiple
     ) {
-        if (pendingFileCallback != null) {
-            pendingFileCallback.onReceiveValue(null);
-        }
+        resolvePendingFileCallback(null);
         pendingFileCallback = callback;
         pendingCameraOutputUri = null;
         try {
-            fileChooserLauncher.launch(
-                JoyEarnWebChromeClient.buildSystemGalleryPickerIntent(acceptTypes, allowMultiple)
-            );
-        } catch (Exception ignored) {
-            // Clean fallback to legacy GET_CONTENT if OEM lacks ACTION_PICK_IMAGES activity
-            try {
-                Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
-                fallback.addCategory(Intent.CATEGORY_OPENABLE);
-                if (allowMultiple) {
-                    fallback.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                }
-                fallback.setType("*/*");
-                fallback.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
-                    "image/jpeg", "image/png", "image/webp",
-                    "video/mp4", "video/quicktime", "video/webm", "video/3gpp",
-                    "audio/mpeg", "audio/mp4", "audio/wav", "audio/ogg", "audio/webm"
-                });
-                fileChooserLauncher.launch(fallback);
-            } catch (Exception ignored2) {
-                pendingFileCallback.onReceiveValue(null);
-                pendingFileCallback = null;
+            Intent pickerIntent = JoyEarnWebChromeClient.buildSystemGalleryPickerIntent(acceptTypes, allowMultiple);
+            if (pickerIntent.resolveActivity(getPackageManager()) != null) {
+                fileChooserLauncher.launch(pickerIntent);
+                return;
             }
+        } catch (Exception ignored) {
+        }
+        // Clean fallback to legacy GET_CONTENT if OEM lacks ACTION_PICK_IMAGES activity
+        try {
+            Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+            fallback.addCategory(Intent.CATEGORY_OPENABLE);
+            fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            if (allowMultiple) {
+                fallback.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            }
+            fallback.setType("*/*");
+            fallback.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "image/jpeg", "image/png", "image/webp",
+                "video/mp4", "video/quicktime", "video/webm", "video/3gpp",
+                "audio/mpeg", "audio/mp4", "audio/wav", "audio/ogg", "audio/webm"
+            });
+            fileChooserLauncher.launch(fallback);
+        } catch (Exception ignored2) {
+            resolvePendingFileCallback(null);
         }
     }
 

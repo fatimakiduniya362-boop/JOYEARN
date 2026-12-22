@@ -1490,14 +1490,6 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
                 <motion.button
                   type="button"
                   whileTap={reducedMotion ? undefined : { scale: 0.94 }}
-                  onClick={() => setIsCreateSheetOpen(true)}
-                  className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-[#ec0078] to-purple-600 text-xs font-black text-white inline-flex items-center gap-1.5 shadow-lg shadow-pink-600/30"
-                >
-                  <Plus className="w-4 h-4" /> Upload Video
-                </motion.button>
-                <motion.button
-                  type="button"
-                  whileTap={reducedMotion ? undefined : { scale: 0.94 }}
                   onClick={() => onOpenCameraStudio()}
                   className="px-4 py-2.5 rounded-2xl bg-white/10 hover:bg-white/15 border border-pink-500/40 text-xs font-black text-white inline-flex items-center gap-1.5"
                 >
@@ -2210,7 +2202,7 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
                 <div>
                   <h3 className="text-base font-black text-white">Create Entertainment Video</h3>
                   <p className="text-xs text-slate-400">
-                    Choose Camera to record fresh clips or Gallery to upload an existing video.
+                    Open the live camera to record fresh clips.
                   </p>
                 </div>
                 <button
@@ -2222,7 +2214,7 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3">
                 <motion.button
                   type="button"
                   whileTap={reducedMotion ? undefined : { scale: 0.95 }}
@@ -2239,28 +2231,6 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
                     <p className="text-[11px] text-pink-100">Open camera &amp; record</p>
                   </div>
                 </motion.button>
-
-                <motion.button
-                  type="button"
-                  whileTap={reducedMotion ? undefined : { scale: 0.95 }}
-                  onClick={() => {
-                    soundService.playClick();
-                    setIsCreateSheetOpen(false);
-                    if (reelsGalleryInputRef.current) {
-                      reelsGalleryInputRef.current.value = '';
-                      reelsGalleryInputRef.current.click();
-                    } else {
-                      onOpenGalleryUpload();
-                    }
-                  }}
-                  className="p-4 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-white text-left space-y-2 min-h-[110px]"
-                >
-                  <Images className="w-7 h-7 text-pink-400" />
-                  <div>
-                    <p className="text-sm font-black">Upload from Gallery</p>
-                    <p className="text-[11px] text-slate-300">Pick video &amp; post fast</p>
-                  </div>
-                </motion.button>
               </div>
             </motion.div>
           </motion.div>
@@ -2274,8 +2244,10 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
         accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm,video/3gpp,video/x-matroska,image/*,video/*"
         className="hidden"
         onChange={(e) => {
-          const file = e.target.files?.[0];
-          e.target.value = '';
+          const inputEl = e.currentTarget || e.target;
+          const files = inputEl.files ? Array.from(inputEl.files) : [];
+          inputEl.value = '';
+          const file = files[0];
           if (!file) return;
           onOpenGalleryUpload(file);
         }}

@@ -702,6 +702,30 @@ export async function handleAdMobWorkerRequest(
     }
   }
 
+  // 3e. Unified health check endpoint (prevents 404 on /api/v1/health)
+  if (request.method === 'GET' && url.pathname === '/api/v1/health') {
+    const d1Bound = Boolean(env.JOYEARN_DB);
+    const r2Bound = Boolean(env.JOYEARN_MEDIA);
+    const queueBound = Boolean(env.NOTIFICATION_QUEUE);
+    const hmacSecretConfigured = Boolean(
+      env.SESSION_HMAC_SECRET && env.SESSION_HMAC_SECRET.trim().length >= 16
+    );
+    return jsonResponse(
+      {
+        ok: true,
+        backend: 'cloudflare',
+        d1Bound,
+        r2Bound,
+        queueBound,
+        hmacSecretConfigured,
+        storageReady: d1Bound && r2Bound,
+        timestamp: new Date().toISOString(),
+      },
+      200,
+      corsHeaders
+    );
+  }
+
   // 3e. Public legitimate market candles & FX snapshot for JoyEarn Demo Trading UI
   if (request.method === 'GET' && url.pathname === '/api/v1/trading/market') {
     const snapshot = await getTradingMarketSnapshot({

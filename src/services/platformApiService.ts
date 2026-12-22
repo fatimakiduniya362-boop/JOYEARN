@@ -138,6 +138,49 @@ const inFlightGetRequests = new Map<
   Promise<{ ok: boolean; status: number; data?: any; error?: string; authRequired?: boolean }>
 >();
 
+function inferMimeFromName(fileName: string | undefined): string | null {
+  const clean = String(fileName || '').trim().toLowerCase();
+  const match = clean.match(/\.([a-z0-9]+)$/);
+  if (!match) return null;
+  switch (match[1]) {
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'png':
+      return 'image/png';
+    case 'webp':
+      return 'image/webp';
+    case 'gif':
+      return 'image/gif';
+    case 'heic':
+      return 'image/heic';
+    case 'heif':
+      return 'image/heif';
+    case 'mp4':
+      return 'video/mp4';
+    case 'mov':
+      return 'video/quicktime';
+    case 'webm':
+      return 'video/webm';
+    case '3gp':
+      return 'video/3gpp';
+    case 'm4v':
+      return 'video/x-m4v';
+    case 'mp3':
+      return 'audio/mpeg';
+    case 'm4a':
+      return 'audio/mp4';
+    case 'wav':
+      return 'audio/wav';
+    case 'ogg':
+      return 'audio/ogg';
+    case 'aac':
+      return 'audio/aac';
+    default:
+      return null;
+  }
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
@@ -247,21 +290,56 @@ export async function apiFetch<T = any>(
         throw lastNetErr || new Error('Request timed out.');
       }
 
-      // If a Cloudflare guest token expired or was invalidated (401), do not loop endlessly;
-      // refresh once ONLY if an active legacy Firebase session exists.
-      if (resp.status === 401 && options.requireAuth && !getPlatformApiSessionToken() && auth?.currentUser) {
-        const refreshedHeaders = await getAuthBearerHeader(true);
-        if (refreshedHeaders.Authorization) {
-          authHeaders = refreshedHeaders;
-          resp = await fetchWithTimeout(
-            resolvedUrl,
-            {
-              ...options,
-              credentials: options.credentials ?? 'include',
-              headers: buildHeaders(authHeaders),
-            },
-            timeoutMs
-          );
+      // If a Cloudflare guest token expired or was invalidated (e.g. server restart),
+      // renew it once via POST /api/v1/auth/guest and retry without looping.
+      if (resp.status === 401 && options.requireAuth) {
+        if (getPlatformApiSessionToken() && !auth?.currentUser && !resolvedUrl.endsWith('/api/v1/auth/guest')) {
+          try {
+            const renewResp = await fetchWithTimeout(
+              buildPlatformApiUrl('/api/v1/auth/guest'),
+              {
+                method: 'POST',
+                credentials: 'include',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-Requested-With': 'JoyEarn',
+                },
+              },
+              8_000
+            );
+            if (renewResp.ok) {
+              const renewData = (await renewResp.json().catch(() => null)) as { token?: string; uid?: string } | null;
+              if (renewData?.token && renewData?.uid) {
+                setPlatformApiSessionToken(renewData.token, renewData.uid);
+                authHeaders = { Authorization: `Bearer ${renewData.token}` };
+                resp = await fetchWithTimeout(
+                  resolvedUrl,
+                  {
+                    ...options,
+                    credentials: options.credentials ?? 'include',
+                    headers: buildHeaders(authHeaders),
+                  },
+                  timeoutMs
+                );
+              }
+            }
+          } catch {
+            // Keep original 401 response below
+          }
+        } else if (!getPlatformApiSessionToken() && auth?.currentUser) {
+          const refreshedHeaders = await getAuthBearerHeader(true);
+          if (refreshedHeaders.Authorization) {
+            authHeaders = refreshedHeaders;
+            resp = await fetchWithTimeout(
+              resolvedUrl,
+              {
+                ...options,
+                credentials: options.credentials ?? 'include',
+                headers: buildHeaders(authHeaders),
+              },
+              timeoutMs
+            );
+          }
         }
       }
 
@@ -423,7 +501,11 @@ export class ChunkedUploadController {
   ): Promise<{ mediaId: string; videoUrl: string; mediaUrl: string; mimeType: string; size: number }> {
     this.cancelled = false;
     this.statusCallback = callbacks?.onStatusChange || null;
-    const normalizedMime = (mimeTypeOverride || blob.type || 'application/octet-stream').trim().toLowerCase();
+    const rawMime = (mimeTypeOverride || blob.type || '').split(';')[0].trim().toLowerCase();
+    const normalizedMime =
+      rawMime && rawMime !== 'application/octet-stream'
+        ? rawMime
+        : inferMimeFromName(fileName) || 'video/mp4';
 
     if (!blob || blob.size <= 0) {
       throw new Error('Selected file is empty.');
@@ -542,7 +624,11 @@ export async function uploadSingleMediaToCloudflare(
   mimeTypeOverride?: string,
   callbacks?: ChunkedUploadCallbacks
 ): Promise<{ mediaId: string; mediaUrl: string; mimeType: string; size: number }> {
-  const mime = (mimeTypeOverride || blob.type || 'application/octet-stream').trim().toLowerCase();
+  const rawMime = (mimeTypeOverride || blob.type || '').split(';')[0].trim().toLowerCase();
+  const mime =
+    rawMime && rawMime !== 'application/octet-stream'
+      ? rawMime
+      : inferMimeFromName(fileName) || 'image/jpeg';
   if (blob.size > 20 * 1024 * 1024) {
     const controller = new ChunkedUploadController();
     const res = await controller.uploadBlob(blob, fileName, callbacks, mime);

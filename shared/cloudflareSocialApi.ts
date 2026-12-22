@@ -302,8 +302,55 @@ function randomId(prefix: string): string {
   return `${prefix}_${Date.now()}_${hex}`;
 }
 
-function resolveUploadSpec(rawMime: string) {
-  const clean = String(rawMime || '').split(';')[0].trim().toLowerCase();
+function inferMimeFromFileName(fileName: string | null | undefined): string | null {
+  const clean = String(fileName || '').trim().toLowerCase();
+  const match = clean.match(/\.([a-z0-9]+)$/);
+  if (!match) return null;
+  switch (match[1]) {
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'png':
+      return 'image/png';
+    case 'webp':
+      return 'image/webp';
+    case 'gif':
+      return 'image/gif';
+    case 'heic':
+      return 'image/heic';
+    case 'heif':
+      return 'image/heif';
+    case 'mp4':
+      return 'video/mp4';
+    case 'mov':
+      return 'video/quicktime';
+    case 'webm':
+      return 'video/webm';
+    case '3gp':
+      return 'video/3gpp';
+    case 'm4v':
+      return 'video/x-m4v';
+    case 'mp3':
+      return 'audio/mpeg';
+    case 'm4a':
+      return 'audio/mp4';
+    case 'wav':
+      return 'audio/wav';
+    case 'ogg':
+      return 'audio/ogg';
+    case 'aac':
+      return 'audio/aac';
+    default:
+      return null;
+  }
+}
+
+function resolveUploadSpec(rawMime: string, fileName?: string | null) {
+  let clean = String(rawMime || '').split(';')[0].trim().toLowerCase();
+  if (!clean || clean === 'application/octet-stream') {
+    const inferred = inferMimeFromFileName(fileName);
+    if (inferred) clean = inferred;
+  }
   const hit = ALLOWED_MEDIA_MIMES[clean];
   if (!hit) return null;
   return { cleanMime: clean === 'image/jpg' ? 'image/jpeg' : clean === 'audio/mp3' ? 'audio/mpeg' : clean, ...hit };
@@ -906,7 +953,7 @@ export async function dispatchCloudflareSocialApi(params: {
 
   if (pathname === '/api/v1/vlogs' && method === 'GET') {
     const caller = await resolveCfCaller(request, env);
-    const ownerFilter = url.searchParams.get('uid')?.trim() || '';
+    const ownerFilter = (url.searchParams.get('uid') || url.searchParams.get('creatorUid') || '').trim();
     const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 30)));
     const mediaKindFilter = url.searchParams.get('mediaKind')?.trim().toLowerCase() || '';
     const beforeCursor = url.searchParams.get('before')?.trim() || '';
@@ -1098,8 +1145,11 @@ export async function dispatchCloudflareSocialApi(params: {
   // Single-shot R2 upload for photos/avatars/audio (<= 25 MB)
   if (pathname === '/api/v1/media/upload' && method === 'PUT') {
     if (!r2) return json({ error: 'Cloudflare R2 bucket (JOYEARN_MEDIA) is not configured.' }, 503, corsHeaders);
-    const rawMime = request.headers.get('content-type') || 'image/jpeg';
-    const spec = resolveUploadSpec(rawMime);
+    const headerMime = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const queryMime = (url.searchParams.get('mimeType') || '').split(';')[0].trim().toLowerCase();
+    const queryFileName = url.searchParams.get('fileName') || '';
+    const rawMime = headerMime && headerMime !== 'application/octet-stream' ? headerMime : queryMime;
+    const spec = resolveUploadSpec(rawMime, queryFileName);
     if (!spec) {
       return json({ error: 'Unsupported media type.' }, 400, corsHeaders);
     }
@@ -1211,7 +1261,7 @@ export async function dispatchCloudflareSocialApi(params: {
     if (!r2) return json({ error: 'Cloudflare R2 bucket (JOYEARN_MEDIA) is not configured.' }, 503, corsHeaders);
     let body: any = {};
     try { body = await request.json(); } catch { return json({ error: 'Invalid JSON.' }, 400, corsHeaders); }
-    const spec = resolveUploadSpec(String(body.mimeType || 'video/mp4'));
+    const spec = resolveUploadSpec(String(body.mimeType || ''), String(body.fileName || ''));
     if (!spec) {
       return json({ error: 'Unsupported media type. Allowed: video (MP4/MOV/WebM/3GP), image (JPG/PNG/WebP/GIF/HEIC), audio (MP3/M4A/WAV/OGG/AAC/WebM).' }, 400, corsHeaders);
     }
@@ -1344,6 +1394,10 @@ export async function dispatchCloudflareSocialApi(params: {
         mediaId,
         processingStatus: 'ready',
         videoUrl: `/api/v1/media/${mediaId}`,
+        mediaUrl: `/api/v1/media/${mediaId}`,
+        url: `/api/v1/media/${mediaId}`,
+        mimeType: String(row.mime_type || 'video/mp4'),
+        size: Number(row.received_bytes),
         sizeBytes: Number(row.received_bytes),
       },
       200,

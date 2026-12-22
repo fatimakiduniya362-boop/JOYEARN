@@ -22,6 +22,7 @@ import {
   ShieldAlert,
   Camera,
   Upload,
+  MoreHorizontal,
 } from 'lucide-react';
 import { AppUser } from '../types';
 import {
@@ -95,7 +96,8 @@ export const CreatorDashboardModal: React.FC<CreatorDashboardModalProps> = ({
   const [savingEdit, setSavingEdit] = useState(false);
 
   const [deletingVlogId, setDeletingVlogId] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [postMenuItem, setPostMenuItem] = useState<VlogItem | null>(null);
+  const [confirmDeleteItem, setConfirmDeleteItem] = useState<VlogItem | null>(null);
 
   const [moderatingVlog, setModeratingVlog] = useState<VlogItem | null>(null);
   const [modComments, setModComments] = useState<ReelComment[]>([]);
@@ -131,7 +133,8 @@ export const CreatorDashboardModal: React.FC<CreatorDashboardModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setEditingVlog(null);
-    setConfirmDeleteId(null);
+    setPostMenuItem(null);
+    setConfirmDeleteItem(null);
     setModeratingVlog(null);
     setStatusMsg(null);
     setErrorMsg(null);
@@ -213,7 +216,8 @@ export const CreatorDashboardModal: React.FC<CreatorDashboardModalProps> = ({
         return;
       }
       setMyVlogs((prev) => prev.filter((v) => v.id !== vlogId));
-      setConfirmDeleteId(null);
+      setConfirmDeleteItem(null);
+      setPostMenuItem(null);
       setStatusMsg('Video deleted permanently.');
       onFeedMutated?.();
     } finally {
@@ -470,7 +474,7 @@ export const CreatorDashboardModal: React.FC<CreatorDashboardModalProps> = ({
               ) : activeTab === 'videos' ? (
                 <div className="space-y-3">
                   {/* Quick Create Bar */}
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 gap-2">
                     <button
                       type="button"
                       onClick={() => {
@@ -481,17 +485,6 @@ export const CreatorDashboardModal: React.FC<CreatorDashboardModalProps> = ({
                     >
                       <Camera className="w-4 h-4" />
                       <span>Record Video</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenUpload?.();
-                      }}
-                      className="min-h-[44px] px-3 rounded-2xl bg-pink-50 border border-pink-200 text-[#831843] text-xs font-black flex items-center justify-center gap-1.5"
-                    >
-                      <Upload className="w-4 h-4 text-[#ec0078]" />
-                      <span>Upload from Gallery</span>
                     </button>
                   </div>
 
@@ -647,119 +640,60 @@ export const CreatorDashboardModal: React.FC<CreatorDashboardModalProps> = ({
                       </p>
                     </div>
                   ) : (
-                    myVlogs.map((item) => (
-                      <div
-                        key={item.id}
-                        className="p-3 rounded-2xl border border-pink-100 bg-white space-y-2.5"
-                      >
-                        <div className="flex items-start gap-3">
-                          <img
-                            src={item.thumbnail}
-                            alt={item.title}
-                            className="w-24 aspect-video rounded-xl object-cover bg-slate-100 shrink-0"
-                          />
-                          <div className="flex-1 min-w-0">
-                            <h4 className="text-xs font-extrabold text-slate-900 truncate">
-                              {item.title}
-                            </h4>
-                            <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                              {item.viewCount || 0} views • {item.likeCount || 0} likes •{' '}
-                              {item.commentCount || 0} comments
-                            </p>
-                            <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[10px] font-bold">
-                              <span
-                                className={`px-2 py-0.5 rounded inline-flex items-center gap-1 ${
-                                  item.visibility === 'private'
-                                    ? 'bg-slate-900 text-white'
-                                    : item.visibility === 'unlisted'
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-pink-100 text-[#831843]'
-                                }`}
-                              >
-                                {item.visibility === 'private' ? (
-                                  <Lock className="w-2.5 h-2.5" />
-                                ) : item.visibility === 'unlisted' ? (
-                                  <EyeOff className="w-2.5 h-2.5" />
-                                ) : (
-                                  <Globe className="w-2.5 h-2.5" />
-                                )}
-                                <span className="capitalize">{item.visibility || 'public'}</span>
-                              </span>
-                              <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 capitalize">
-                                {item.status}
-                              </span>
-                              {item.processingStatus && (
-                                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 capitalize">
-                                  {item.processingStatus}
-                                </span>
-                              )}
-                            </div>
+                    myVlogs.map((item) => {
+                      const isPrivate = item.visibility === 'private';
+                      const isUnlisted = item.visibility === 'unlisted';
+                      return (
+                        <div
+                          key={item.id}
+                          className="p-3 rounded-2xl border border-black/10 bg-white flex items-start gap-3 shadow-xs"
+                        >
+                          <div className="relative w-24 sm:w-28 aspect-[4/5] sm:aspect-video rounded-xl overflow-hidden bg-black shrink-0">
+                            {item.thumbnail ? (
+                              <img
+                                src={item.thumbnail}
+                                alt={item.title || 'Post media'}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center bg-black text-white/40">
+                                <Video className="w-5 h-5" />
+                              </div>
+                            )}
                           </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-pink-50">
+                          <div className="flex-1 min-w-0 py-0.5 space-y-1">
+                            <h4 className="text-sm font-bold text-slate-900 line-clamp-2 leading-snug">
+                              {item.title || 'Post'}
+                            </h4>
+                            <p className="text-xs text-slate-500 tabular-nums">
+                              {item.viewCount || 0} views · {item.likeCount || 0} likes · {item.commentCount || 0} comments
+                            </p>
+                            {(isPrivate || isUnlisted) && (
+                              <p className="text-[11px] font-medium text-slate-500 inline-flex items-center gap-1 pt-0.5">
+                                {isPrivate ? (
+                                  <Lock className="w-3 h-3" />
+                                ) : (
+                                  <EyeOff className="w-3 h-3" />
+                                )}
+                                <span>{isPrivate ? 'Only me' : 'Only with link'}</span>
+                              </p>
+                            )}
+                          </div>
                           <button
                             type="button"
-                            onClick={() => startEditingVlog(item)}
-                            className="px-2.5 py-1.5 rounded-xl bg-pink-50 hover:bg-pink-100 text-[#831843] text-[11px] font-bold flex items-center gap-1"
+                            onClick={() => {
+                              soundService.playClick();
+                              setPostMenuItem(item);
+                            }}
+                            aria-label="Post options"
+                            className="w-10 h-10 rounded-full hover:bg-black/5 text-slate-700 flex items-center justify-center shrink-0 active:scale-95 transition-all"
                           >
-                            <Edit3 className="w-3 h-3" />
-                            <span>Edit</span>
+                            <MoreHorizontal className="w-5 h-5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenModeration(item)}
-                            className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1"
-                          >
-                            <MessageCircle className="w-3 h-3" />
-                            <span>Comments</span>
-                          </button>
-                          {(item.status === 'rejected' ||
-                            item.status === 'removed' ||
-                            (item.reportCount || 0) >= 3) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onClose();
-                                onOpenAppeal?.(item.id, item.title);
-                              }}
-                              className="px-2.5 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-bold flex items-center gap-1"
-                            >
-                              <AlertTriangle className="w-3 h-3" />
-                              <span>Appeal</span>
-                            </button>
-                          )}
-                          {confirmDeleteId === item.id ? (
-                            <div className="ml-auto flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={deletingVlogId === item.id}
-                                onClick={() => handleDeleteVideo(item.id)}
-                                className="px-2.5 py-1.5 rounded-xl bg-rose-600 text-white text-[11px] font-black"
-                              >
-                                {deletingVlogId === item.id ? 'Deleting...' : 'Confirm Delete'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(null)}
-                                className="px-2 py-1.5 rounded-xl bg-slate-100 text-slate-600 text-[11px] font-bold"
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(item.id)}
-                              className="ml-auto px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-bold flex items-center gap-1"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                              <span>Delete</span>
-                            </button>
-                          )}
                         </div>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               ) : activeTab === 'drafts' ? (
@@ -869,6 +803,147 @@ export const CreatorDashboardModal: React.FC<CreatorDashboardModalProps> = ({
           </>
         )}
       </div>
+
+      {/* Bottom Sheet Menu for Post Options */}
+      {postMenuItem && (
+        <div
+          className="fixed inset-0 z-[105] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setPostMenuItem(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Post options"
+            className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl px-4 pt-3 pb-5 shadow-2xl space-y-1.5"
+          >
+            <div className="w-10 h-1 bg-slate-300 rounded-full mx-auto mb-3 sm:hidden" />
+            <div className="px-2 pb-2.5 border-b border-slate-100">
+              <p className="text-sm font-bold text-slate-900 truncate">
+                {postMenuItem.title || 'Post'}
+              </p>
+              <p className="text-xs text-slate-500">
+                {postMenuItem.visibility === 'private'
+                  ? 'Only me'
+                  : postMenuItem.visibility === 'unlisted'
+                  ? 'Only with link'
+                  : 'Visible to everyone'}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = postMenuItem;
+                setPostMenuItem(null);
+                startEditingVlog(target);
+              }}
+              className="w-full min-h-[52px] px-3 rounded-2xl hover:bg-slate-100 flex items-center gap-3 text-left"
+            >
+              <Edit3 className="w-4.5 h-4.5 text-slate-800" />
+              <span className="text-[15px] font-semibold text-slate-900">Edit post</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = postMenuItem;
+                setPostMenuItem(null);
+                handleOpenModeration(target);
+              }}
+              className="w-full min-h-[52px] px-3 rounded-2xl hover:bg-slate-100 flex items-center gap-3 text-left"
+            >
+              <MessageCircle className="w-4.5 h-4.5 text-slate-800" />
+              <span className="text-[15px] font-semibold text-slate-900">Comments</span>
+            </button>
+
+            {(postMenuItem.status === 'rejected' ||
+              postMenuItem.status === 'removed' ||
+              (postMenuItem.reportCount || 0) >= 3) && (
+              <button
+                type="button"
+                onClick={() => {
+                  const target = postMenuItem;
+                  setPostMenuItem(null);
+                  onClose();
+                  onOpenAppeal?.(target.id, target.title);
+                }}
+                className="w-full min-h-[52px] px-3 rounded-2xl hover:bg-amber-50 flex items-center gap-3 text-left"
+              >
+                <AlertTriangle className="w-4.5 h-4.5 text-amber-700" />
+                <span className="text-[15px] font-semibold text-amber-900">Appeal decision</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = postMenuItem;
+                setPostMenuItem(null);
+                setConfirmDeleteItem(target);
+              }}
+              className="w-full min-h-[52px] px-3 rounded-2xl hover:bg-pink-50 flex items-center gap-3 text-left"
+            >
+              <Trash2 className="w-4.5 h-4.5 text-[#ec0078]" />
+              <span className="text-[15px] font-semibold text-[#ec0078]">Delete post</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPostMenuItem(null)}
+              className="w-full min-h-[46px] mt-1 rounded-2xl bg-slate-100 hover:bg-slate-200 text-sm font-semibold text-slate-900"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Dialog */}
+      {confirmDeleteItem && (
+        <div
+          className="fixed inset-0 z-[110] bg-black/70 backdrop-blur-xs flex items-center justify-center p-5"
+          onClick={() => deletingVlogId !== confirmDeleteItem.id && setConfirmDeleteItem(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="alertdialog"
+            aria-modal="true"
+            className="w-full max-w-sm bg-white rounded-3xl p-6 shadow-2xl space-y-5 text-center"
+          >
+            <div className="w-12 h-12 rounded-full bg-pink-50 flex items-center justify-center mx-auto">
+              <Trash2 className="w-5 h-5 text-[#ec0078]" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-lg font-bold text-slate-900">Delete this post?</h3>
+              <p className="text-sm text-slate-500 leading-relaxed">
+                This will permanently remove your post. You won&apos;t be able to undo this action.
+              </p>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                disabled={deletingVlogId === confirmDeleteItem.id}
+                onClick={() => setConfirmDeleteItem(null)}
+                className="flex-1 min-h-[46px] rounded-2xl bg-slate-100 hover:bg-slate-200 text-sm font-semibold text-slate-900 disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingVlogId === confirmDeleteItem.id}
+                onClick={() => void handleDeleteVideo(confirmDeleteItem.id)}
+                className="flex-1 min-h-[46px] rounded-2xl bg-[#ec0078] hover:bg-pink-600 text-sm font-bold text-white disabled:opacity-60 inline-flex items-center justify-center gap-2"
+              >
+                {deletingVlogId === confirmDeleteItem.id && (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                )}
+                <span>{deletingVlogId === confirmDeleteItem.id ? 'Deleting...' : 'Delete'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

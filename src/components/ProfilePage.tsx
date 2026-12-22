@@ -2,13 +2,17 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Camera,
   Edit3,
+  EyeOff,
   Film,
   Grid,
   Heart,
   Image as ImageIcon,
   Images,
   Loader2,
+  Lock,
   Mic,
+  MoreHorizontal,
+  Play,
   Plus,
   Settings,
   Trash2,
@@ -18,8 +22,9 @@ import {
   AlertCircle,
   X,
   Eye,
-  Upload,
 } from 'lucide-react';
+import { JOYEARN_OWNER_EMAIL } from '../../shared/adPlatformValidation';
+import { appSettingsService } from '../services/appSettingsService';
 import { AppUser } from '../types';
 import {
   deleteVlog,
@@ -38,7 +43,10 @@ import {
   ensureGuestOrAuthenticatedSession,
   isLegacyLocalProfileUid,
 } from '../services/googleAuth';
-import { validateSelectedMediaFile } from '../services/cameraPermissionService';
+import {
+  sniffMediaMimeFromFile,
+  validateSelectedMediaFile,
+} from '../services/cameraPermissionService';
 import { soundService } from '../services/soundService';
 import { AdBannerSlot } from './AdBannerSlot';
 import { MediaPostCarousel } from './MediaPostCarousel';
@@ -61,8 +69,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   currentUser,
   guestSessionUid = null,
   onOpenSettings,
-  onOpenGalleryUpload,
-  onOpenCameraStudio,
   onPostMutated,
   onProfilePrefsChanged,
   refreshTrigger = 0,
@@ -70,6 +76,16 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 }) => {
   const effectiveUid = currentUser?.uid || guestSessionUid || null;
   const prefsScopeUid = effectiveUid || 'guest';
+  const activeOwnerEmail = (
+    appSettingsService.getSettings().general?.ownerEmail || JOYEARN_OWNER_EMAIL
+  )
+    .trim()
+    .toLowerCase();
+  const isAuthorizedAdmin = Boolean(
+    currentUser?.email &&
+      (currentUser.email.trim().toLowerCase() === JOYEARN_OWNER_EMAIL.toLowerCase() ||
+        currentUser.email.trim().toLowerCase() === activeOwnerEmail)
+  );
 
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const avatarAbortRef = useRef<boolean>(false);
@@ -112,8 +128,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const [editPostVisibility, setEditPostVisibility] = useState<'public' | 'private' | 'unlisted'>('public');
   const [savingPostEdit, setSavingPostEdit] = useState<boolean>(false);
 
-  const [deletingPostId, setDeletingPostId] = useState<string | null>(null);
+  const [postMenuTarget, setPostMenuTarget] = useState<VlogItem | null>(null);
+  const [confirmDeletePost, setConfirmDeletePost] = useState<VlogItem | null>(null);
   const [deleteInFlight, setDeleteInFlight] = useState<boolean>(false);
+  const [failedPostThumbIds, setFailedPostThumbIds] = useState<Record<string, boolean>>({});
 
   // Simple Profile "+" -> Native Gallery -> Preview (Next) -> Optional Caption -> Publish flow
   type QuickMediaItem = {
@@ -126,12 +144,14 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const quickAppendModeRef = useRef<boolean>(false);
   const quickPublishLockRef = useRef<boolean>(false);
   const quickAttemptIdRef = useRef<string | null>(null);
+  const quickUploadedRef = useRef<{ url: string; storagePath?: string } | null>(null);
   const [quickItems, setQuickItems] = useState<QuickMediaItem[]>([]);
   const [quickStep, setQuickStep] = useState<'closed' | 'preview' | 'caption'>('closed');
   const [quickCaption, setQuickCaption] = useState<string>('');
   const [quickUploading, setQuickUploading] = useState<boolean>(false);
   const [quickProgress, setQuickProgress] = useState<number>(0);
   const [quickError, setQuickError] = useState<string | null>(null);
+  const [failedPreviewIds, setFailedPreviewIds] = useState<Record<string, boolean>>({});
   const [viewingPost, setViewingPost] = useState<VlogItem | null>(null);
 
   const revokeQuickItems = useCallback((items: QuickMediaItem[]) => {
@@ -154,7 +174,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     setQuickCaption('');
     setQuickProgress(0);
     setQuickError(null);
+    setFailedPreviewIds({});
     quickAttemptIdRef.current = null;
+    quickUploadedRef.current = null;
   }, [revokeQuickItems]);
 
   const handleOpenQuickGallery = (append = false) => {
@@ -167,16 +189,18 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     }
   };
 
-  const handleQuickFilesSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const fileList = e.target.files;
-    e.target.value = '';
-    if (!fileList || fileList.length === 0) return;
+  const handleQuickFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    // CRITICAL Android WebView fix: copy the live FileList BEFORE clearing input.value!
+    // Clearing e.target.value first wipes FileList.length to 0 in Chromium WebView.
+    const inputEl = e.currentTarget || e.target;
+    const incoming = inputEl.files ? Array.from(inputEl.files) : [];
+    inputEl.value = '';
+    if (incoming.length === 0) return;
 
-    const incoming = Array.from(fileList);
     const maxItems = 10;
     const isAppend = quickAppendModeRef.current;
-    const baseItems = isAppend ? quickItems : [];
-    const available = maxItems - baseItems.length;
+    const currentCount = isAppend ? quickItems.length : 0;
+    const available = maxItems - currentCount;
     if (available <= 0) {
       setQuickError(`You can select up to ${maxItems} items per post.`);
       setQuickStep('preview');
@@ -185,29 +209,58 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
     const accepted: QuickMediaItem[] = [];
     let firstReject: string | null = null;
-    for (const file of incoming.slice(0, available)) {
-      const mime = (file.type || '').split(';')[0].trim().toLowerCase();
-      const isVideo = mime.startsWith('video/') || /\.(mp4|mov|webm|3gp|mkv)$/i.test(file.name);
-      const isPhoto = mime.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(file.name);
+    for (const rawFile of incoming.slice(0, available)) {
+      let mime = (rawFile.type || '').split(';')[0].trim().toLowerCase();
+      if (mime === 'application/octet-stream') mime = '';
+      let isVideo = mime.startsWith('video/') || /\.(mp4|mov|m4v|webm|3gp|mkv)$/i.test(rawFile.name || '');
+      let isPhoto = mime.startsWith('image/') || /\.(jpe?g|png|webp|gif|heic|heif)$/i.test(rawFile.name || '');
+
+      let fileToUse = rawFile;
       if (!isVideo && !isPhoto) {
-        if (!firstReject) firstReject = 'Please select photo (JPG, PNG, WebP) or video (MP4, MOV, WebM, 3GP) files.';
+        const sniffed = await sniffMediaMimeFromFile(rawFile);
+        if (sniffed) {
+          mime = sniffed;
+          isVideo = sniffed.startsWith('video/');
+          isPhoto = sniffed.startsWith('image/');
+          const fallbackExt = isVideo
+            ? sniffed.includes('quicktime') ? 'mov' : sniffed.includes('webm') ? 'webm' : 'mp4'
+            : sniffed.includes('png') ? 'png' : sniffed.includes('webp') ? 'webp' : 'jpg';
+          const safeName = rawFile.name && /\.[a-z0-9]+$/i.test(rawFile.name)
+            ? rawFile.name
+            : `${rawFile.name || `gallery_${Date.now()}`}.${fallbackExt}`;
+          try {
+            fileToUse = new File([rawFile], safeName, {
+              type: sniffed,
+              lastModified: rawFile.lastModified || Date.now(),
+            });
+          } catch {
+            fileToUse = rawFile;
+          }
+        }
+      }
+
+      if (!isVideo && !isPhoto) {
+        if (!firstReject) {
+          firstReject = 'Please select photo (JPG, PNG, WebP) or video (MP4, MOV, WebM, 3GP) files.';
+        }
         continue;
       }
-      const check = validateSelectedMediaFile(file, isVideo ? 'video' : 'photo', isVideo ? undefined : 10);
+
+      const check = validateSelectedMediaFile(fileToUse, isVideo ? 'video' : 'photo', isVideo ? undefined : 10);
       if (!check.valid) {
         if (!firstReject) firstReject = check.error || 'Selected file could not be added.';
         continue;
       }
       accepted.push({
         id: `qm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-        file,
-        previewUrl: URL.createObjectURL(file),
+        file: fileToUse,
+        previewUrl: URL.createObjectURL(fileToUse),
         kind: isVideo ? 'video' : 'photo',
       });
     }
 
     if (accepted.length === 0) {
-      if (baseItems.length === 0) {
+      if (currentCount === 0) {
         setStatusMsg({
           type: 'error',
           text: firstReject || 'No supported photo or video files were selected.',
@@ -219,11 +272,17 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       return;
     }
 
+    quickAttemptIdRef.current = null;
+    quickUploadedRef.current = null;
     if (!isAppend) {
-      revokeQuickItems(quickItems);
-      quickAttemptIdRef.current = null;
+      setFailedPreviewIds({});
+      setQuickItems((prev) => {
+        revokeQuickItems(prev);
+        return accepted;
+      });
+    } else {
+      setQuickItems((prev) => [...prev, ...accepted].slice(0, maxItems));
     }
-    setQuickItems(isAppend ? [...baseItems, ...accepted] : accepted);
     setQuickError(firstReject);
     setQuickStep('preview');
   };
@@ -238,6 +297,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         } catch {}
       }
       const next = prev.filter((it) => it.id !== itemId);
+      quickUploadedRef.current = null;
+      quickAttemptIdRef.current = null;
       if (next.length === 0) {
         setQuickStep('closed');
         setQuickCaption('');
@@ -298,10 +359,18 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         isShort: isSingle && singleItem.kind === 'video',
         visibility: 'public',
         commentPrivacy: 'public',
+        existingUploadedVideoUrl: isSingle ? quickUploadedRef.current?.url : undefined,
+        existingStoragePath: isSingle ? quickUploadedRef.current?.storagePath : undefined,
         onUploadProgress: (pct) => setQuickProgress(pct),
       });
 
       if (!res.success || !res.vlog) {
+        if (isSingle && res.uploadedVideoUrl) {
+          quickUploadedRef.current = {
+            url: res.uploadedVideoUrl,
+            storagePath: res.storagePath,
+          };
+        }
         setQuickError(res.error || 'Upload failed. Please tap Publish to retry.');
         setQuickUploading(false);
         quickPublishLockRef.current = false;
@@ -322,6 +391,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       setQuickCaption('');
       setQuickProgress(0);
       quickAttemptIdRef.current = null;
+      quickUploadedRef.current = null;
       onPostMutated?.();
       void loadPosts();
     } catch (err: any) {
@@ -576,9 +646,26 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     setStatusMsg({ type: 'error', text: 'Photo upload cancelled.' });
   };
 
+  const formatPostDateShort = (iso?: string): string => {
+    if (!iso) return '';
+    const ts = new Date(iso).getTime();
+    if (!Number.isFinite(ts)) return '';
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 60) return 'Just now';
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+    if (diffSec < 604800) return `${Math.floor(diffSec / 86400)}d ago`;
+    try {
+      return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    } catch {
+      return '';
+    }
+  };
+
   const openEditPost = (post: VlogItem) => {
     soundService.playClick();
     setStatusMsg(null);
+    setPostMenuTarget(null);
     setEditingPost(post);
     setEditPostTitle(post.title || '');
     setEditPostDesc(post.description || '');
@@ -589,7 +676,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     e.preventDefault();
     if (!editingPost) return;
     const ownerUid = effectiveUid;
-    if (!ownerUid || editingPost.uid !== ownerUid) {
+    const canManage = Boolean((ownerUid && editingPost.uid === ownerUid) || isAuthorizedAdmin);
+    if (!canManage || !ownerUid) {
       setStatusMsg({ type: 'error', text: 'You can only edit your own posts.' });
       setEditingPost(null);
       return;
@@ -599,7 +687,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     try {
       const res = await updateUserVlog({
         vlogId: editingPost.id,
-        uid: ownerUid,
+        uid: editingPost.uid || ownerUid,
         title: editPostTitle,
         description: editPostDesc,
         visibility: editPostVisibility,
@@ -619,9 +707,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   };
 
   const handleConfirmDeletePost = async (post: VlogItem) => {
-    if (!effectiveUid || post.uid !== effectiveUid) {
+    const canManage = Boolean((effectiveUid && post.uid === effectiveUid) || isAuthorizedAdmin);
+    if (!canManage) {
       setStatusMsg({ type: 'error', text: 'You can only delete your own posts.' });
-      setDeletingPostId(null);
+      setConfirmDeletePost(null);
       return;
     }
     setDeleteInFlight(true);
@@ -631,7 +720,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         setStatusMsg({ type: 'error', text: 'Could not delete post right now.' });
         return;
       }
-      setDeletingPostId(null);
+      setConfirmDeletePost(null);
+      setPostMenuTarget(null);
+      setViewingPost((prev) => (prev?.id === post.id ? null : prev));
       soundService.playClick();
       setStatusMsg({ type: 'success', text: 'Post deleted.' });
       await loadPosts();
@@ -773,14 +864,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             <Edit3 className="w-3.5 h-3.5 text-pink-400" />
             <span>Edit Profile</span>
           </button>
-          <button
-            type="button"
-            onClick={() => onOpenGalleryUpload()}
-            className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#ec0078] to-purple-600 text-xs font-black text-white inline-flex items-center gap-1.5 shadow-lg shadow-pink-600/25"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Upload Media</span>
-          </button>
         </div>
 
         {/* Status Toast/Banner */}
@@ -843,68 +926,41 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         })}
       </div>
 
-      {/* Content Grid / Empty State */}
-      <section className="p-3">
+      {/* Published Posts — Clean TikTok-inspired Pink / White / Black Grid */}
+      <section className="px-3.5 py-4 max-w-6xl mx-auto">
         {loadingPosts ? (
-          <div className="py-12 flex flex-col items-center justify-center gap-2 text-slate-400">
-            <Loader2 className="w-6 h-6 animate-spin text-pink-400" />
-            <span className="text-xs font-semibold">Loading your posts...</span>
+          <div className="py-14 flex flex-col items-center justify-center gap-2.5 text-neutral-400">
+            <Loader2 className="w-6 h-6 animate-spin text-[#ec0078]" />
+            <span className="text-xs font-medium">Loading posts...</span>
           </div>
         ) : visiblePosts.length === 0 ? (
-          <div className="py-12 px-6 text-center space-y-3 rounded-2xl bg-white/[0.03] border border-dashed border-white/15">
-            <div className="w-12 h-12 rounded-2xl bg-pink-600/20 border border-pink-500/30 flex items-center justify-center mx-auto">
-              <Grid className="w-6 h-6 text-pink-400" />
+          <div className="py-14 px-6 text-center space-y-3 rounded-3xl bg-[#0e0e12] border border-white/10">
+            <div className="w-12 h-12 rounded-2xl bg-[#ec0078]/15 flex items-center justify-center mx-auto">
+              <Grid className="w-6 h-6 text-[#ec0078]" />
             </div>
             <div className="space-y-1">
-              <h3 className="text-sm font-black text-white">
+              <h3 className="text-sm font-bold text-white">
                 {contentTab === 'reels'
-                  ? 'No Reels Uploaded Yet'
+                  ? 'No Reels Yet'
                   : contentTab === 'videos'
-                  ? 'No Videos Uploaded Yet'
+                  ? 'No Videos Yet'
                   : contentTab === 'photos'
-                  ? 'No Photos Uploaded Yet'
-                  : 'No Voice Posts Uploaded Yet'}
+                  ? 'No Photos Yet'
+                  : 'No Voice Posts Yet'}
               </h3>
-              <p className="text-xs text-slate-400 max-w-xs mx-auto">
-                Tap Upload Media to pick a real{' '}
+              <p className="text-xs text-neutral-400 max-w-xs mx-auto leading-relaxed">
+                Tap the pink + button to select{' '}
                 {contentTab === 'photos'
-                  ? 'photo or carousel'
+                  ? 'photos'
                   : contentTab === 'audio'
-                  ? 'voice or audio clip'
-                  : 'video'}{' '}
-                from your device.
+                  ? 'media'
+                  : 'photos or videos'}{' '}
+                from your gallery.
               </p>
-            </div>
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => onOpenGalleryUpload()}
-                className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#ec0078] to-purple-600 text-xs font-black text-white inline-flex items-center gap-1.5"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>
-                  Upload{' '}
-                  {contentTab === 'photos'
-                    ? 'Photo'
-                    : contentTab === 'audio'
-                    ? 'Audio'
-                    : 'Video'}
-                </span>
-              </button>
-              {contentTab !== 'photos' && contentTab !== 'audio' && onOpenCameraStudio && (
-                <button
-                  type="button"
-                  onClick={onOpenCameraStudio}
-                  className="px-4 py-2 rounded-xl bg-white/10 border border-white/15 text-xs font-black text-white inline-flex items-center gap-1.5"
-                >
-                  <Camera className="w-3.5 h-3.5 text-pink-400" />
-                  <span>Record</span>
-                </button>
-              )}
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {visiblePosts.map((post) => {
               const isCarousel =
                 post.mediaKind === 'carousel' ||
@@ -913,119 +969,180 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               const isPhoto =
                 isCarousel || post.mediaKind === 'photo' || post.videoType === 'photo';
               const isAudio = post.mediaKind === 'audio' || post.videoType === 'audio';
+              const isVideoPost = !isPhoto && !isAudio;
               const coverPhoto =
                 (Array.isArray(post.photoUrls)
                   ? post.photoUrls.find((u) => !/#kind=video\b|[?&]kind=video\b/i.test(u))
                   : undefined) ||
                 (!/#kind=video\b|[?&]kind=video\b/i.test(post.videoUrl || '') ? post.videoUrl : undefined) ||
                 post.thumbnail;
+              const displayImage = isPhoto ? coverPhoto : post.thumbnail;
+              const imageFailed = Boolean(failedPostThumbIds[post.id]);
               const isOwner = Boolean(effectiveUid && post.uid === effectiveUid);
-              const isConfirmingDelete = deletingPostId === post.id;
+              const canManagePost = isOwner || isAuthorizedAdmin;
+              const isPrivate = post.visibility === 'private';
+              const isUnlisted = post.visibility === 'unlisted';
+              const dateLabel = formatPostDateShort(post.createdAt);
+              const itemCount = post.photoUrls?.length || 1;
+              const aspectClass = isAudio
+                ? 'aspect-[4/3]'
+                : contentTab === 'videos' && !post.isShort
+                ? 'aspect-video'
+                : 'aspect-[4/5]';
+              const fallbackTitle = isCarousel
+                ? `${itemCount} items`
+                : isPhoto
+                ? 'Photo'
+                : isAudio
+                ? 'Voice post'
+                : 'Video';
 
               return (
-                <div
+                <article
                   key={post.id}
-                  className="rounded-2xl overflow-hidden bg-slate-900 border border-white/10 flex flex-col"
+                  className="group relative rounded-3xl overflow-hidden bg-[#0e0e12] border border-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.45)] flex flex-col transition-transform duration-200"
                 >
+                  {/* Large Media Preview */}
+                  <div className={`relative ${aspectClass} w-full bg-black overflow-hidden`}>
+                    <button
+                      type="button"
+                      onClick={() => setViewingPost(post)}
+                      className="w-full h-full block text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#ec0078]"
+                      aria-label={post.title || 'Open post'}
+                    >
+                      {isAudio ? (
+                        <div className="w-full h-full flex flex-col items-center justify-center gap-3 bg-gradient-to-br from-[#1f0614] via-[#0e0e12] to-black px-6 text-center">
+                          <div className="w-16 h-16 rounded-full bg-[#ec0078]/20 border border-[#ec0078]/50 flex items-center justify-center shadow-[0_0_28px_rgba(236,0,120,0.28)]">
+                            <Mic className="w-7 h-7 text-[#ff4da0]" />
+                          </div>
+                          <span className="text-xs font-semibold text-white/90">
+                            Voice post
+                          </span>
+                        </div>
+                      ) : displayImage && !imageFailed ? (
+                        <img
+                          src={displayImage}
+                          alt={post.title || fallbackTitle}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setFailedPostThumbIds((prev) =>
+                              prev[post.id] ? prev : { ...prev, [post.id]: true }
+                            )
+                          }
+                          className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.02]"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#1a1a22] to-black">
+                          {isPhoto ? (
+                            <ImageIcon className="w-9 h-9 text-white/35" />
+                          ) : (
+                            <Video className="w-9 h-9 text-white/35" />
+                          )}
+                        </div>
+                      )}
+
+                      {/* Subtle bottom scrim for crisp white overlay contrast */}
+                      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
+
+                      {/* Centered Play affordance for Video / Reel posts */}
+                      {isVideoPost && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                        >
+                          <span className="w-12 h-12 rounded-full bg-black/45 backdrop-blur-md border border-white/25 flex items-center justify-center shadow-lg transition-transform duration-200 group-hover:scale-105">
+                            <Play className="w-5 h-5 text-white fill-white ml-0.5" />
+                          </span>
+                        </span>
+                      )}
+
+                      {/* Quiet top-left context only when multi-item or non-public */}
+                      {(isCarousel || isPrivate || isUnlisted) && (
+                        <div className="pointer-events-none absolute top-3 left-3 flex items-center gap-1.5 text-[11px] font-semibold text-white">
+                          {isCarousel && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-black/60 backdrop-blur-md px-2.5 py-1">
+                              <Images className="w-3.5 h-3.5 text-[#ff4da0]" />
+                              <span className="tabular-nums">{itemCount}</span>
+                            </span>
+                          )}
+                          {(isPrivate || isUnlisted) && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-black/60 backdrop-blur-md px-2.5 py-1">
+                              {isPrivate ? (
+                                <Lock className="w-3 h-3 text-white/90" />
+                              ) : (
+                                <EyeOff className="w-3 h-3 text-white/90" />
+                              )}
+                              <span>{isPrivate ? 'Private' : 'Unlisted'}</span>
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Clean unboxed engagement counters on media bottom */}
+                      <div className="pointer-events-none absolute inset-x-0 bottom-0 px-3.5 pb-3 flex items-center justify-between text-xs font-semibold text-white/95 tabular-nums">
+                        <span className="inline-flex items-center gap-3">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Heart className="w-3.5 h-3.5 text-[#ff4da0]" />
+                            <span>{post.likeCount || 0}</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <Eye className="w-3.5 h-3.5 text-white/80" />
+                            <span>{post.viewCount || 0}</span>
+                          </span>
+                        </span>
+                        {post.duration && isVideoPost && (
+                          <span className="text-[11px] font-medium text-white/90">
+                            {post.duration}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+
+                    {/* Top-right TikTok-style Three-Dot (⋯) Menu — Owner or Admin ONLY */}
+                    {canManagePost && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          soundService.playClick();
+                          setPostMenuTarget(post);
+                        }}
+                        aria-label="Post options"
+                        className="absolute top-2.5 right-2.5 z-10 w-11 h-11 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-md text-white flex items-center justify-center active:scale-95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ec0078]"
+                      >
+                        <MoreHorizontal className="w-5 h-5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Clean Post Info Footer — Zero clutter, no permanent Edit/Delete buttons */}
                   <button
                     type="button"
                     onClick={() => setViewingPost(post)}
-                    className="relative aspect-[4/5] w-full bg-black overflow-hidden text-left"
-                    aria-label={post.title || 'Open post'}
+                    className="px-4 py-3.5 text-left space-y-1.5 hover:bg-white/[0.02] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#ec0078]"
                   >
-                    {isAudio ? (
-                      <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#2b0933] via-purple-950 to-slate-950 px-3 text-center">
-                        <div className="w-12 h-12 rounded-full bg-[#ec0078]/25 border border-pink-400/50 flex items-center justify-center">
-                          <Mic className="w-6 h-6 text-pink-300" />
-                        </div>
-                        <span className="text-[10px] font-black uppercase tracking-wider text-pink-200">
-                          Voice Post
-                        </span>
-                      </div>
-                    ) : isPhoto && coverPhoto ? (
-                      <img
-                        src={coverPhoto}
-                        alt={post.title || 'Post media'}
-                        loading="lazy"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : post.thumbnail ? (
-                      <img
-                        src={post.thumbnail}
-                        alt={post.title || 'Post media'}
-                        loading="lazy"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center bg-slate-900">
-                        <Video className="w-8 h-8 text-slate-600" />
-                      </div>
-                    )}
-                    {isCarousel && (
-                      <div className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-black/70 backdrop-blur-xs border border-white/15 text-[10px] font-black text-white inline-flex items-center gap-1">
-                        <Images className="w-3 h-3 text-pink-300" />
-                        <span>{post.photoUrls?.length || 1}</span>
-                      </div>
-                    )}
-                    <div className="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-black/85 via-black/40 to-transparent flex items-center justify-between text-[10px] font-bold text-white">
-                      <span className="inline-flex items-center gap-1">
-                        <Heart className="w-3 h-3 text-pink-400" />
-                        {post.likeCount || 0}
+                    <h3 className="text-[15px] font-bold text-white leading-snug line-clamp-2">
+                      {post.title || fallbackTitle}
+                    </h3>
+                    {post.description ? (
+                      <p className="text-xs text-neutral-400 leading-relaxed line-clamp-2">
+                        {post.description}
+                      </p>
+                    ) : null}
+                    <div className="flex items-center gap-1.5 pt-0.5 text-xs text-neutral-400 tabular-nums">
+                      <span className="truncate font-medium text-neutral-300">
+                        {post.creatorName || displayName || 'Creator'}
                       </span>
-                      <span className="inline-flex items-center gap-1">
-                        <Eye className="w-3 h-3 text-slate-300" />
-                        {post.viewCount || 0}
-                      </span>
+                      {dateLabel && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="shrink-0">{dateLabel}</span>
+                        </>
+                      )}
                     </div>
                   </button>
-                  <div className="p-2.5 space-y-2 flex-1 flex flex-col justify-between">
-                    <div>
-                      <p className="text-xs font-bold text-white line-clamp-1">
-                        {post.title || (isCarousel ? `${post.photoUrls?.length || 1} items` : isPhoto ? 'Photo' : isAudio ? 'Voice Post' : 'Video')}
-                      </p>
-                      <p className="text-[10px] text-slate-400 capitalize">{post.visibility || 'public'}</p>
-                    </div>
-                    {isOwner && (
-                      isConfirmingDelete ? (
-                        <div className="flex items-center gap-1.5 pt-1">
-                          <button
-                            type="button"
-                            disabled={deleteInFlight}
-                            onClick={() => void handleConfirmDeletePost(post)}
-                            className="flex-1 py-1 rounded-lg bg-rose-600 text-[10px] font-black text-white disabled:opacity-60"
-                          >
-                            {deleteInFlight ? 'Deleting...' : 'Confirm'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={deleteInFlight}
-                            onClick={() => setDeletingPostId(null)}
-                            className="flex-1 py-1 rounded-lg bg-white/10 text-[10px] font-bold text-slate-200"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-1.5 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => openEditPost(post)}
-                            className="flex-1 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[10px] font-bold text-slate-100 inline-flex items-center justify-center gap-1"
-                          >
-                            <Edit3 className="w-3 h-3 text-pink-400" /> Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeletingPostId(post.id)}
-                            className="flex-1 py-1 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 border border-rose-500/30 text-[10px] font-bold text-rose-200 inline-flex items-center justify-center gap-1"
-                          >
-                            <Trash2 className="w-3 h-3" /> Delete
-                          </button>
-                        </div>
-                      )
-                    )}
-                  </div>
-                </div>
+                </article>
               );
             })}
           </div>
@@ -1113,26 +1230,28 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       {/* Edit Post Modal */}
       {editingPost && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-[105] bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => !savingPostEdit && setEditingPost(null)}
         >
           <form
             onSubmit={handleSavePostEdit}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-slate-900 border border-white/15 rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl"
+            className="w-full max-w-md bg-[#121216] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl"
           >
+            <div className="w-10 h-1 bg-white/20 rounded-full mx-auto sm:hidden" />
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-black text-white">Edit Post</h3>
+              <h3 className="text-base font-bold text-white">Edit post</h3>
               <button
                 type="button"
+                aria-label="Close edit post"
                 onClick={() => setEditingPost(null)}
-                className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-slate-300"
+                className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-neutral-300"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="edit-post-title" className="text-xs font-bold text-slate-200">
+              <label htmlFor="edit-post-title" className="text-xs font-semibold text-neutral-300">
                 Title
               </label>
               <input
@@ -1141,12 +1260,13 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 maxLength={120}
                 value={editPostTitle}
                 onChange={(e) => setEditPostTitle(e.target.value)}
-                className="w-full rounded-xl bg-slate-950 border border-white/15 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#ec0078]"
+                placeholder="Add a title..."
+                className="w-full rounded-2xl bg-black border border-white/12 px-4 py-3 text-sm text-white placeholder:text-neutral-500 focus:outline-none focus:border-[#ec0078]"
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="edit-post-desc" className="text-xs font-bold text-slate-200">
-                Description
+              <label htmlFor="edit-post-desc" className="text-xs font-semibold text-neutral-300">
+                Caption
               </label>
               <textarea
                 id="edit-post-desc"
@@ -1154,12 +1274,13 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 maxLength={400}
                 value={editPostDesc}
                 onChange={(e) => setEditPostDesc(e.target.value)}
-                className="w-full rounded-xl bg-slate-950 border border-white/15 px-3.5 py-2.5 text-sm text-white resize-none focus:outline-none focus:border-[#ec0078]"
+                placeholder="Write a caption..."
+                className="w-full rounded-2xl bg-black border border-white/12 px-4 py-3 text-sm text-white placeholder:text-neutral-500 resize-none focus:outline-none focus:border-[#ec0078]"
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="edit-post-visibility" className="text-xs font-bold text-slate-200">
-                Visibility
+              <label htmlFor="edit-post-visibility" className="text-xs font-semibold text-neutral-300">
+                Who can view this post
               </label>
               <select
                 id="edit-post-visibility"
@@ -1167,30 +1288,157 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 onChange={(e) =>
                   setEditPostVisibility(e.target.value as 'public' | 'private' | 'unlisted')
                 }
-                className="w-full rounded-xl bg-slate-950 border border-white/15 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#ec0078]"
+                className="w-full rounded-2xl bg-black border border-white/12 px-4 py-3 text-sm text-white focus:outline-none focus:border-[#ec0078]"
               >
-                <option value="public">Public</option>
-                <option value="unlisted">Unlisted</option>
-                <option value="private">Private</option>
+                <option value="public">Everyone</option>
+                <option value="unlisted">Only with link</option>
+                <option value="private">Only me</option>
               </select>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={() => setEditingPost(null)}
-                className="flex-1 py-2.5 rounded-xl bg-white/10 text-xs font-bold text-slate-200"
+                className="flex-1 min-h-[46px] rounded-2xl bg-white/10 hover:bg-white/15 text-sm font-semibold text-white transition-colors"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={savingPostEdit}
-                className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-[#ec0078] to-purple-600 text-xs font-black text-white disabled:opacity-60"
+                className="flex-1 min-h-[46px] rounded-2xl bg-[#ec0078] hover:bg-pink-500 text-sm font-bold text-white disabled:opacity-60 transition-colors"
               >
-                {savingPostEdit ? 'Saving...' : 'Save Post'}
+                {savingPostEdit ? 'Saving...' : 'Save changes'}
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* TikTok-style Bottom Sheet Action Menu (Owner or Admin ONLY) */}
+      {postMenuTarget && (
+        <div
+          className="fixed inset-0 z-[104] bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setPostMenuTarget(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Post options"
+            className="w-full max-w-md bg-[#121216] border border-white/10 rounded-t-3xl sm:rounded-3xl px-4 pt-3 pb-5 shadow-2xl space-y-2"
+          >
+            <div className="w-10 h-1 bg-white/25 rounded-full mx-auto mb-3 sm:hidden" />
+
+            <div className="flex items-center gap-3 px-2 pb-3 border-b border-white/10">
+              {postMenuTarget.thumbnail ? (
+                <img
+                  src={postMenuTarget.thumbnail}
+                  alt=""
+                  className="w-11 h-11 rounded-xl object-cover bg-black shrink-0"
+                />
+              ) : (
+                <div className="w-11 h-11 rounded-xl bg-white/5 flex items-center justify-center shrink-0">
+                  <ImageIcon className="w-5 h-5 text-white/40" />
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-bold text-white truncate">
+                  {postMenuTarget.title || 'Post'}
+                </p>
+                <p className="text-xs text-neutral-400">
+                  {postMenuTarget.visibility === 'private'
+                    ? 'Only me'
+                    : postMenuTarget.visibility === 'unlisted'
+                    ? 'Only with link'
+                    : 'Visible to everyone'}
+                </p>
+              </div>
+            </div>
+
+            <div className="py-1 space-y-1">
+              <button
+                type="button"
+                onClick={() => openEditPost(postMenuTarget)}
+                className="w-full min-h-[54px] px-3 rounded-2xl hover:bg-white/[0.06] active:bg-white/10 flex items-center gap-3.5 text-left transition-colors"
+              >
+                <span className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center shrink-0">
+                  <Edit3 className="w-4.5 h-4.5 text-white" />
+                </span>
+                <span className="text-[15px] font-semibold text-white">Edit post</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = postMenuTarget;
+                  setPostMenuTarget(null);
+                  setConfirmDeletePost(target);
+                }}
+                className="w-full min-h-[54px] px-3 rounded-2xl hover:bg-[#ec0078]/12 active:bg-[#ec0078]/20 flex items-center gap-3.5 text-left transition-colors"
+              >
+                <span className="w-10 h-10 rounded-full bg-[#ec0078]/15 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-4.5 h-4.5 text-[#ff4da0]" />
+                </span>
+                <span className="text-[15px] font-semibold text-[#ff4da0]">Delete post</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setPostMenuTarget(null)}
+              className="w-full min-h-[48px] rounded-2xl bg-white/10 hover:bg-white/15 text-sm font-semibold text-white transition-colors"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Dialog */}
+      {confirmDeletePost && (
+        <div
+          className="fixed inset-0 z-[110] bg-black/75 backdrop-blur-xs flex items-center justify-center p-5"
+          onClick={() => !deleteInFlight && setConfirmDeletePost(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="confirm-delete-title"
+            className="w-full max-w-sm bg-[#121216] border border-white/12 rounded-3xl p-6 shadow-2xl space-y-5 text-center"
+          >
+            <div className="w-12 h-12 rounded-full bg-[#ec0078]/15 flex items-center justify-center mx-auto">
+              <Trash2 className="w-5 h-5 text-[#ff4da0]" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 id="confirm-delete-title" className="text-lg font-bold text-white">
+                Delete this post?
+              </h3>
+              <p className="text-sm text-neutral-400 leading-relaxed">
+                This will permanently remove your post. You won&apos;t be able to undo this action.
+              </p>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                disabled={deleteInFlight}
+                onClick={() => setConfirmDeletePost(null)}
+                className="flex-1 min-h-[46px] rounded-2xl bg-white/10 hover:bg-white/15 text-sm font-semibold text-white disabled:opacity-60 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteInFlight}
+                onClick={() => void handleConfirmDeletePost(confirmDeletePost)}
+                className="flex-1 min-h-[46px] rounded-2xl bg-[#ec0078] hover:bg-pink-500 text-sm font-bold text-white disabled:opacity-60 inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                {deleteInFlight && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{deleteInFlight ? 'Deleting...' : 'Delete'}</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1198,7 +1446,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       {quickStep !== 'closed' && (
         <div
           className="fixed inset-0 z-[90] bg-black/85 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={closeQuickFlow}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1232,18 +1479,35 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                         key={item.id}
                         className="relative aspect-square rounded-xl overflow-hidden bg-black border border-white/15"
                       >
-                        {item.kind === 'video' ? (
+                        {failedPreviewIds[item.id] ? (
+                          <div className="w-full h-full flex flex-col items-center justify-center gap-1 bg-slate-800 text-slate-300 px-2 text-center">
+                            {item.kind === 'video' ? (
+                              <Video className="w-6 h-6 text-pink-400" />
+                            ) : (
+                              <ImageIcon className="w-6 h-6 text-pink-400" />
+                            )}
+                            <span className="text-[10px] font-bold truncate max-w-full">
+                              {item.file.name || (item.kind === 'video' ? 'Video' : 'Photo')}
+                            </span>
+                          </div>
+                        ) : item.kind === 'video' ? (
                           <video
                             src={item.previewUrl}
                             muted
                             playsInline
                             preload="metadata"
+                            onError={() =>
+                              setFailedPreviewIds((prev) => ({ ...prev, [item.id]: true }))
+                            }
                             className="w-full h-full object-cover"
                           />
                         ) : (
                           <img
                             src={item.previewUrl}
                             alt={`Selected media ${idx + 1}`}
+                            onError={() =>
+                              setFailedPreviewIds((prev) => ({ ...prev, [item.id]: true }))
+                            }
                             className="w-full h-full object-cover"
                           />
                         )}
@@ -1293,18 +1557,32 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                         key={item.id}
                         className="relative w-16 h-16 shrink-0 rounded-xl overflow-hidden bg-black border border-white/15"
                       >
-                        {item.kind === 'video' ? (
+                        {failedPreviewIds[item.id] ? (
+                          <div className="w-full h-full flex items-center justify-center bg-slate-800 text-pink-400">
+                            {item.kind === 'video' ? (
+                              <Video className="w-5 h-5" />
+                            ) : (
+                              <ImageIcon className="w-5 h-5" />
+                            )}
+                          </div>
+                        ) : item.kind === 'video' ? (
                           <video
                             src={item.previewUrl}
                             muted
                             playsInline
                             preload="metadata"
+                            onError={() =>
+                              setFailedPreviewIds((prev) => ({ ...prev, [item.id]: true }))
+                            }
                             className="w-full h-full object-cover"
                           />
                         ) : (
                           <img
                             src={item.previewUrl}
                             alt={`Selected media ${idx + 1}`}
+                            onError={() =>
+                              setFailedPreviewIds((prev) => ({ ...prev, [item.id]: true }))
+                            }
                             className="w-full h-full object-cover"
                           />
                         )}
@@ -1380,7 +1658,13 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     className="flex-1 py-3 rounded-2xl bg-[#ec0078] hover:bg-pink-500 text-sm font-black text-white disabled:opacity-50 inline-flex items-center justify-center gap-2"
                   >
                     {quickUploading && <Loader2 className="w-4 h-4 animate-spin" />}
-                    <span>{quickUploading ? 'Publishing...' : 'Publish'}</span>
+                    <span>
+                      {quickUploading
+                        ? 'Publishing...'
+                        : quickError
+                        ? 'Retry Publish'
+                        : 'Publish'}
+                    </span>
                   </button>
                 </>
               )}
@@ -1396,20 +1680,35 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           onClick={() => setViewingPost(null)}
         >
           <div
-            className="px-4 py-3 flex items-center justify-between border-b border-white/10"
+            className="px-4 py-3 flex items-center justify-between gap-2 border-b border-white/10"
             onClick={(e) => e.stopPropagation()}
           >
-            <p className="text-sm font-bold text-white truncate pr-3">
+            <p className="text-sm font-bold text-white truncate pr-2 flex-1">
               {viewingPost.title || viewingPost.creatorName || 'Post'}
             </p>
-            <button
-              type="button"
-              onClick={() => setViewingPost(null)}
-              aria-label="Close preview"
-              className="w-9 h-9 rounded-full bg-white/10 text-white flex items-center justify-center"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {((effectiveUid && viewingPost.uid === effectiveUid) || isAuthorizedAdmin) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundService.playClick();
+                    setPostMenuTarget(viewingPost);
+                  }}
+                  aria-label="Post options"
+                  className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center"
+                >
+                  <MoreHorizontal className="w-5 h-5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setViewingPost(null)}
+                aria-label="Close preview"
+                className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
           <div
             className="flex-1 min-h-0 flex items-center justify-center p-2"

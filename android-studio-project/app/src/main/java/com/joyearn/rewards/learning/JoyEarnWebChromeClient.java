@@ -150,20 +150,24 @@ public class JoyEarnWebChromeClient extends WebChromeClient {
         boolean wantsAudio = false;
         for (String raw : acceptTypes) {
             if (raw == null) continue;
-            String lower = raw.trim().toLowerCase();
-            if (lower.startsWith("image/") || lower.equals("image/*") || lower.contains(".jpg") || lower.contains(".jpeg") || lower.contains(".png") || lower.contains(".webp")) {
-                wantsImage = true;
-            }
-            if (lower.startsWith("video/") || lower.equals("video/*") || lower.contains(".mp4") || lower.contains(".mov") || lower.contains(".webm") || lower.contains(".3gp")) {
-                wantsVideo = true;
-            }
-            if (lower.startsWith("audio/") || lower.equals("audio/*") || lower.contains(".mp3") || lower.contains(".m4a") || lower.contains(".wav") || lower.contains(".ogg") || lower.contains(".aac")) {
-                wantsAudio = true;
+            for (String token : raw.split(",")) {
+                String lower = token.trim().toLowerCase();
+                if (lower.isEmpty()) continue;
+                if (lower.startsWith("image/") || lower.equals("image/*") || lower.contains(".jpg") || lower.contains(".jpeg") || lower.contains(".png") || lower.contains(".webp") || lower.contains(".gif") || lower.contains(".heic") || lower.contains(".heif")) {
+                    wantsImage = true;
+                }
+                if (lower.startsWith("video/") || lower.equals("video/*") || lower.contains(".mp4") || lower.contains(".mov") || lower.contains(".webm") || lower.contains(".3gp") || lower.contains(".mkv")) {
+                    wantsVideo = true;
+                }
+                if (lower.startsWith("audio/") || lower.equals("audio/*") || lower.contains(".mp3") || lower.contains(".m4a") || lower.contains(".wav") || lower.contains(".ogg") || lower.contains(".aac")) {
+                    wantsAudio = true;
+                }
             }
         }
         if (wantsAudio && !wantsImage && !wantsVideo) {
             Intent audioIntent = new Intent(Intent.ACTION_GET_CONTENT);
             audioIntent.addCategory(Intent.CATEGORY_OPENABLE);
+            audioIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             audioIntent.setType("audio/*");
             audioIntent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
                 "audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/wav", "audio/ogg", "audio/aac", "audio/webm"
@@ -177,6 +181,7 @@ public class JoyEarnWebChromeClient extends WebChromeClient {
 
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
             Intent picker = new Intent(MediaStore.ACTION_PICK_IMAGES);
+            picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             if (wantsImage && !wantsVideo) {
                 picker.setType("image/*");
             } else if (wantsVideo && !wantsImage) {
@@ -192,6 +197,7 @@ public class JoyEarnWebChromeClient extends WebChromeClient {
 
         Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         if (allowMultiple) {
             intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         }

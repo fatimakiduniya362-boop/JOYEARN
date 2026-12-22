@@ -25,7 +25,7 @@ public class MainActivity extends JoyEarnWebViewActivity {
         Uri data = intent != null ? intent.getData() : null;
         if (data != null && "joyearn".equalsIgnoreCase(data.getScheme())) {
             handleDeepLinkUri(data);
-        } else if (data != null && webView != null) {
+        } else if (data != null && intent != null && Intent.ACTION_VIEW.equals(intent.getAction()) && webView != null) {
             webView.loadUrl(sanitizeLaunchUrlForApp(data));
         }
     }
