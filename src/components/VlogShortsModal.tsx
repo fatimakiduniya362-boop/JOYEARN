@@ -688,10 +688,6 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
                             )}
                             <div className="min-w-0">
                               <div className="text-xs font-black truncate">{vlog.creatorName}</div>
-                              <div className="text-[10px] text-slate-400 flex items-center gap-1 truncate">
-                                <Music className="w-2.5 h-2.5 shrink-0" />
-                                <span className="capitalize truncate">{vlog.category}</span>
-                              </div>
                             </div>
                           </div>
 

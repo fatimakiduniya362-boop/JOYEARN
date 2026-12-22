@@ -1274,37 +1274,14 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                                 <Play className="w-5 h-5 fill-current ml-0.5" />
                               </div>
                             </div>
-                            {/* Badges */}
-                            <div className="absolute bottom-2 right-2 flex items-center gap-1.5">
-                              {vlog.duration && (
+                            {/* Duration Badge Only */}
+                            {vlog.duration && (
+                              <div className="absolute bottom-2 right-2">
                                 <span className="px-1.5 py-0.5 rounded-md bg-black/80 text-white font-mono text-[10px] font-bold">
                                   {vlog.duration}
                                 </span>
-                              )}
-                              <span className="px-2 py-0.5 rounded-md bg-black/75 text-white font-mono text-[10px] font-bold">
-                                {vlog.videoType === 'photo' || vlog.mediaKind === 'photo'
-                                  ? 'Photo'
-                                  : vlog.videoType === 'carousel' || vlog.mediaKind === 'carousel'
-                                  ? 'Carousel'
-                                  : vlog.videoType === 'audio' || vlog.mediaKind === 'audio'
-                                  ? 'Audio'
-                                  : vlog.videoType === 'upload'
-                                  ? 'Native Video'
-                                  : vlog.videoType === 'recorded'
-                                  ? 'Recorded Live'
-                                  : 'YouTube'}
-                              </span>
-                            </div>
-                            <div className="absolute top-2 left-2 flex items-center gap-1.5">
-                              <span className="px-2.5 py-0.5 rounded-full bg-slate-950/80 backdrop-blur-xs text-[10px] font-bold uppercase tracking-wider text-pink-300 border border-pink-500/30">
-                                {vlog.category}
-                              </span>
-                              {vlog.isShort && (
-                                <span className="px-2 py-0.5 rounded-full bg-rose-600 text-[10px] font-bold text-white shadow-xs">
-                                  ⚡ Short
-                                </span>
-                              )}
-                            </div>
+                              </div>
+                            )}
                           </div>
 
                           {/* Card Details */}
@@ -1885,25 +1862,15 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
                       <div className="flex-1 min-w-0 space-y-1">
                         <h4 className="font-black text-xs text-white truncate">{item.title}</h4>
                         <div className="flex items-center gap-2 text-[10px] text-slate-400">
-                          <span className="uppercase font-bold text-pink-400">
-                            {item.isShort ? 'Reel' : 'Vlog'} · {item.category}
-                          </span>
-                          <span>•</span>
                           <span>{new Date(item.createdAt).toLocaleDateString()}</span>
                         </div>
 
-                        {/* Status & Owner Comment Privacy Control */}
+                        {/* Status (only actionable review states) */}
                         <div className="pt-1 flex flex-wrap items-center gap-1.5">
                           {item.status === 'pending' && (
                             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-950 text-amber-300 border border-amber-800">
                               <Clock className="w-2.5 h-2.5" />
                               <span>Pending Review</span>
-                            </span>
-                          )}
-                          {item.status === 'approved' && (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-950 text-emerald-300 border border-emerald-800">
-                              <CheckCircle2 className="w-2.5 h-2.5" />
-                              <span>Approved & Public</span>
                             </span>
                           )}
                           {item.status === 'rejected' && (

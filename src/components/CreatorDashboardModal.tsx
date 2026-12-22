@@ -746,10 +746,9 @@ export const CreatorDashboardModal: React.FC<CreatorDashboardModalProps> = ({
                               {d.title || 'Untitled Draft'}
                             </h4>
                             <p className="text-[11px] text-slate-500 truncate">
-                              {d.visibility} • {d.category} •{' '}
                               {d.videoBlobKey
                                 ? `Video clip saved${typeof d.fileSizeMb === 'number' ? ` (${d.fileSizeMb} MB)` : ''}`
-                                : 'Metadata only'}{' '}
+                                : 'Draft'}{' '}
                               • {new Date(d.updatedAt).toLocaleDateString()}
                             </p>
                           </div>

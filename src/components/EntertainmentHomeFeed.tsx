@@ -2052,7 +2052,11 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
                     >
                       <p className="text-[13px] font-medium text-white/95 leading-snug drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] line-clamp-2 [@media(max-height:480px)]:line-clamp-1">
                         {vid.title}
-                        {vid.description && expandedDescIds[vid.id] ? ` — ${vid.description}` : ''}
+                        {vid.description &&
+                        vid.description.trim().toLowerCase() !== (vid.title || '').trim().toLowerCase() &&
+                        expandedDescIds[vid.id]
+                          ? ` — ${vid.description}`
+                          : ''}
                       </p>
                     </div>
 
@@ -2072,44 +2076,42 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
                       </div>
                     )}
 
-                    {/* Original Sound Ticker */}
-                    <div className="flex items-center gap-1.5 text-[12px] font-medium text-white/90 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
-                      <Music2 className="w-3.5 h-3.5 text-white shrink-0" />
-                      <div className="flex items-end gap-[2px] h-3 shrink-0" aria-hidden="true">
-                        {[0, 1, 2].map((barIdx) => (
-                          <motion.span
-                            key={barIdx}
-                            className="w-[2px] h-2.5 rounded-full bg-pink-400 origin-bottom"
-                            animate={
-                              isActive && !pausedByUser && !reducedMotion && audioTrackStatus !== 'silent'
-                                ? {
-                                    scaleY:
-                                      barIdx === 0
-                                        ? [0.35, 1, 0.45, 0.85, 0.35]
-                                        : barIdx === 1
-                                        ? [0.85, 0.35, 1, 0.5, 0.85]
-                                        : [0.45, 0.9, 0.3, 1, 0.45],
-                                  }
-                                : { scaleY: 0.4 }
-                            }
-                            transition={
-                              isActive && !pausedByUser && !reducedMotion && audioTrackStatus !== 'silent'
-                                ? {
-                                    duration: 0.85 + barIdx * 0.14,
-                                    repeat: Infinity,
-                                    ease: 'easeInOut',
-                                  }
-                                : { duration: 0.2 }
-                            }
-                          />
-                        ))}
+                    {/* Audio Track (only when genuinely provided by the creator) */}
+                    {vid.audioTrack && vid.audioTrack.trim().length > 0 && (
+                      <div className="flex items-center gap-1.5 text-[12px] font-medium text-white/90 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
+                        <Music2 className="w-3.5 h-3.5 text-white shrink-0" />
+                        <div className="flex items-end gap-[2px] h-3 shrink-0" aria-hidden="true">
+                          {[0, 1, 2].map((barIdx) => (
+                            <motion.span
+                              key={barIdx}
+                              className="w-[2px] h-2.5 rounded-full bg-pink-400 origin-bottom"
+                              animate={
+                                isActive && !pausedByUser && !reducedMotion && audioTrackStatus !== 'silent'
+                                  ? {
+                                      scaleY:
+                                        barIdx === 0
+                                          ? [0.35, 1, 0.45, 0.85, 0.35]
+                                          : barIdx === 1
+                                          ? [0.85, 0.35, 1, 0.5, 0.85]
+                                          : [0.45, 0.9, 0.3, 1, 0.45],
+                                    }
+                                  : { scaleY: 0.4 }
+                              }
+                              transition={
+                                isActive && !pausedByUser && !reducedMotion && audioTrackStatus !== 'silent'
+                                  ? {
+                                      duration: 0.85 + barIdx * 0.14,
+                                      repeat: Infinity,
+                                      ease: 'easeInOut',
+                                    }
+                                  : { duration: 0.2 }
+                              }
+                            />
+                          ))}
+                        </div>
+                        <span className="truncate">{vid.audioTrack.trim()}</span>
                       </div>
-                      <span className="truncate">
-                        {audioTrackStatus === 'silent'
-                          ? 'Original Video · Visual Clip'
-                          : vid.audioTrack || 'Original Sound — JoyEarn'}
-                      </span>
-                    </div>
+                    )}
                   </motion.div>
 
                   {/* Thin TikTok-Style Bottom Video Progress Scrubber */}

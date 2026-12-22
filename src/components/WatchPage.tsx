@@ -1643,9 +1643,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
             <span>Back</span>
           </button>
 
-          <span className="px-3 py-1 rounded-full bg-[#fce7f3] text-[#831843] text-xs font-bold">
-            {activeVideo.category}
-          </span>
+          <span className="text-sm font-black text-slate-900 truncate">JoyEarn</span>
 
           <button
             type="button"
@@ -2828,7 +2826,8 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                       <span className="block text-[15px] font-bold text-slate-900 leading-[1.3] line-clamp-2">
                         {video.title}
                       </span>
-                      {video.summary && (
+                      {video.summary &&
+                        video.summary.trim().toLowerCase() !== (video.title || '').trim().toLowerCase() && (
                         <span className="block text-xs text-slate-600 mt-0.5 line-clamp-2 leading-snug">
                           {video.summary}
                         </span>

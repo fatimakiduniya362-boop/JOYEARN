@@ -833,9 +833,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
         <div className="space-y-1">
           <h2 className="text-xl font-black text-white">{displayName}</h2>
-          <p className="text-xs text-slate-300 max-w-xs mx-auto leading-relaxed">
-            {bio || 'Welcome to your JoyEarn profile. Upload photos, videos, or Reels anytime.'}
-          </p>
+          {bio && bio.trim().length > 0 && (
+            <p className="text-xs text-slate-300 max-w-xs mx-auto leading-relaxed">
+              {bio}
+            </p>
+          )}
         </div>
 
         {/* Genuine Stats Only (Zero fake followers or fabricated metrics) */}
@@ -1125,7 +1127,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     <h3 className="text-[15px] font-bold text-white leading-snug line-clamp-2">
                       {post.title || fallbackTitle}
                     </h3>
-                    {post.description ? (
+                    {post.description &&
+                    post.description.trim().toLowerCase() !== (post.title || fallbackTitle || '').trim().toLowerCase() ? (
                       <p className="text-xs text-neutral-400 leading-relaxed line-clamp-2">
                         {post.description}
                       </p>

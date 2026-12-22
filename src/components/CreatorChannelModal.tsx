@@ -277,7 +277,7 @@ export const CreatorChannelModal: React.FC<CreatorChannelModalProps> = ({
     uid: creatorUid,
     channelName: creatorNameFallback,
     handle: creatorNameFallback.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16) || 'creator',
-    bio: 'JoyEarn creator sharing family-friendly videos.',
+    bio: '',
     photoURL: creatorAvatarFallback,
     bannerUrl: '',
     followersCount: following ? 1 : 0,

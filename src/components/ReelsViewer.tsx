@@ -1059,19 +1059,6 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                         <div className="text-xs font-black text-white truncate">
                           {reel.creatorName}
                         </div>
-                        <div className="flex items-center gap-1.5 text-[11px] text-slate-300 truncate">
-                          <span className="capitalize">{reel.category}</span>
-                          {reel.duration && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-mono tabular-nums">{reel.duration}</span>
-                            </>
-                          )}
-                          <span aria-hidden="true">·</span>
-                          <span>
-                            {idx + 1}/{reelSlots.length}
-                          </span>
-                        </div>
                       </div>
                       {(() => {
                         const creatorKey =
@@ -1113,7 +1100,8 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                       <span className="block text-sm font-black text-white leading-snug">
                         {reel.title}
                       </span>
-                      {reel.description && (
+                      {reel.description &&
+                        reel.description.trim().toLowerCase() !== (reel.title || '').trim().toLowerCase() && (
                         <span
                           className={`block text-xs text-slate-200/90 mt-1 leading-relaxed ${
                             expandedDescMap[reel.id] ? '' : 'line-clamp-2'
@@ -1124,18 +1112,13 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                       )}
                     </button>
 
-                    {/* Audio / Format Footer Line */}
-                    <div className="flex items-center gap-1.5 text-[11px] text-slate-300 truncate">
-                      <Music2 className="w-3 h-3 text-pink-400 shrink-0" />
-                      <span className="truncate">
-                        {audioTrackMap[reel.id] === 'silent'
-                          ? 'Original Video · Visual Clip'
-                          : reel.audioTrack ||
-                            (reel.videoType === 'recorded'
-                              ? 'JoyEarn Studio Voice Audio · Original'
-                              : 'Community Reel Audio')}
-                      </span>
-                    </div>
+                    {/* Audio Track (only when genuinely provided by the creator) */}
+                    {reel.audioTrack && reel.audioTrack.trim().length > 0 && (
+                      <div className="flex items-center gap-1.5 text-[11px] text-slate-300 truncate">
+                        <Music2 className="w-3 h-3 text-pink-400 shrink-0" />
+                        <span className="truncate">{reel.audioTrack.trim()}</span>
+                      </div>
+                    )}
 
                     {/* Native Video Interactive Progress Bar */}
                     {isNative && nativeSrc && (
