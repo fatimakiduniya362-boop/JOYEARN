@@ -291,7 +291,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         }).catch(() => {});
       }
       const db = getFirestoreDB();
-      if (db && currentUser.uid) {
+      if (db && currentUser.uid && auth.currentUser?.uid === currentUser.uid) {
         await setDoc(
           doc(db, 'users', currentUser.uid),
           {

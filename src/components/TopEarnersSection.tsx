@@ -3,6 +3,7 @@ import { Trophy, Crown, Flame, Sparkles, ShieldCheck } from 'lucide-react';
 import { TopEarner } from '../types';
 import { soundService } from '../services/soundService';
 import { getFirestoreDB } from '../services/firestoreService';
+import { auth } from '../services/googleAuth';
 import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
 
 interface TopEarnersSectionProps {
@@ -45,6 +46,11 @@ export const TopEarnersSection: React.FC<TopEarnersSectionProps> = ({
     } catch {}
 
     const fetchRealEarners = async () => {
+      const currentUser = auth.currentUser;
+      const isVerifiedAdmin =
+        Boolean(currentUser?.emailVerified) &&
+        currentUser?.email?.toLowerCase() === 'joyearnlearner@gmail.com';
+      if (!isVerifiedAdmin) return;
       const db = getFirestoreDB();
       if (!db) return;
 

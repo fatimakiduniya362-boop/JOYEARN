@@ -302,6 +302,26 @@ export function markFirestoreServiceUnavailable(
   source: string = 'firestore',
   diagContext?: { targetUid?: string | null; path?: string | null }
 ): { blockedUntil: number; failureCount: number; reason: string } {
+  // Never let a rules permission-denied or unauthenticated error trip the service outage circuit breaker
+  if (
+    errOrReason &&
+    typeof errOrReason !== 'string' &&
+    isPermissionOrAuthError(errOrReason) &&
+    !isServiceLevelFirestoreUnavailable(errOrReason)
+  ) {
+    const diag = buildSafeFirestoreDiagContext(diagContext?.targetUid, diagContext?.path);
+    safeLog('Security', 'warn', 'Ignored authorization error in service circuit breaker', {
+      source,
+      classification: classifyFirestoreError(errOrReason),
+      ...diag,
+    });
+    return {
+      blockedUntil: firestoreServiceBlockedUntil,
+      failureCount: firestoreServiceFailureCount,
+      reason: firestoreServiceFailureReason || 'Authorization error — service circuit breaker not opened.',
+    };
+  }
+
   firestoreServiceFailureCount = Math.min(10, firestoreServiceFailureCount + 1);
   const backoffMs = Math.min(
     300_000,
@@ -395,6 +415,27 @@ export function isPermissionOrAuthError(err: any): boolean {
     msg.includes('missing or insufficient permissions') ||
     msg.includes('unauthenticated')
   );
+}
+
+export type FirestoreErrorCategory =
+  | 'authorization'
+  | 'service_unavailable'
+  | 'quota_exceeded'
+  | 'transient';
+
+export function getFirestoreErrorCategory(
+  classification: FirestoreErrorClassification
+): FirestoreErrorCategory {
+  if (classification === 'permission_denied' || classification === 'unauthenticated') {
+    return 'authorization';
+  }
+  if (classification === 'service_unavailable' || classification === 'offline') {
+    return 'service_unavailable';
+  }
+  if (classification === 'quota_exceeded') {
+    return 'quota_exceeded';
+  }
+  return 'transient';
 }
 
 export function classifyFirestoreError(err: any): FirestoreErrorClassification {
@@ -562,15 +603,16 @@ export async function testFirestoreConnection(options?: { force?: boolean }): Pr
         });
         return { online: false, code: code || 'service-unavailable', reason: opened.reason };
       }
-      if (code === 'permission-denied') {
+      if (code === 'permission-denied' || code === 'unauthenticated') {
         const res = {
           online: false,
-          code: 'permission-denied',
+          code,
           reason: msg,
         };
         lastConnectionTestResult = { ...res, checkedAt: Date.now() };
-        safeLog('Security', 'warn', 'Firestore server check denied by rules', {
-          code: 'permission-denied',
+        safeLog('Security', 'warn', 'Firestore server check denied by authorization rules', {
+          code,
+          errorCategory: 'authorization',
           ...buildSafeFirestoreDiagContext(null, 'test/connection'),
         });
         return res;
@@ -722,7 +764,7 @@ function computeNextRetryTimestamp(retryCount: number): number {
 async function probeUserFirestoreReadPermission(
   db: Firestore,
   uid: string
-): Promise<'granted' | 'denied' | 'service_unavailable' | 'offline'> {
+): Promise<'granted' | 'denied' | 'unauthenticated' | 'service_unavailable' | 'offline'> {
   try {
     await getFreshFirebaseIdToken(true).catch(() => null);
     await getDocFromServer(doc(db, 'users', uid));
@@ -734,8 +776,11 @@ async function probeUserFirestoreReadPermission(
       markFirestoreServiceUnavailable(err, 'probeUserFirestoreReadPermission');
       return 'service_unavailable';
     }
-    if (cls === 'permission_denied' || cls === 'unauthenticated') {
+    if (cls === 'permission_denied') {
       return 'denied';
+    }
+    if (cls === 'unauthenticated') {
+      return 'unauthenticated';
     }
     return 'offline';
   }
@@ -744,7 +789,7 @@ async function probeUserFirestoreReadPermission(
 export async function flushOfflineWriteQueue(options?: {
   respectBackoff?: boolean;
   forcePermissionRetry?: boolean;
-  permissionProbe?: (uid: string) => Promise<'granted' | 'denied' | 'service_unavailable' | 'offline'>;
+  permissionProbe?: (uid: string) => Promise<'granted' | 'denied' | 'unauthenticated' | 'service_unavailable' | 'offline'>;
 }): Promise<{ synced: number; remaining: number }> {
   if (typeof window === 'undefined') return { synced: 0, remaining: 0 };
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -772,7 +817,10 @@ export async function flushOfflineWriteQueue(options?: {
     const remaining: OfflineQueuedWrite[] = [];
     const reconciledUids = new Set<string>();
     const reconciledTxIds: string[] = [];
-    const permissionProbeByUid = new Map<string, 'granted' | 'denied' | 'service_unavailable' | 'offline'>();
+    const permissionProbeByUid = new Map<
+      string,
+      'granted' | 'denied' | 'unauthenticated' | 'service_unavailable' | 'offline'
+    >();
     let synced = 0;
     let circuitOpenedMidBatch = false;
 
@@ -786,7 +834,8 @@ export async function flushOfflineWriteQueue(options?: {
       const isReauthBlocked = Boolean(
         item.requiresReauth ||
           item.payload?.requiresReauth ||
-          item.lastErrorCode === 'permission-denied'
+          item.lastErrorCode === 'permission-denied' ||
+          item.lastErrorCode === 'unauthenticated'
       );
       const retries = typeof item.retryCount === 'number' ? item.retryCount : 0;
 
@@ -806,7 +855,7 @@ export async function flushOfflineWriteQueue(options?: {
         continue;
       }
 
-      // For items previously blocked by permission-denied, verify permission is actually restored before replaying writes
+      // For items previously blocked by permission-denied/unauthenticated, verify permission is actually restored before replaying writes
       if (isReauthBlocked && targetUid && !options?.forcePermissionRetry) {
         let probeStatus = permissionProbeByUid.get(targetUid);
         if (!probeStatus) {
@@ -825,10 +874,16 @@ export async function flushOfflineWriteQueue(options?: {
           continue;
         }
         if (probeStatus !== 'granted') {
+          const isAuthBlocked = probeStatus === 'denied' || probeStatus === 'unauthenticated';
           remaining.push({
             ...item,
-            lastErrorCode: probeStatus === 'denied' ? 'permission-denied' : item.lastErrorCode,
-            requiresReauth: probeStatus === 'denied' ? true : item.requiresReauth,
+            lastErrorCode:
+              probeStatus === 'denied'
+                ? 'permission-denied'
+                : probeStatus === 'unauthenticated'
+                  ? 'unauthenticated'
+                  : item.lastErrorCode,
+            requiresReauth: isAuthBlocked ? true : item.requiresReauth,
             nextRetryAt: computeNextRetryTimestamp(retries),
           });
           continue;
@@ -978,11 +1033,13 @@ export async function flushOfflineWriteQueue(options?: {
             const isServiceErr =
               res.errorClassification === 'service_unavailable' ||
               (!res.errorClassification && isFirestoreServiceUnavailableBlocked());
-            const isPermErr =
+            const isPermDenied =
               res.errorClassification === 'permission_denied' ||
+              res.errorCode === 'permission-denied';
+            const isUnauth =
               res.errorClassification === 'unauthenticated' ||
-              res.errorCode === 'permission-denied' ||
-              Boolean(res.requiresReauth);
+              res.errorCode === 'unauthenticated';
+            const isAuthBlocked = isPermDenied || isUnauth || Boolean(res.requiresReauth);
             if (isServiceErr) {
               circuitOpenedMidBatch = true;
             }
@@ -991,10 +1048,14 @@ export async function flushOfflineWriteQueue(options?: {
               retryCount: retries + 1,
               lastErrorCode: isServiceErr
                 ? 'service-unavailable'
-                : isPermErr
+                : isPermDenied
                   ? 'permission-denied'
-                  : res.errorCode || item.lastErrorCode,
-              requiresReauth: isPermErr ? true : Boolean(item.requiresReauth),
+                  : isUnauth
+                    ? 'unauthenticated'
+                    : res.errorClassification === 'offline'
+                      ? 'unavailable'
+                      : res.errorCode || item.lastErrorCode,
+              requiresReauth: isAuthBlocked ? true : Boolean(item.requiresReauth),
               nextRetryAt: computeNextRetryTimestamp(retries),
             });
           }
@@ -1009,15 +1070,21 @@ export async function flushOfflineWriteQueue(options?: {
           markFirestoreServiceUnavailable(err, 'flushOfflineWriteQueue');
           circuitOpenedMidBatch = true;
         }
-        const denied = cls === 'permission_denied' || cls === 'unauthenticated';
+        const permDenied = cls === 'permission_denied';
+        const unauth = cls === 'unauthenticated';
+        const denied = permDenied || unauth;
         remaining.push({
           ...item,
           retryCount: retries + 1,
           lastErrorCode: serviceErr
             ? 'service-unavailable'
-            : denied
+            : permDenied
               ? 'permission-denied'
-              : String(err?.code || 'error'),
+              : unauth
+                ? 'unauthenticated'
+                : cls === 'offline'
+                  ? 'unavailable'
+                  : String(err?.code || 'error'),
           requiresReauth: denied ? true : item.requiresReauth,
           nextRetryAt: computeNextRetryTimestamp(retries),
         });
@@ -1200,7 +1267,16 @@ export async function claimWelcomeBonusInFirestore(
         type: 'claimWelcomeBonus',
         payload: { uid, email, displayName },
         timestamp: Date.now(),
-        lastErrorCode: cls === 'service_unavailable' ? 'service-unavailable' : denied ? 'permission-denied' : String(err?.code || 'error'),
+        lastErrorCode:
+          cls === 'service_unavailable'
+            ? 'service-unavailable'
+            : cls === 'permission_denied'
+              ? 'permission-denied'
+              : cls === 'unauthenticated'
+                ? 'unauthenticated'
+                : cls === 'offline'
+                  ? 'unavailable'
+                  : String(err?.code || 'error'),
         requiresReauth: denied,
       });
       return { success: true, alreadyClaimed: false };
@@ -1429,9 +1505,13 @@ export async function syncUserDataToCloud(
         timestamp: Date.now(),
         lastErrorCode: serviceErr
           ? 'service-unavailable'
-          : denied
+          : cls === 'permission_denied'
             ? 'permission-denied'
-            : String(err?.code || 'error'),
+            : cls === 'unauthenticated'
+              ? 'unauthenticated'
+              : cls === 'offline'
+                ? 'unavailable'
+                : String(err?.code || 'error'),
         requiresReauth: denied,
       });
       return false;
@@ -2418,7 +2498,16 @@ export async function recordTaskCompletionInFirestore(
         type: 'recordTask',
         payload: { userId, taskId, dateStr },
         timestamp: Date.now(),
-        lastErrorCode: cls === 'service_unavailable' ? 'service-unavailable' : denied ? 'permission-denied' : String(err?.code || 'error'),
+        lastErrorCode:
+          cls === 'service_unavailable'
+            ? 'service-unavailable'
+            : cls === 'permission_denied'
+              ? 'permission-denied'
+              : cls === 'unauthenticated'
+                ? 'unauthenticated'
+                : cls === 'offline'
+                  ? 'unavailable'
+                  : String(err?.code || 'error'),
         requiresReauth: denied,
       });
     }
@@ -2640,7 +2729,16 @@ export async function recordDailySummaryInFirestore(
         type: 'recordDailySummary',
         payload: { userId, dateStr, completedTasks, is100Percent, points },
         timestamp: Date.now(),
-        lastErrorCode: cls === 'service_unavailable' ? 'service-unavailable' : denied ? 'permission-denied' : String(err?.code || 'error'),
+        lastErrorCode:
+          cls === 'service_unavailable'
+            ? 'service-unavailable'
+            : cls === 'permission_denied'
+              ? 'permission-denied'
+              : cls === 'unauthenticated'
+                ? 'unauthenticated'
+                : cls === 'offline'
+                  ? 'unavailable'
+                  : String(err?.code || 'error'),
         requiresReauth: denied,
       });
     }

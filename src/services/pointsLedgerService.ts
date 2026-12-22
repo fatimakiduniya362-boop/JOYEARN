@@ -947,6 +947,18 @@ async function executeCommitAtomicPointsTransaction(params: {
       balanceAfter: vault.points,
       status: 'pending_sync',
     };
+    const cfIsPermDenied = cfRes.status === 403;
+    const cfIsUnauth = cfRes.status === 401;
+    const cfIsServiceUnavailable = cfRes.status === 503 || cfRes.status === 502 || cfRes.status === 504;
+    const cfErrorClass: FirestoreErrorClassification = cfIsPermDenied
+      ? 'permission_denied'
+      : cfIsUnauth
+        ? 'unauthenticated'
+        : cfIsServiceUnavailable
+          ? 'service_unavailable'
+          : 'offline';
+    const cfRequiresReauth = cfIsPermDenied || cfIsUnauth;
+    const cfErrorCode = cfRes.status ? `http-${cfRes.status}` : 'unavailable';
     if (!(isOfflineReplay && alreadyInPendingLocal)) {
       saveLocalPointsVault(uid, {
         ...vault,
@@ -967,9 +979,17 @@ async function executeCommitAtomicPointsTransaction(params: {
           email,
           displayName,
           streakDays,
+          requiresReauth: cfRequiresReauth,
         },
         timestamp: Date.now(),
-        lastErrorCode: cfRes.status ? `http-${cfRes.status}` : 'offline',
+        lastErrorCode: cfIsPermDenied
+          ? 'permission-denied'
+          : cfIsUnauth
+            ? 'unauthenticated'
+            : cfIsServiceUnavailable
+              ? 'service-unavailable'
+              : cfErrorCode,
+        requiresReauth: cfRequiresReauth,
         nextRetryAt: Date.now() + 15_000,
       });
     }
@@ -989,10 +1009,16 @@ async function executeCommitAtomicPointsTransaction(params: {
       dailyRewardPoints: vault.dailyRewardPoints,
       referralPoints: vault.referralPoints,
       entry: vault.pendingTxs.find((t) => t.txId === cleanTxId) || pendingEntryCf,
-      reason: cfRes.error || 'Cloudflare wallet verification temporarily unavailable — reward held safely in pending queue.',
-      errorClassification: cfRes.status === 401 ? 'unauthenticated' : 'offline',
-      errorCode: cfRes.status ? `http-${cfRes.status}` : 'unavailable',
-      requiresReauth: cfRes.status === 401,
+      reason:
+        cfRes.error ||
+        (cfIsPermDenied
+          ? 'Authorization denied by wallet service — reward held safely in pending queue.'
+          : cfIsUnauth
+            ? 'Sign in required to verify reward — held safely in pending queue.'
+            : 'Cloudflare wallet verification temporarily unavailable — reward held safely in pending queue.'),
+      errorClassification: cfErrorClass,
+      errorCode: cfErrorCode,
+      requiresReauth: cfRequiresReauth,
     };
   }
 
@@ -1097,9 +1123,9 @@ async function executeCommitAtomicPointsTransaction(params: {
         const nextServerToday = walletDelta > 0 ? serverToday + walletDelta : serverToday;
         const nextServerStreak =
           typeof streakDays === 'number'
-            ? hasServerStreak
-              ? Math.min(serverStreak + 1, Math.max(serverStreak, streakDays))
-              : Math.max(0, streakDays)
+            ? userSnap.exists()
+              ? Math.min(serverStreak + 1, Math.max(serverStreak, Math.round(streakDays)))
+              : Math.min(1, Math.max(0, Math.round(streakDays)))
             : serverStreak;
 
         const serverBaselineVault: LocalPointsVault = {
@@ -1347,51 +1373,71 @@ async function executeCommitAtomicPointsTransaction(params: {
       } else if (cls === 'quota_exceeded') {
         notifyServerBusy();
       }
-      firestorePermissionDenied = cls === 'permission_denied' || cls === 'unauthenticated';
+      const isPermDenied = cls === 'permission_denied';
+      const isUnauth = cls === 'unauthenticated';
+      firestorePermissionDenied = isPermDenied || isUnauth;
       errorCode = serviceErr
         ? 'service-unavailable'
-        : firestorePermissionDenied
+        : isPermDenied
           ? 'permission-denied'
-          : cls === 'quota_exceeded'
-            ? 'resource-exhausted'
-            : String(err?.code || 'unavailable');
+          : isUnauth
+            ? 'unauthenticated'
+            : cls === 'quota_exceeded'
+              ? 'resource-exhausted'
+              : cls === 'offline'
+                ? 'unavailable'
+                : String(err?.code || 'unavailable');
       firestoreFailureReason = serviceErr
-        ? 'Cloud reward verification is temporarily paused; holding reward safely in pending verification queue.'
-        : firestorePermissionDenied
-          ? 'Permission verification pending — reward held safely until account permissions are restored.'
-          : 'Saved offline — pending verification once online.';
+        ? 'Cloud reward verification is temporarily unavailable; holding reward safely in pending verification queue.'
+        : isPermDenied
+          ? 'Authorization error while verifying reward — held safely in pending queue until permissions are restored.'
+          : isUnauth
+            ? 'Sign in required to verify reward — held safely in pending queue until signed in.'
+            : cls === 'offline'
+              ? 'Service temporarily unreachable — reward held safely in pending verification queue.'
+              : 'Saved offline — pending verification once online.';
       const nowMs = Date.now();
       if (nowMs - lastPendingQueueWarnAt >= 30_000) {
         lastPendingQueueWarnAt = nowMs;
         safeLog('Wallet', 'warn', 'Firestore transaction failed; holding reward in pending verification queue', {
           category,
           errorClassification: cls,
+          errorCategory:
+            serviceErr || cls === 'offline'
+              ? 'service_unavailable'
+              : firestorePermissionDenied
+                ? 'authorization'
+                : cls === 'quota_exceeded'
+                  ? 'quota_exceeded'
+                  : 'transient',
           serviceUnavailable: serviceErr,
-          permissionDenied: firestorePermissionDenied,
+          permissionDenied: isPermDenied,
+          unauthenticated: isUnauth,
           code: errorCode,
           ...buildSafeFirestoreDiagContext(uid, `users/${uid}/reward_ledger/${cleanTxId}`),
         });
       }
     }
   } else if (db && !sessionCheck.ok && !firestoreServiceUnavailable) {
-    firestorePermissionDenied = sessionCheck.reason === 'uid_mismatch' || sessionCheck.reason === 'token_unavailable';
-    errorClassification =
-      sessionCheck.reason === 'offline'
-        ? 'offline'
-        : firestorePermissionDenied
-          ? 'permission_denied'
-          : 'unauthenticated';
-    errorCode =
-      sessionCheck.reason === 'offline'
-        ? 'offline'
-        : firestorePermissionDenied
-          ? 'permission-denied'
-          : 'unauthenticated';
-    firestoreFailureReason =
-      sessionCheck.reason === 'offline'
-        ? 'Offline — reward queued pending verification once online.'
-        : 'Account verification pending — reward held in pending verification queue.';
-    if (sessionCheck.reason !== 'offline') {
+    const isUidMismatch = sessionCheck.reason === 'uid_mismatch';
+    const isOffline = sessionCheck.reason === 'offline';
+    firestorePermissionDenied = !isOffline;
+    errorClassification = isOffline
+      ? 'offline'
+      : isUidMismatch
+        ? 'permission_denied'
+        : 'unauthenticated';
+    errorCode = isOffline
+      ? 'unavailable'
+      : isUidMismatch
+        ? 'permission-denied'
+        : 'unauthenticated';
+    firestoreFailureReason = isOffline
+      ? 'Offline — reward queued pending verification once online.'
+      : isUidMismatch
+        ? 'Account authorization mismatch — reward held safely in pending verification queue.'
+        : 'Account sign-in required — reward held safely in pending verification queue.';
+    if (!isOffline) {
       const nowMs = Date.now();
       if (nowMs - lastPendingQueueWarnAt >= 30_000) {
         lastPendingQueueWarnAt = nowMs;
@@ -1473,9 +1519,7 @@ async function executeCommitAtomicPointsTransaction(params: {
     timestamp: Date.now(),
     lastErrorCode: firestoreServiceUnavailable
       ? 'service-unavailable'
-      : firestorePermissionDenied
-        ? 'permission-denied'
-        : errorCode,
+      : errorCode || (firestorePermissionDenied ? 'permission-denied' : 'unavailable'),
     requiresReauth: firestorePermissionDenied,
     nextRetryAt: Date.now() + 15_000,
   });
@@ -1866,19 +1910,29 @@ async function executeLoadVerifiedUserBalance(uid: string): Promise<VerifiedBala
       pendingSyncCount: vault.pendingTxs.length,
       transactions: [...vault.pendingTxs, ...vault.verifiedTxs].slice(0, 150),
       errorReason: cfRes.error || 'Showing last confirmed balance while reconnecting to Cloudflare wallet service.',
-      errorClassification: cfRes.status === 401 ? 'unauthenticated' : 'offline',
+      errorClassification:
+        cfRes.status === 403
+          ? 'permission_denied'
+          : cfRes.status === 401
+            ? 'unauthenticated'
+            : cfRes.status === 503 || cfRes.status === 502 || cfRes.status === 504
+              ? 'service_unavailable'
+              : 'offline',
       errorCode: cfRes.status ? `http-${cfRes.status}` : 'unavailable',
     };
   }
 
   const sessionCheck = await verifyFirebaseSessionForUid(uid);
   if (!sessionCheck.ok) {
-    if (sessionCheck.reason !== 'offline') {
+    const isOffline = sessionCheck.reason === 'offline';
+    const isUidMismatch = sessionCheck.reason === 'uid_mismatch';
+    if (!isOffline) {
       const nowMs = Date.now();
       if (nowMs - lastPendingQueueWarnAt >= 30_000) {
         lastPendingQueueWarnAt = nowMs;
         safeLog('Firestore', 'warn', 'Skipped Firestore balance/ledger read due to auth session check', {
           sessionReason: sessionCheck.reason,
+          errorClassification: isUidMismatch ? 'permission_denied' : 'unauthenticated',
           ...buildSafeFirestoreDiagContext(uid, `users/${uid}`),
         });
       }
@@ -1892,10 +1946,21 @@ async function executeLoadVerifiedUserBalance(uid: string): Promise<VerifiedBala
       approvedBalanceUSD: vault.approvedBalanceUSD,
       pendingSyncCount: vault.pendingTxs.length,
       transactions: [...vault.pendingTxs, ...vault.verifiedTxs].slice(0, 150),
-      errorReason:
-        sessionCheck.reason === 'offline'
-          ? 'Device is offline; showing last confirmed balance.'
+      errorReason: isOffline
+        ? 'Device is offline; showing last confirmed balance.'
+        : isUidMismatch
+          ? 'Account authorization mismatch; showing last confirmed balance.'
           : 'Waiting for verified account session; showing last confirmed balance.',
+      errorClassification: isOffline
+        ? 'offline'
+        : isUidMismatch
+          ? 'permission_denied'
+          : 'unauthenticated',
+      errorCode: isOffline
+        ? 'unavailable'
+        : isUidMismatch
+          ? 'permission-denied'
+          : 'unauthenticated',
     };
   }
 
@@ -1973,9 +2038,15 @@ async function executeLoadVerifiedUserBalance(uid: string): Promise<VerifiedBala
         const errCode =
           cls === 'service_unavailable'
             ? 'service-unavailable'
-            : cls === 'permission_denied' || cls === 'unauthenticated'
+            : cls === 'permission_denied'
               ? 'permission-denied'
-              : String(serverErr?.code || 'unavailable');
+              : cls === 'unauthenticated'
+                ? 'unauthenticated'
+                : cls === 'quota_exceeded'
+                  ? 'resource-exhausted'
+                  : cls === 'offline'
+                    ? 'unavailable'
+                    : String(serverErr?.code || 'unavailable');
         if (cls === 'service_unavailable') {
           markFirestoreServiceUnavailable(serverErr, 'loadVerifiedUserBalance', {
             targetUid: uid,
@@ -2115,9 +2186,15 @@ async function executeLoadVerifiedUserBalance(uid: string): Promise<VerifiedBala
     const errCode =
       cls === 'service_unavailable'
         ? 'service-unavailable'
-        : cls === 'permission_denied' || cls === 'unauthenticated'
+        : cls === 'permission_denied'
           ? 'permission-denied'
-          : String(err?.code || 'unavailable');
+          : cls === 'unauthenticated'
+            ? 'unauthenticated'
+            : cls === 'quota_exceeded'
+              ? 'resource-exhausted'
+              : cls === 'offline'
+                ? 'unavailable'
+                : String(err?.code || 'unavailable');
     if (cls === 'service_unavailable') {
       markFirestoreServiceUnavailable(err, 'loadVerifiedUserBalance', {
         targetUid: uid,
@@ -2131,6 +2208,14 @@ async function executeLoadVerifiedUserBalance(uid: string): Promise<VerifiedBala
       lastPendingQueueWarnAt = nowMs;
       safeLog('Firestore', 'warn', 'Profile/reward ledger read failed; preserving last confirmed balance', {
         errorClassification: cls,
+        errorCategory:
+          cls === 'permission_denied' || cls === 'unauthenticated'
+            ? 'authorization'
+            : cls === 'service_unavailable' || cls === 'offline'
+              ? 'service_unavailable'
+              : cls === 'quota_exceeded'
+                ? 'quota_exceeded'
+                : 'transient',
         code: errCode,
         ...buildSafeFirestoreDiagContext(uid, `users/${uid}/reward_ledger`),
       });
@@ -2146,11 +2231,15 @@ async function executeLoadVerifiedUserBalance(uid: string): Promise<VerifiedBala
       pendingSyncCount: vault.pendingTxs.length,
       transactions: [...vault.pendingTxs, ...vault.verifiedTxs].slice(0, 150),
       errorReason: redactSensitiveText(
-        cls === 'permission_denied' || cls === 'unauthenticated'
-          ? 'Account permissions could not be verified; showing last confirmed balance.'
-          : cls === 'service_unavailable'
-            ? 'Cloud reward service temporarily paused; showing last confirmed balance.'
-            : err?.message || 'Unable to verify balance right now; showing last verified balance.'
+        cls === 'permission_denied'
+          ? 'Authorization error while reading account records; showing last confirmed balance.'
+          : cls === 'unauthenticated'
+            ? 'Sign in required to verify cloud records; showing last confirmed balance.'
+            : cls === 'service_unavailable'
+              ? 'Cloud reward service temporarily unavailable; showing last confirmed balance.'
+              : cls === 'offline'
+                ? 'Network unavailable; showing last confirmed balance.'
+                : err?.message || 'Unable to verify balance right now; showing last verified balance.'
       ),
       errorClassification: cls,
       errorCode: errCode,

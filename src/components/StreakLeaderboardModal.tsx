@@ -3,6 +3,7 @@ import { Flame, Share2, ShieldCheck, X } from 'lucide-react';
 import { soundService } from '../services/soundService';
 import { shareMilestoneBadge } from '../services/shareImageService';
 import { getFirestoreDB } from '../services/firestoreService';
+import { auth } from '../services/googleAuth';
 import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
 
 export interface GlobalStreakLearner {
@@ -60,6 +61,11 @@ export const StreakLeaderboardModal: React.FC<StreakLeaderboardModalProps> = ({
     } catch {}
 
     const fetchStreaks = async () => {
+      const currentUser = auth.currentUser;
+      const isVerifiedAdmin =
+        Boolean(currentUser?.emailVerified) &&
+        currentUser?.email?.toLowerCase() === 'joyearnlearner@gmail.com';
+      if (!isVerifiedAdmin) return;
       const db = getFirestoreDB();
       if (!db) return;
 

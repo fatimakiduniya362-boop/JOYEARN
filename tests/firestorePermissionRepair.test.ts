@@ -43,6 +43,7 @@ if (typeof (globalThis as any).window.dispatchEvent !== 'function') {
 
 import {
   classifyFirestoreError,
+  getFirestoreErrorCategory,
   isServiceLevelFirestoreUnavailable,
   isPermissionOrAuthError,
   isFirestoreServiceUnavailableBlocked,
@@ -93,7 +94,35 @@ async function runTests() {
     assert.equal(isServiceLevelFirestoreUnavailable(gcpApiDisabledErr), true);
     assert.equal(classifyFirestoreError(gcpApiDisabledErr), 'service_unavailable');
 
-    console.log('✓ 1: Rules permission-denied vs GCP firestore.googleapis.com service ACCESS_DENIED classified distinctly');
+    const unauthErr = Object.assign(new Error('Unauthenticated request.'), {
+      code: 'unauthenticated',
+    });
+    const unavailableErr = Object.assign(new Error('The service is currently unavailable.'), {
+      code: 'unavailable',
+    });
+    assert.equal(getFirestoreErrorCategory(classifyFirestoreError(rulesDeniedErr)), 'authorization');
+    assert.equal(getFirestoreErrorCategory(classifyFirestoreError(unauthErr)), 'authorization');
+    assert.equal(getFirestoreErrorCategory(classifyFirestoreError(gcpServiceDeniedErr)), 'service_unavailable');
+    assert.equal(getFirestoreErrorCategory(classifyFirestoreError(unavailableErr)), 'service_unavailable');
+
+    // Calling markFirestoreServiceUnavailable directly with rules permission-denied or unauthenticated
+    // MUST NOT trip the circuit breaker or mask the authorization error as a service outage
+    resetFirestoreCircuitBreakerForTests();
+    const origWarnCb = console.warn;
+    console.warn = () => {};
+    try {
+      markFirestoreServiceUnavailable(rulesDeniedErr, 'regressionCheck', {
+        targetUid: 'OwnerUidTest1234',
+        path: 'users/OwnerUidTest1234/reward_ledger/tx_1',
+      });
+      assert.equal(isFirestoreServiceUnavailableBlocked(), false, 'permission-denied must never open circuit breaker');
+      markFirestoreServiceUnavailable(unauthErr, 'regressionCheck');
+      assert.equal(isFirestoreServiceUnavailableBlocked(), false, 'unauthenticated must never open circuit breaker');
+    } finally {
+      console.warn = origWarnCb;
+    }
+
+    console.log('✓ 1: Rules permission-denied vs unauthenticated vs service_unavailable classified distinctly and circuit breaker guarded');
   }
 
   // 2. Source & rules compatibility check: legacy user updates do not synthesize totalEligiblePointsEarned or loosen rules
@@ -121,8 +150,18 @@ async function runTests() {
       ledgerSrc.includes('if (!userSnap.exists()) {\n          userPatch.eligiblePoints = 0;\n          userPatch.totalEligiblePointsEarned = 0;'),
       'Existing user document updates must not mutate totalEligiblePointsEarned / eligiblePoints on legacy accounts'
     );
+    assert.ok(
+      ledgerSrc.includes('userSnap.exists()\n              ? Math.min(serverStreak + 1, Math.max(serverStreak, Math.round(streakDays)))'),
+      'Existing user doc without streakDays must cap increment at +1 to satisfy firestore.rules'
+    );
+    const topEarnersSrc = fs.readFileSync(path.join(root, 'src/components/TopEarnersSection.tsx'), 'utf8');
+    const streakModalSrc = fs.readFileSync(path.join(root, 'src/components/StreakLeaderboardModal.tsx'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.join(root, 'src/components/SettingsModal.tsx'), 'utf8');
+    assert.ok(topEarnersSrc.includes('if (!isVerifiedAdmin) return;'), 'TopEarnersSection must gate users collection list to verified admin');
+    assert.ok(streakModalSrc.includes('if (!isVerifiedAdmin) return;'), 'StreakLeaderboardModal must gate users collection list to verified admin');
+    assert.ok(settingsSrc.includes('auth.currentUser?.uid === currentUser.uid'), 'SettingsModal profile write must require matching Firebase Auth UID');
 
-    console.log('✓ 2: Existing rules, production project ID, and legacy userPatch compatibility verified');
+    console.log('✓ 2: Existing rules, production project ID, legacy userPatch, streak cap, and admin-only users list gating verified');
   }
 
   // 3. Legitimate task reward transaction preserves existing balances & blocks duplicate txId
@@ -189,8 +228,28 @@ async function runTests() {
     });
     assert.equal(queuedRes.status, 'queued_offline');
     assert.equal(queuedRes.balance, 500);
+    assert.equal(queuedRes.errorClassification, 'unauthenticated');
+    assert.equal(queuedRes.errorCode, 'unauthenticated');
+    assert.equal(queuedRes.requiresReauth, true);
 
-    // Simulate replay returning permission_denied classification (not service_unavailable)
+    // Unauthenticated item is immediately gated from blind retry without calling handler
+    let unauthRetryCalls = 0;
+    registerAtomicPointsTxHandler(async () => {
+      unauthRetryCalls++;
+      return { status: 'committed' };
+    });
+    const gatedUnauthFlush = await flushOfflineWriteQueue();
+    assert.equal(unauthRetryCalls, 0);
+    assert.equal(gatedUnauthFlush.remaining, 1);
+
+    // Simulate an offline-queued item whose replay hits rules permission_denied (not service_unavailable)
+    localStorage.setItem('joyearn_pending_write_queue', '[]');
+    queueWriteLocally({
+      type: 'atomicPointsTx',
+      payload: { uid, txId: 'ptx_pending_perm_check', pointsDelta: 30, category: 'task_reward' },
+      timestamp: Date.now(),
+      lastErrorCode: 'unavailable',
+    });
     registerAtomicPointsTxHandler(async (params) => ({
       status: 'queued_offline',
       errorClassification: 'permission_denied',
@@ -237,7 +296,28 @@ async function runTests() {
     const dedupQueue = JSON.parse(localStorage.getItem('joyearn_pending_write_queue') || '[]');
     assert.equal(dedupQueue.length, 1);
 
-    console.log('✓ 4: Pending reward preserved with accurate permission-denied classification and retry gating');
+    // Verify unauthenticated replay is preserved separately from permission-denied
+    localStorage.setItem('joyearn_pending_write_queue', '[]');
+    queueWriteLocally({
+      type: 'atomicPointsTx',
+      payload: { uid: 'unauth_pending_user_1', txId: 'ptx_unauth_1', pointsDelta: 20, category: 'task_reward' },
+      timestamp: Date.now(),
+    });
+    registerAtomicPointsTxHandler(async () => ({
+      status: 'queued_offline',
+      errorClassification: 'unauthenticated',
+      errorCode: 'unauthenticated',
+      requiresReauth: true,
+    }));
+    const flushUnauth = await flushOfflineWriteQueue();
+    assert.equal(flushUnauth.synced, 0);
+    assert.equal(flushUnauth.remaining, 1);
+    const unauthQueue = JSON.parse(localStorage.getItem('joyearn_pending_write_queue') || '[]');
+    assert.equal(unauthQueue[0].lastErrorCode, 'unauthenticated');
+    assert.equal(unauthQueue[0].requiresReauth, true);
+    assert.equal(isFirestoreServiceUnavailableBlocked(), false);
+
+    console.log('✓ 4: Pending reward preserved with accurate permission-denied & unauthenticated classification and retry gating');
   }
 
   // 5. Private user data redaction in logs & handleFirestoreError
