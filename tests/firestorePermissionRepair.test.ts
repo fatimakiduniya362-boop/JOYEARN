@@ -107,16 +107,66 @@ async function runTests() {
 
     // Calling markFirestoreServiceUnavailable directly with rules permission-denied or unauthenticated
     // MUST NOT trip the circuit breaker or mask the authorization error as a service outage
+    const batchGetDeniedWithUrlErr = Object.assign(
+      new Error(
+        'BatchGetDocuments failed at https://firestore.googleapis.com/google.firestore.v1.Firestore/BatchGetDocuments: permission-denied'
+      ),
+      { code: 'permission-denied' }
+    );
+    assert.equal(
+      isServiceLevelFirestoreUnavailable(batchGetDeniedWithUrlErr),
+      false,
+      'BatchGetDocuments permission-denied referencing firestore.googleapis.com must NOT be treated as service outage'
+    );
+    assert.equal(
+      classifyFirestoreError(batchGetDeniedWithUrlErr),
+      'permission_denied',
+      'BatchGetDocuments permission-denied referencing firestore.googleapis.com must classify as permission_denied'
+    );
+    assert.equal(
+      getFirestoreErrorCategory(classifyFirestoreError(batchGetDeniedWithUrlErr)),
+      'authorization'
+    );
+
+    const rulesMissingWithUrlErr = Object.assign(
+      new Error('Missing or insufficient permissions (firestore.googleapis.com): PERMISSION_DENIED'),
+      { code: 'permission-denied' }
+    );
+    assert.equal(isServiceLevelFirestoreUnavailable(rulesMissingWithUrlErr), false);
+    assert.equal(classifyFirestoreError(rulesMissingWithUrlErr), 'permission_denied');
+
+    const unauthWithUrlErr = Object.assign(
+      new Error('UNAUTHENTICATED at https://firestore.googleapis.com/google.firestore.v1.Firestore/BatchGetDocuments'),
+      { code: 'unauthenticated' }
+    );
+    assert.equal(isServiceLevelFirestoreUnavailable(unauthWithUrlErr), false);
+    assert.equal(classifyFirestoreError(unauthWithUrlErr), 'unauthenticated');
+
     resetFirestoreCircuitBreakerForTests();
     const origWarnCb = console.warn;
     console.warn = () => {};
     try {
-      markFirestoreServiceUnavailable(rulesDeniedErr, 'regressionCheck', {
+      const cb1 = markFirestoreServiceUnavailable(rulesDeniedErr, 'regressionCheck', {
         targetUid: 'OwnerUidTest1234',
         path: 'users/OwnerUidTest1234/reward_ledger/tx_1',
       });
+      assert.equal(cb1.failureCount, 0);
       assert.equal(isFirestoreServiceUnavailableBlocked(), false, 'permission-denied must never open circuit breaker');
-      markFirestoreServiceUnavailable(unauthErr, 'regressionCheck');
+      const cb2 = markFirestoreServiceUnavailable(batchGetDeniedWithUrlErr, 'regressionCheck', {
+        targetUid: 'OwnerUidTest1234',
+        path: 'users/OwnerUidTest1234/reward_ledger/tx_2',
+      });
+      assert.equal(cb2.failureCount, 0);
+      assert.equal(
+        isFirestoreServiceUnavailableBlocked(),
+        false,
+        'BatchGetDocuments permission-denied with endpoint URL must never open circuit breaker'
+      );
+      const cb3 = markFirestoreServiceUnavailable('BatchGetDocuments: permission-denied', 'regressionCheck');
+      assert.equal(cb3.failureCount, 0);
+      assert.equal(isFirestoreServiceUnavailableBlocked(), false, 'permission-denied string must never open circuit breaker');
+      const cb4 = markFirestoreServiceUnavailable(unauthErr, 'regressionCheck');
+      assert.equal(cb4.failureCount, 0);
       assert.equal(isFirestoreServiceUnavailableBlocked(), false, 'unauthenticated must never open circuit breaker');
     } finally {
       console.warn = origWarnCb;

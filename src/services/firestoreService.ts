@@ -288,13 +288,27 @@ export function isServiceLevelFirestoreUnavailable(err: any): boolean {
   if (!err) return false;
   const code = String(err?.code || '').toLowerCase();
   const msg = String(err?.message || err || '').toLowerCase();
-  return (
+  // Explicit security-rules / document-level authorization denials are NEVER service outages,
+  // even when the SDK/transport error includes the firestore.googleapis.com endpoint URL.
+  if (
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('insufficient permissions')
+  ) {
+    return false;
+  }
+  const hasExplicitServiceOutageMsg =
     msg.includes('permission denied on the service') ||
     msg.includes('has not been used in project') ||
+    msg.includes('service_disabled') ||
+    msg.includes('api_not_activated') ||
     (msg.includes('firestore.googleapis.com') &&
-      (msg.includes('disabled') || msg.includes('denied') || msg.includes('access_denied'))) ||
-    (code === 'not-found' && (msg.includes('database') || msg.includes('does not exist')))
-  );
+      (msg.includes('disabled') ||
+        msg.includes('not been used') ||
+        msg.includes('not activated') ||
+        msg.includes('service_disabled') ||
+        msg.includes('api_not_activated'))) ||
+    (code === 'not-found' && (msg.includes('database') || msg.includes('does not exist')));
+  return hasExplicitServiceOutageMsg;
 }
 
 export function markFirestoreServiceUnavailable(
@@ -302,17 +316,21 @@ export function markFirestoreServiceUnavailable(
   source: string = 'firestore',
   diagContext?: { targetUid?: string | null; path?: string | null }
 ): { blockedUntil: number; failureCount: number; reason: string } {
-  // Never let a rules permission-denied or unauthenticated error trip the service outage circuit breaker
-  if (
-    errOrReason &&
-    typeof errOrReason !== 'string' &&
-    isPermissionOrAuthError(errOrReason) &&
-    !isServiceLevelFirestoreUnavailable(errOrReason)
-  ) {
+  // Never let a rules permission-denied or unauthenticated error (object OR string)
+  // trip the service outage circuit breaker.
+  const isAuthErr =
+    errOrReason != null &&
+    !isServiceLevelFirestoreUnavailable(errOrReason) &&
+    (typeof errOrReason === 'string'
+      ? isPermissionOrAuthError({ message: errOrReason })
+      : isPermissionOrAuthError(errOrReason));
+  if (isAuthErr) {
     const diag = buildSafeFirestoreDiagContext(diagContext?.targetUid, diagContext?.path);
+    const normalizedErr =
+      typeof errOrReason === 'string' ? { message: errOrReason } : errOrReason;
     safeLog('Security', 'warn', 'Ignored authorization error in service circuit breaker', {
       source,
-      classification: classifyFirestoreError(errOrReason),
+      classification: classifyFirestoreError(normalizedErr),
       ...diag,
     });
     return {

@@ -1403,10 +1403,10 @@ async function executeCommitAtomicPointsTransaction(params: {
           category,
           errorClassification: cls,
           errorCategory:
-            serviceErr || cls === 'offline'
-              ? 'service_unavailable'
-              : firestorePermissionDenied
-                ? 'authorization'
+            firestorePermissionDenied
+              ? 'authorization'
+              : serviceErr
+                ? 'service_unavailable'
                 : cls === 'quota_exceeded'
                   ? 'quota_exceeded'
                   : 'transient',
