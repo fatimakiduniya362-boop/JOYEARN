@@ -1370,6 +1370,9 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
                           I accept the JoyEarn Terms of Use &amp; Community Guidelines and confirm this post is original and family-friendly.
                         </span>
                       </label>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug px-1">
+                        Automated keyword filtering assists moderation and is not 100% accurate.
+                      </p>
                     </div>
                   </div>
                 )}

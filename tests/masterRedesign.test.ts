@@ -59,7 +59,7 @@ async function runMasterRedesignTests() {
     assert.ok(html.includes('Videos'), 'ProfilePage must include Videos tab');
     assert.ok(html.includes('Photos'), 'ProfilePage must include Photos tab');
     assert.ok(html.includes('Edit Profile'), 'ProfilePage must include Edit Profile control');
-    assert.ok(html.includes('Upload Media'), 'ProfilePage must include Upload Media button');
+    assert.ok(html.includes('pink + button'), 'ProfilePage must guide users to the single pink + upload CTA without duplicate Upload Media buttons');
     assert.ok(!html.includes('Followers'), 'ProfilePage must not display fabricated follower counts');
     console.log('PASS: 3 ProfilePage Guest SSR rendering and genuine stats verified');
   }

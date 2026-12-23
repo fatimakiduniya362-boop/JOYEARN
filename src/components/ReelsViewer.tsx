@@ -32,6 +32,7 @@ import {
   getPlayableVlogUrl,
   filterValidFeedVideos,
   isValidPlayableMediaUrl,
+  detectVideoHasAudio,
   hasAudioGestureUnlocked,
   markAudioGestureUnlocked,
   toggleVlogLike,
@@ -144,6 +145,7 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   const videoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
   const lastTapRef = useRef<{ id: string; time: number } | null>(null);
   const likingIdsRef = useRef<Set<string>>(new Set());
+  const audioTrackMapRef = useRef<Record<string, 'has_audio' | 'silent'>>({});
   const userGestureUnlockedRef = useRef<boolean>(hasAudioGestureUnlocked());
 
   // Sync user engagement states when account changes
@@ -907,11 +909,21 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                           : 'none'
                     }
                     onClick={() => handleVideoSurfaceTap(reel)}
+                    onLoadedMetadata={(e) => {
+                      const detected = detectVideoHasAudio(e.currentTarget);
+                      if (detected !== null) {
+                        audioTrackMapRef.current[reel.id] = detected ? 'has_audio' : 'silent';
+                      }
+                    }}
                     onError={() => {
                       setErrorReelIds((prev) => ({ ...prev, [reel.id]: true }));
                     }}
                     onTimeUpdate={(e) => {
                       const vid = e.currentTarget;
+                      const detected = detectVideoHasAudio(vid);
+                      if (detected !== null) {
+                        audioTrackMapRef.current[reel.id] = detected ? 'has_audio' : 'silent';
+                      }
                       setVideoProgressMap((prev) => ({
                         ...prev,
                         [reel.id]: {

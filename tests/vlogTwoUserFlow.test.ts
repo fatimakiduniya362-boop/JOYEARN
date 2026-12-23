@@ -41,6 +41,10 @@ import {
   getEffectiveReelLikeCount,
   blockCreator,
 } from '../src/services/vlogService';
+import {
+  setPlatformApiSessionToken,
+  clearPlatformApiSession,
+} from '../src/services/platformApiService';
 
 const USER_A = {
   uid: 'uid_user_a_creator',
@@ -211,139 +215,249 @@ async function runVlogTwoUserE2ESuite() {
   // -------------------------------------------------------------------------
   // TEST 5: User B posts a comment when commentPrivacy === 'public';
   // empty, duplicate spam, and unsafe comments are rejected.
+  // Backed by an in-memory stub matching the real /api/v1/vlogs/:id/comments contract
+  // (production vlogService no longer falls back to fake localStorage comments).
   // -------------------------------------------------------------------------
   let postedCommentId = '';
-  {
-    const beforeComments = await getVlogComments(publicVlogA.id, USER_B.uid, publicVlogA);
-    assert.equal(beforeComments.privacy, 'public');
-    assert.equal(beforeComments.canView, true);
-    assert.equal(beforeComments.canPost, true);
+  const origFetch = globalThis.fetch;
+  let activeMockUid = USER_B.uid;
+  const mockCommentsStore: Array<{
+    id: string;
+    vlogId: string;
+    uid: string;
+    authorName: string;
+    authorPhotoURL: string;
+    text: string;
+    createdAt: string;
+  }> = [];
+  const getMirrorPrivacy = (vlogId: string): 'public' | 'private' => {
+    try {
+      const arr = JSON.parse(mockLocalStorage.getItem('joyearn_local_mirror_vlogs') || '[]') as VlogItem[];
+      return arr.find((v) => v.id === vlogId)?.commentPrivacy === 'private' ? 'private' : 'public';
+    } catch {
+      return 'public';
+    }
+  };
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method || 'GET').toUpperCase();
+    const listMatch = urlStr.match(/\/api\/v1\/vlogs\/([^/?]+)\/comments$/);
+    const itemMatch = urlStr.match(/\/api\/v1\/vlogs\/([^/?]+)\/comments\/([^/?]+)$/);
+    const jsonResp = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      });
 
-    const emptyAttempt = await addVlogComment({
-      vlogId: publicVlogA.id,
-      uid: USER_B.uid,
-      authorName: USER_B.name,
-      authorPhotoURL: USER_B.photoURL,
-      text: '   ',
-      vlogHint: publicVlogA,
-    });
-    assert.equal(emptyAttempt.success, false, 'Empty comment must be rejected');
+    if (listMatch && method === 'GET') {
+      const vId = decodeURIComponent(listMatch[1]);
+      const privacy = getMirrorPrivacy(vId);
+      const isOwner = activeMockUid === USER_A.uid;
+      if (privacy === 'private' && !isOwner) {
+        return jsonResp(403, { error: 'Comments are private for this vlog.' });
+      }
+      const rows = mockCommentsStore.filter((c) => c.vlogId === vId);
+      return jsonResp(200, {
+        privacy,
+        canView: true,
+        canPost: true,
+        comments: rows,
+        totalCount: rows.length,
+      });
+    }
 
-    const unsafeAttempt = await addVlogComment({
-      vlogId: publicVlogA.id,
-      uid: USER_B.uid,
-      authorName: USER_B.name,
-      text: 'You should try this casino gambling trick',
-      vlogHint: publicVlogA,
-    });
-    assert.equal(unsafeAttempt.success, false, 'Prohibited safety keyword must be rejected');
-    assert.equal(checkVlogContentSafety('gamble now', '').isSafe, false);
+    if (listMatch && method === 'POST') {
+      const vId = decodeURIComponent(listMatch[1]);
+      const privacy = getMirrorPrivacy(vId);
+      if (privacy === 'private' && activeMockUid !== USER_A.uid) {
+        return jsonResp(403, { error: 'Comments are private for this vlog.' });
+      }
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      const comment = {
+        id: `cmt_mock_${mockCommentsStore.length + 1}`,
+        vlogId: vId,
+        uid: activeMockUid,
+        authorName: String(body.authorName || 'User'),
+        authorPhotoURL: String(body.authorPhotoURL || ''),
+        text: String(body.text || ''),
+        createdAt: new Date().toISOString(),
+      };
+      mockCommentsStore.push(comment);
+      const total = mockCommentsStore.filter((c) => c.vlogId === vId).length;
+      return jsonResp(201, { comment, commentCount: total });
+    }
 
-    const postRes = await addVlogComment({
-      vlogId: publicVlogA.id,
-      uid: USER_B.uid,
-      authorName: USER_B.name,
-      authorPhotoURL: USER_B.photoURL,
-      text: 'Your balcony mint looks so fresh and healthy!',
-      vlogHint: publicVlogA,
-    });
-    assert.equal(postRes.success, true);
-    assert.ok(postRes.comment?.id);
-    postedCommentId = postRes.comment!.id;
-    assert.equal(postRes.comment?.authorName, USER_B.name);
-    assert.equal(postRes.comment?.authorPhotoURL, USER_B.photoURL);
-    assert.equal(postRes.commentCount, 1);
+    if (itemMatch && method === 'DELETE') {
+      const vId = decodeURIComponent(itemMatch[1]);
+      const cId = decodeURIComponent(itemMatch[2]);
+      const idx = mockCommentsStore.findIndex((c) => c.vlogId === vId && c.id === cId);
+      if (idx === -1) return jsonResp(404, { error: 'Comment not found.' });
+      const target = mockCommentsStore[idx];
+      if (activeMockUid !== USER_A.uid && activeMockUid !== target.uid) {
+        return jsonResp(403, { error: 'Not allowed to delete this comment.' });
+      }
+      mockCommentsStore.splice(idx, 1);
+      const total = mockCommentsStore.filter((c) => c.vlogId === vId).length;
+      return jsonResp(200, { ok: true, deleted: true, commentCount: total });
+    }
 
-    // Immediate rapid duplicate spam attempt must be blocked
-    const spamRes = await addVlogComment({
-      vlogId: publicVlogA.id,
-      uid: USER_B.uid,
-      authorName: USER_B.name,
-      text: 'Your balcony mint looks so fresh and healthy!',
-      vlogHint: publicVlogA,
-    });
-    assert.equal(spamRes.success, false, 'Rapid duplicate spam submission must be blocked');
+    return jsonResp(404, { error: 'Not found' });
+  }) as typeof fetch;
 
-    const afterComments = await getVlogComments(publicVlogA.id, USER_C.uid);
-    assert.equal(afterComments.canView, true);
-    assert.equal(afterComments.comments.length, 1);
-    assert.equal(afterComments.comments[0].id, postedCommentId);
-    console.log('PASS: Test 5 Public comments created with avatar/name; empty/spam/unsafe blocked');
-  }
+  const origLocation = (globalThis as any).window.location;
+  (globalThis as any).window.location = {
+    origin: 'https://joyearn.fatimakiduniya362.workers.dev',
+    hostname: 'joyearn.fatimakiduniya362.workers.dev',
+    protocol: 'https:',
+  };
+  const setMockActor = (uid: string) => {
+    activeMockUid = uid;
+    setPlatformApiSessionToken(`test-token-${uid}`, uid);
+  };
 
-  // -------------------------------------------------------------------------
-  // TEST 6, 7, 8, 9: User A switches comments to Private; User B CANNOT read/post,
-  // User A STILL reads/deletes private comments, AND the public vlog ITSELF stays Public!
-  // -------------------------------------------------------------------------
-  {
-    // Non-owner User B cannot flip User A's commentPrivacy
-    const nonOwnerToggle = await updateVlogCommentPrivacy({
-      vlogId: publicVlogA.id,
-      ownerUid: USER_B.uid,
-      commentPrivacy: 'private',
-    });
-    assert.equal(nonOwnerToggle.success, false, 'Non-owner must be denied commentPrivacy changes');
+  try {
+    {
+      setMockActor(USER_B.uid);
+      const beforeComments = await getVlogComments(publicVlogA.id, USER_B.uid, publicVlogA);
+      assert.equal(beforeComments.privacy, 'public');
+      assert.equal(beforeComments.canView, true);
+      assert.equal(beforeComments.canPost, true);
 
-    // Owner User A switches comments to private
-    const ownerToggle = await updateVlogCommentPrivacy({
-      vlogId: publicVlogA.id,
-      ownerUid: USER_A.uid,
-      commentPrivacy: 'private',
-    });
-    assert.equal(ownerToggle.success, true);
-    assert.equal(ownerToggle.commentPrivacy, 'private');
+      const emptyAttempt = await addVlogComment({
+        vlogId: publicVlogA.id,
+        uid: USER_B.uid,
+        authorName: USER_B.name,
+        authorPhotoURL: USER_B.photoURL,
+        text: '   ',
+        vlogHint: publicVlogA,
+      });
+      assert.equal(emptyAttempt.success, false, 'Empty comment must be rejected');
 
-    // Public vlog ITSELF MUST remain visible in User B's feed!
-    const feedAfterPrivateComments = await getApprovedVlogs(true);
-    const stillPublic = feedAfterPrivateComments.find((v) => v.id === publicVlogA.id);
-    assert.ok(stillPublic, 'Public vlog must stay public in feed even when commentPrivacy is private');
-    assert.equal(stillPublic.commentPrivacy, 'private');
+      const unsafeAttempt = await addVlogComment({
+        vlogId: publicVlogA.id,
+        uid: USER_B.uid,
+        authorName: USER_B.name,
+        text: 'You should try this casino gambling trick',
+        vlogHint: publicVlogA,
+      });
+      assert.equal(unsafeAttempt.success, false, 'Prohibited safety keyword must be rejected');
+      assert.equal(checkVlogContentSafety('gamble now', '').isSafe, false);
 
-    // User B is blocked from reading private comments and gets the exact private notice
-    const userBPrivateCheck = await getVlogComments(publicVlogA.id, USER_B.uid);
-    assert.equal(userBPrivateCheck.privacy, 'private');
-    assert.equal(userBPrivateCheck.canView, false);
-    assert.equal(userBPrivateCheck.canPost, false);
-    assert.equal(userBPrivateCheck.comments.length, 0);
-    assert.equal(userBPrivateCheck.deniedMessage, 'Comments are private for this vlog.');
+      const postRes = await addVlogComment({
+        vlogId: publicVlogA.id,
+        uid: USER_B.uid,
+        authorName: USER_B.name,
+        authorPhotoURL: USER_B.photoURL,
+        text: 'Your balcony mint looks so fresh and healthy!',
+        vlogHint: publicVlogA,
+      });
+      assert.equal(postRes.success, true);
+      assert.ok(postRes.comment?.id);
+      postedCommentId = postRes.comment!.id;
+      assert.equal(postRes.comment?.authorName, USER_B.name);
+      assert.equal(postRes.comment?.authorPhotoURL, USER_B.photoURL);
+      assert.equal(postRes.commentCount, 1);
 
-    // User B is also blocked from posting when commentPrivacy is private
-    const userBPostWhilePrivate = await addVlogComment({
-      vlogId: publicVlogA.id,
-      uid: USER_B.uid,
-      authorName: USER_B.name,
-      text: 'Trying to bypass private comment lock',
-    });
-    assert.equal(userBPostWhilePrivate.success, false);
-    assert.equal(userBPostWhilePrivate.error, 'Comments are private for this vlog.');
+      // Immediate rapid duplicate spam attempt must be blocked
+      const spamRes = await addVlogComment({
+        vlogId: publicVlogA.id,
+        uid: USER_B.uid,
+        authorName: USER_B.name,
+        text: 'Your balcony mint looks so fresh and healthy!',
+        vlogHint: publicVlogA,
+      });
+      assert.equal(spamRes.success, false, 'Rapid duplicate spam submission must be blocked');
 
-    // User A (the owner) CAN still view existing private comments!
-    const userAOwnerView = await getVlogComments(publicVlogA.id, USER_A.uid);
-    assert.equal(userAOwnerView.privacy, 'private');
-    assert.equal(userAOwnerView.canView, true);
-    assert.equal(userAOwnerView.canPost, true);
-    assert.equal(userAOwnerView.comments.length, 1);
-    assert.equal(userAOwnerView.comments[0].id, postedCommentId);
+      setMockActor(USER_C.uid);
+      const afterComments = await getVlogComments(publicVlogA.id, USER_C.uid);
+      assert.equal(afterComments.canView, true);
+      assert.equal(afterComments.comments.length, 1);
+      assert.equal(afterComments.comments[0].id, postedCommentId);
+      console.log('PASS: Test 5 Public comments created with avatar/name; empty/spam/unsafe blocked');
+    }
 
-    // Unrelated User C cannot delete User B's comment on User A's vlog
-    const unauthorizedDelete = await deleteVlogComment({
-      vlogId: publicVlogA.id,
-      commentId: postedCommentId,
-      requesterUid: USER_C.uid,
-    });
-    assert.equal(unauthorizedDelete.success, false);
+    // -------------------------------------------------------------------------
+    // TEST 6, 7, 8, 9: User A switches comments to Private; User B CANNOT read/post,
+    // User A STILL reads/deletes private comments, AND the public vlog ITSELF stays Public!
+    // -------------------------------------------------------------------------
+    {
+      // Non-owner User B cannot flip User A's commentPrivacy
+      const nonOwnerToggle = await updateVlogCommentPrivacy({
+        vlogId: publicVlogA.id,
+        ownerUid: USER_B.uid,
+        commentPrivacy: 'private',
+      });
+      assert.equal(nonOwnerToggle.success, false, 'Non-owner must be denied commentPrivacy changes');
 
-    // Owner User A can delete User B's comment and decrements commentCount cleanly
-    const ownerDelete = await deleteVlogComment({
-      vlogId: publicVlogA.id,
-      commentId: postedCommentId,
-      requesterUid: USER_A.uid,
-    });
-    assert.equal(ownerDelete.success, true);
+      // Owner User A switches comments to private
+      const ownerToggle = await updateVlogCommentPrivacy({
+        vlogId: publicVlogA.id,
+        ownerUid: USER_A.uid,
+        commentPrivacy: 'private',
+      });
+      assert.equal(ownerToggle.success, true);
+      assert.equal(ownerToggle.commentPrivacy, 'private');
 
-    const userAOwnerAfterDelete = await getVlogComments(publicVlogA.id, USER_A.uid);
-    assert.equal(userAOwnerAfterDelete.comments.length, 0);
-    console.log('PASS: Tests 6-9 Private comments enforced while vlog stays public; owner reads & deletes cleanly');
+      // Public vlog ITSELF MUST remain visible in User B's feed!
+      const feedAfterPrivateComments = await getApprovedVlogs(true);
+      const stillPublic = feedAfterPrivateComments.find((v) => v.id === publicVlogA.id);
+      assert.ok(stillPublic, 'Public vlog must stay public in feed even when commentPrivacy is private');
+      assert.equal(stillPublic.commentPrivacy, 'private');
+
+      // User B is blocked from reading private comments and gets the exact private notice
+      setMockActor(USER_B.uid);
+      const userBPrivateCheck = await getVlogComments(publicVlogA.id, USER_B.uid);
+      assert.equal(userBPrivateCheck.privacy, 'private');
+      assert.equal(userBPrivateCheck.canView, false);
+      assert.equal(userBPrivateCheck.canPost, false);
+      assert.equal(userBPrivateCheck.comments.length, 0);
+      assert.equal(userBPrivateCheck.deniedMessage, 'Comments are private for this vlog.');
+
+      // User B is also blocked from posting when commentPrivacy is private
+      const userBPostWhilePrivate = await addVlogComment({
+        vlogId: publicVlogA.id,
+        uid: USER_B.uid,
+        authorName: USER_B.name,
+        text: 'Trying to bypass private comment lock',
+      });
+      assert.equal(userBPostWhilePrivate.success, false);
+      assert.equal(userBPostWhilePrivate.error, 'Comments are private for this vlog.');
+
+      // User A (the owner) CAN still view existing private comments!
+      setMockActor(USER_A.uid);
+      const userAOwnerView = await getVlogComments(publicVlogA.id, USER_A.uid);
+      assert.equal(userAOwnerView.privacy, 'private');
+      assert.equal(userAOwnerView.canView, true);
+      assert.equal(userAOwnerView.canPost, true);
+      assert.equal(userAOwnerView.comments.length, 1);
+      assert.equal(userAOwnerView.comments[0].id, postedCommentId);
+
+      // Unrelated User C cannot delete User B's comment on User A's vlog
+      setMockActor(USER_C.uid);
+      const unauthorizedDelete = await deleteVlogComment({
+        vlogId: publicVlogA.id,
+        commentId: postedCommentId,
+        requesterUid: USER_C.uid,
+      });
+      assert.equal(unauthorizedDelete.success, false);
+
+      // Owner User A can delete User B's comment and decrements commentCount cleanly
+      setMockActor(USER_A.uid);
+      const ownerDelete = await deleteVlogComment({
+        vlogId: publicVlogA.id,
+        commentId: postedCommentId,
+        requesterUid: USER_A.uid,
+      });
+      assert.equal(ownerDelete.success, true);
+
+      const userAOwnerAfterDelete = await getVlogComments(publicVlogA.id, USER_A.uid);
+      assert.equal(userAOwnerAfterDelete.comments.length, 0);
+      console.log('PASS: Tests 6-9 Private comments enforced while vlog stays public; owner reads & deletes cleanly');
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+    (globalThis as any).window.location = origLocation;
+    clearPlatformApiSession();
   }
 
   // -------------------------------------------------------------------------

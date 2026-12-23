@@ -71,7 +71,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
     private static final String APP_HOST = "joyearn.fatimakiduniya362.workers.dev";
     private static final String BUNDLED_FALLBACK_URL =
         "https://appassets.androidplatform.net/index.html";
-    private static final long STARTUP_WATCHDOG_TIMEOUT_MS = 6500L;
+    private static final long STARTUP_WATCHDOG_TIMEOUT_MS = 15000L;
 
     protected WebView webView;
     protected FrameLayout bannerContainer;
