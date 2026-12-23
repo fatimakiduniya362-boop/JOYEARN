@@ -760,7 +760,9 @@ export default function App() {
           photoURL: user.photoURL,
           confirmationEmailSent: localStorage.getItem(`joyearn_email_sent_${user.uid}`) === 'true',
         });
-        setActiveTab('home');
+        if (activeModalRef.current !== 'auth') {
+          setActiveTab('home');
+        }
       }
     };
     window.addEventListener('joyearn_native_auth_completed', handleNativeAuthCompleted);
@@ -3041,6 +3043,7 @@ export default function App() {
               setIsGalleryUploadOpen(true);
             }}
             onOpenCameraStudio={() => setIsCameraStudioOpen(true)}
+            onOpenAuth={() => setActiveModal('auth')}
             onPostMutated={() => setVlogsRefreshTrigger((n) => n + 1)}
             onProfilePrefsChanged={(prefs) => {
               if (prefs.displayName) setUserName(prefs.displayName.split(' ')[0]);
@@ -3387,6 +3390,7 @@ export default function App() {
             onUserChange={handleUserChange}
             onAwardWelcomeBonus={() => {}}
             onClose={() => setActiveModal(null)}
+            onAuthSuccess={() => setActiveModal(null)}
             seniorMode={effectiveUrdu}
             currentPoints={points}
             streakDays={streakDays}
@@ -3565,6 +3569,7 @@ export default function App() {
             onEarnPoints={handleEarnPoints}
             currentUser={currentUser}
             initialMode="video"
+            onRequireAuth={() => setActiveModal('auth')}
             onPublishVlog={handlePublishCameraVlog}
           />
         </Suspense>
@@ -3581,6 +3586,7 @@ export default function App() {
             }}
             initialFile={pendingReelsGalleryFile}
             currentUser={currentUser}
+            onRequireAuth={() => setActiveModal('auth')}
             onPublished={(uploaded) => {
               setVlogsRefreshTrigger((n) => n + 1);
               const rewardPts = Math.max(20, appSettings.points?.vlogPublishPoints || 50);

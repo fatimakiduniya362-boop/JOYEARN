@@ -836,7 +836,7 @@ export async function createJoyEarnServer(options?: {
         uid,
         channelName: cleanName,
         handle: `${handleBase}_${uid.slice(-4).toLowerCase()}`,
-        bio: 'Sharing family-friendly vlogs & creative stories on JoyEarn.',
+        bio: '',
         photoURL: photoURL || '',
         bannerUrl: '',
         followers: [],

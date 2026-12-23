@@ -115,15 +115,6 @@ function readLocalAnalyticsMap(): Record<
   }
 }
 
-function writeLocalAnalyticsMap(
-  map: Record<string, { views: number; uniqueViewers: string[]; totalWatchSeconds: number; completedViews: number }>
-): void {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(LOCAL_ANALYTICS_KEY, JSON.stringify(map));
-  } catch {}
-}
-
 export function getTrackedVideoViewCount(vlogId: string): number {
   if (!vlogId) return 0;
   const map = readLocalAnalyticsMap();

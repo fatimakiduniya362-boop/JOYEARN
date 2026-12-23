@@ -55,6 +55,21 @@ def prodNativeUnitId = readProp('ADMOB_NATIVE_UNIT_ID')
 def prodAppOpenUnitId = readProp('ADMOB_APP_OPEN_UNIT_ID')
 def prodRewardedInterstitialUnitId = readProp('ADMOB_REWARDED_INTERSTITIAL_UNIT_ID')
 
+// Read public Web OAuth Client ID (used by Credential Manager setServerClientId for Firebase ID token exchange)
+def firebaseConfigFallbackClientId = ""
+def firebaseConfigFile = new File(rootProject.projectDir.parentFile, 'firebase-applet-config.json')
+if (firebaseConfigFile.exists()) {
+    try {
+        def parsedFb = new groovy.json.JsonSlurper().parseText(firebaseConfigFile.getText('UTF-8'))
+        if (parsedFb?.oAuthClientId) {
+            firebaseConfigFallbackClientId = parsedFb.oAuthClientId.toString().trim()
+        }
+    } catch (Exception ignored) {
+    }
+}
+def googleWebClientId = readProp('GOOGLE_WEB_CLIENT_ID') ?: firebaseConfigFallbackClientId
+def escapedGoogleWebClientId = googleWebClientId.replace('\\', '\\\\').replace('"', '\\"')
+
 def readOptionalSigningProp = { List<String> keys ->
     for (String key : keys) {
         def val = project.findProperty(key)
@@ -116,6 +131,7 @@ android {
             versionName overrideVersionName
         }
 
+        buildConfigField "String", "GOOGLE_WEB_CLIENT_ID", "\"${escapedGoogleWebClientId}\""
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -250,6 +266,11 @@ dependencies {
     // Google Mobile Ads SDK (AdMob) & User Messaging Platform (UMP Consent SDK)
     implementation 'com.google.android.gms:play-services-ads:23.3.0'
     implementation 'com.google.android.ump:user-messaging-platform:3.0.0'
+
+    // Native Google Sign-In via Jetpack Credential Manager & Google Identity Services
+    implementation 'androidx.credentials:credentials:1.3.0'
+    implementation 'androidx.credentials:credentials-play-services-auth:1.3.0'
+    implementation 'com.google.android.libraries.identity.googleid:googleid:1.1.1'
 
     compileOnly 'com.google.guava:guava:31.1-android'
 }

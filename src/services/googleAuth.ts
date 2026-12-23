@@ -8,18 +8,12 @@ import {
   setPersistence,
   browserLocalPersistence,
   GoogleAuthProvider,
-  EmailAuthProvider,
   OAuthCredential,
   linkWithCredential,
-  reauthenticateWithCredential,
   onAuthStateChanged,
   signOut,
   deleteUser,
   reauthenticateWithPopup,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  updateProfile,
-  sendPasswordResetEmail,
   User
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -70,6 +64,7 @@ let cachedAccessToken: string | null = null;
 let lastRedirectAuthError: string | null = null;
 let googleSignInInFlight: Promise<{ user: User; accessToken: string | null } | null> | null = null;
 let nativeAuthAttemptSeq = 0;
+let nativeAuthMode: 'credential_manager' | 'custom_tabs' | null = null;
 let nativeResumeCheckTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingGoogleLink: {
   email: string;
@@ -219,7 +214,7 @@ export function getLastAuthDiagnostic(): AuthDiagnosticRecord | null {
 export const formatAuthErrorMessage = (
   err: unknown,
   seniorMode = false,
-  method?: 'email' | 'google'
+  _method?: 'email' | 'google'
 ): string => {
   const errObj = (err && typeof err === 'object' ? err : {}) as { code?: unknown; message?: unknown };
   const code = extractAuthErrorCode(err);
@@ -235,21 +230,13 @@ export const formatAuthErrorMessage = (
     lowerMsg.includes('user-not-found')
   ) {
     return seniorMode
-      ? 'ای میل یا پاس ورڈ غلط ہے۔ دوبارہ چیک کر کے کوشش کریں یا گوگل کے ساتھ جاری رکھیں۔'
-      : 'Incorrect email or password. Please check your details and try again, or use Continue with Google.';
+      ? 'گوگل تصدیق مکمل نہیں ہو سکی۔ براہ کرم گوگل کے ساتھ دوبارہ کوشش کریں۔'
+      : 'Google sign-in could not be verified. Please tap Continue with Google to try again.';
   }
   if (code === 'auth/email-already-in-use' || lowerMsg.includes('email-already-in-use')) {
     return seniorMode
-      ? 'یہ ای میل پہلے سے رجسٹرڈ ہے۔ براہ کرم سائن ان کریں۔'
-      : 'An account with this email already exists. Use Sign In to access it.';
-  }
-  if (code === 'auth/weak-password' || lowerMsg.includes('weak-password')) {
-    return seniorMode
-      ? 'پاس ورڈ کم از کم 6 حروف کا ہونا چاہیے۔'
-      : 'Password must be at least 6 characters long.';
-  }
-  if (code === 'auth/invalid-email' || lowerMsg.includes('invalid-email')) {
-    return seniorMode ? 'درست ای میل ایڈریس درج کریں۔' : 'Please enter a valid email address.';
+      ? 'یہ گوگل اکاؤنٹ پہلے سے رجسٹرڈ ہے۔ گوگل کے ساتھ جاری رکھیں دبائیں۔'
+      : 'This Google account is already registered. Tap Continue with Google to access it.';
   }
   if (code === 'auth/too-many-requests' || lowerMsg.includes('too-many-requests')) {
     return seniorMode
@@ -266,14 +253,24 @@ export const formatAuthErrorMessage = (
       ? 'انٹرنیٹ کنکشن درکار ہے۔ کنکشن چیک کر کے دوبارہ کوشش کریں۔'
       : 'Network error while contacting Google sign-in servers. Check your internet connection and try again.';
   }
+  if (code === 'auth/no-google-account' || lowerMsg.includes('no-google-account')) {
+    return seniorMode
+      ? 'اس ڈیوائس پر کوئی گوگل اکاؤنٹ دستیاب نہیں۔ ڈیوائس کی ترتیبات میں گوگل اکاؤنٹ شامل کر کے دوبارہ کوشش کریں۔'
+      : 'No Google account is available on this device. Add a Google account in device Settings and tap Continue with Google again.';
+  }
+  if (code === 'auth/credential-manager-unavailable' || lowerMsg.includes('credential-manager-unavailable')) {
+    return seniorMode
+      ? 'اس ڈیوائس پر گوگل سائن ان دستیاب نہیں۔ براہ کرم Google Play Services اپ ڈیٹ کر کے دوبارہ کوشش کریں۔'
+      : 'Google Sign-In is unavailable on this device. Please update Google Play Services and try again.';
+  }
   if (
     code === 'auth/operation-not-supported-in-this-environment' ||
     lowerMsg.includes('operation-not-supported-in-this-environment') ||
     lowerMsg.includes('disallowed_useragent')
   ) {
     return seniorMode
-      ? 'اس ایپ ویو میں گوگل پاپ اپ دستیاب نہیں۔ سائن ان بٹن سے ای میل اور پاس ورڈ استعمال کریں۔'
-      : 'Google sign-in is restricted in this embedded browser view. Tap Sign In with your email or open in the JoyEarn app.';
+      ? 'اس ایپ ویو میں گوگل سائن ان دستیاب نہیں۔ براہ کرم JoyEarn اینڈرائیڈ ایپ میں کھولیں۔'
+      : 'Google sign-in is restricted in this embedded browser view. Please open the JoyEarn Android app to continue with Google.';
   }
   if (
     code === 'auth/popup-blocked' ||
@@ -282,8 +279,8 @@ export const formatAuthErrorMessage = (
     lowerMsg.includes('cancelled-popup-request')
   ) {
     return seniorMode
-      ? 'گوگل سائن ان ونڈو بلاک ہو گئی ہے۔ براہ کرم دوبارہ کوشش کریں یا سائن ان بٹن استعمال کریں۔'
-      : 'Sign-in window was blocked by the browser. Please allow popups and try again, or use Sign In.';
+      ? 'گوگل سائن ان ونڈو بلاک ہو گئی ہے۔ براہ کرم پاپ اپ کی اجازت دے کر دوبارہ کوشش کریں۔'
+      : 'Sign-in window was blocked by the browser. Please allow popups and tap Continue with Google again.';
   }
   if (code === 'auth/popup-closed-by-user' || lowerMsg.includes('popup-closed-by-user')) {
     return seniorMode
@@ -292,8 +289,8 @@ export const formatAuthErrorMessage = (
   }
   if (code === 'auth/account-exists-with-different-credential' || lowerMsg.includes('account-exists-with-different-credential')) {
     return seniorMode
-      ? 'یہ ای میل کسی دوسرے لاگ ان طریقے سے جڑا ہوا ہے۔ براہ کرم سائن ان بٹن استعمال کریں۔'
-      : 'This email is linked to an email and password login. Tap Sign In to access your account.';
+      ? 'یہ گوگل اکاؤنٹ کسی دوسرے سائن ان طریقے سے جڑا ہوا ہے۔ براہ کرم اسی اصل گوگل اکاؤنٹ سے کوشش کریں۔'
+      : 'This account is linked to another sign-in method. Please contact support to preserve your account.';
   }
   if (code === 'auth/unauthorized-domain' || lowerMsg.includes('unauthorized-domain')) {
     const host =
@@ -301,8 +298,8 @@ export const formatAuthErrorMessage = (
         ? window.location.hostname
         : 'this domain';
     return seniorMode
-      ? 'یہ ڈومین گوگل لاگ ان کے لیے مجاز نہیں۔ سائن ان بٹن سے اپنا اکاؤنٹ کھولیں۔'
-      : `Google sign-in is not authorized for ${host}. Authorize this domain in Firebase or use Sign In with your email.`;
+      ? 'یہ ڈومین گوگل لاگ ان کے لیے مجاز نہیں۔'
+      : `Google sign-in is not authorized for ${host}. Authorize this domain in Firebase Console and try again.`;
   }
   if (code === 'auth/user-disabled' || lowerMsg.includes('user-disabled')) {
     return seniorMode
@@ -314,14 +311,9 @@ export const formatAuthErrorMessage = (
     lowerMsg.includes('operation-not-allowed') ||
     lowerMsg.includes('password_login_disabled')
   ) {
-    if (method === 'email' || lowerMsg.includes('password_login_disabled')) {
-      return seniorMode
-        ? 'ای میل اور پاس ورڈ سائن ان فی الحال فائربیس ترتیبات میں بند ہے۔ براہ کرم گوگل کے ساتھ جاری رکھیں استعمال کریں۔'
-        : 'Email/password sign-in is not enabled in Firebase Authentication settings. Please enable Email/Password or tap Continue with Google.';
-    }
     return seniorMode
       ? 'گوگل سائن ان فی الحال پروجیکٹ کی ترتیبات میں بند ہے۔'
-      : 'Google sign-in provider is not enabled in Firebase Authentication settings. Please enable Google provider or use Sign In.';
+      : 'Google sign-in provider is not enabled in Firebase Authentication settings. Please enable the Google provider.';
   }
   if (
     code === 'auth/invalid-oauth-client-id' ||
@@ -338,13 +330,13 @@ export const formatAuthErrorMessage = (
     return 'Browser storage blocked the Google sign-in session. Enable cookies and tap Continue with Google again.';
   }
   if (code === 'auth/internal-error' || lowerMsg.includes('internal-error')) {
-    return 'Google sign-in could not connect cleanly. Please try Continue with Google again or use Sign In.';
+    return 'Google sign-in could not connect cleanly. Please tap Continue with Google again.';
   }
   if (code === 'auth/user-token-expired' || code === 'auth/invalid-user-token') {
-    return 'Your previous sign-in session expired. Please sign in again to restore your JoyEarn account.';
+    return 'Your previous sign-in session expired. Tap Continue with Google to restore your JoyEarn account.';
   }
   if (code === 'auth/requires-recent-login' || lowerMsg.includes('requires-recent-login')) {
-    return 'For your security, please sign in again before completing this action.';
+    return 'For your security, please continue with Google again before completing this action.';
   }
 
   // Strip raw Firebase technical wrappers if any unrecognized error slips through
@@ -354,7 +346,7 @@ export const formatAuthErrorMessage = (
 
   return seniorMode
     ? 'گوگل لاگ ان مکمل نہیں ہو سکا۔ کنکشن چیک کر کے دوبارہ کوشش کریں۔'
-    : 'Unable to complete Google sign-in right now. Check your connection and try again, or tap Sign In.';
+    : 'Unable to complete Google sign-in right now. Check your connection and tap Continue with Google again.';
 };
 
 export const consumeLastRedirectAuthError = (): string | null => {
@@ -376,10 +368,46 @@ const LAST_PROFILE_KEY = 'joyearn_last_profile';
 export const isLegacyLocalProfileUid = (uid?: string | null): boolean =>
   !uid || uid === 'guest' || uid === 'local' || uid.startsWith('joy_');
 
+export const getNativeGoogleAuthBridgeMode = (): 'credential_manager' | 'custom_tabs' | 'none' => {
+  if (typeof window === 'undefined') return 'none';
+  const bridge = (window as any).AndroidGoogleAuth;
+  if (!bridge) return 'none';
+  if (typeof bridge.isSupported === 'function') {
+    try {
+      if (!bridge.isSupported()) return 'none';
+    } catch {
+      return 'none';
+    }
+  }
+  if (typeof bridge.getBridgeMode === 'function') {
+    try {
+      const mode = String(bridge.getBridgeMode() || '').trim();
+      if (mode === 'credential_manager' && typeof bridge.startNativeGoogleSignIn === 'function') {
+        return 'credential_manager';
+      }
+      if (mode === 'custom_tabs' && typeof bridge.startGoogleSignIn === 'function') {
+        return 'custom_tabs';
+      }
+    } catch {
+      // Fall through to method feature detection
+    }
+  }
+  if (typeof bridge.startNativeGoogleSignIn === 'function') return 'credential_manager';
+  if (typeof bridge.startGoogleSignIn === 'function') return 'custom_tabs';
+  return 'none';
+};
+
+export const hasNativeCredentialManagerBridge = (): boolean =>
+  getNativeGoogleAuthBridgeMode() === 'credential_manager';
+
 export const hasNativeGoogleAuthBridge = (): boolean => {
   if (typeof window === 'undefined') return false;
   const bridge = (window as any).AndroidGoogleAuth;
-  if (!bridge || typeof bridge.startGoogleSignIn !== 'function') return false;
+  if (!bridge) return false;
+  const hasStart =
+    typeof bridge.startNativeGoogleSignIn === 'function' ||
+    typeof bridge.startGoogleSignIn === 'function';
+  if (!hasStart) return false;
   if (typeof bridge.isSupported === 'function') {
     try {
       return Boolean(bridge.isSupported());
@@ -785,6 +813,7 @@ export const clearSessionKeepEmailHint = () => {
 export interface NativeGoogleAuthPayload {
   idToken?: string | null;
   accessToken?: string | null;
+  provider?: 'credential_manager' | 'custom_tabs' | null;
   error?: string | null;
   errorCode?: string | null;
   cancelled?: boolean;
@@ -944,6 +973,10 @@ export const setupNativeGoogleAuthBridge = () => {
     };
 
     w.__joyearnOnNativeAuthResumed = () => {
+      // Never synthesize a cancellation while in-app Credential Manager is still resolving its callback
+      if (nativeAuthMode === 'credential_manager') {
+        return;
+      }
       // Progressive grace checks for onNewIntent / intent deep-link delivery across slow Android OEMs
       const capturedAttemptSeq = nativeGoogleAuthPending?.attemptSeq ?? nativeAuthAttemptSeq;
       if (nativeResumeCheckTimer) {
@@ -1086,61 +1119,10 @@ export const initAuth = (
 };
 
 /**
- * Real Firebase Email/Password Sign-In (works in Android WebView, Capacitor & Browser).
- * If a verified account matches an in-memory pending Google OAuth credential, links them on the same UID.
- */
-export const emailPasswordSignIn = async (
-  email: string,
-  password: string
-): Promise<{ user: User }> => {
-  await ensurePersistenceConfigured();
-  const cleanEmail = email.trim();
-  const credential = await signInWithEmailAndPassword(auth, cleanEmail, password);
-  await resolvePendingCredentialLink(credential.user);
-  authLifecycleStatus = 'authenticated';
-  saveLastProfile(credential.user);
-  crashlytics.setUserId(credential.user.uid);
-  crashlytics.log(`Email Sign-In successful for ${credential.user.uid}`);
-  return { user: credential.user };
-};
-
-/**
- * Real Firebase Email/Password Account Creation (works in Android WebView, Capacitor & Browser).
- */
-export const emailPasswordRegister = async (
-  email: string,
-  password: string,
-  displayName?: string
-): Promise<{ user: User }> => {
-  await ensurePersistenceConfigured();
-  const cleanEmail = email.trim();
-  const cleanName = (displayName || '').trim() || cleanEmail.split('@')[0] || 'Learner';
-  const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-  if (cleanName) {
-    await updateProfile(credential.user, { displayName: cleanName }).catch(() => {});
-  }
-  authLifecycleStatus = 'authenticated';
-  saveLastProfile({
-    uid: credential.user.uid,
-    displayName: credential.user.displayName || cleanName,
-    email: credential.user.email || cleanEmail,
-    photoURL: credential.user.photoURL,
-  });
-  crashlytics.setUserId(credential.user.uid);
-  crashlytics.log(`Email account created for ${credential.user.uid}`);
-  return { user: credential.user };
-};
-
-export const sendPasswordReset = async (email: string): Promise<void> => {
-  const cleanEmail = email.trim();
-  if (!cleanEmail) throw new Error('Enter your email address first.');
-  await sendPasswordResetEmail(auth, cleanEmail);
-};
-
-/**
  * Sign in with Google:
- * - Android APK with Chrome Custom Tabs bridge: launches secure Chrome Custom Tab on Workers origin & returns via joyearn://auth
- * - Legacy embedded WebView without bridge: directs cleanly to Email Sign-In instead of hitting Google 403 disallowed_useragent
+ * - Android APK with Credential Manager bridge: in-app native Google Sign-In returning ID token to Firebase Auth
+ * - Android APK with legacy Custom Tabs bridge: launches Chrome Custom Tab on Workers origin & returns via joyearn://auth
+ * - Embedded WebView without native bridge: reports operation-not-supported-in-this-environment honestly
  * - Web Browser: uses signInWithPopup with safe signInWithRedirect fallback ONLY when popup is blocked
  */
 export const googleSignIn = async (): Promise<{ user: User; accessToken: string | null } | null> => {
@@ -1152,15 +1134,22 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
     try {
       await ensurePersistenceConfigured();
 
-      if (hasNativeGoogleAuthBridge()) {
+      const bridgeMode = getNativeGoogleAuthBridgeMode();
+      if (bridgeMode !== 'none') {
         setupNativeGoogleAuthBridge();
-        crashlytics.log('Initiating native Android Chrome Custom Tabs Google Sign-In bridge');
+        nativeAuthMode = bridgeMode;
+        crashlytics.log(
+          bridgeMode === 'credential_manager'
+            ? 'Initiating native Android Credential Manager Google Sign-In bridge'
+            : 'Initiating native Android Chrome Custom Tabs Google Sign-In bridge'
+        );
         return await new Promise<{ user: User; accessToken: string | null } | null>((resolve, reject) => {
           clearPendingNativeAuthTimeout();
           const attemptSeq = ++nativeAuthAttemptSeq;
           const timeoutId = setTimeout(() => {
             if (nativeGoogleAuthPending?.attemptSeq === attemptSeq) {
               nativeGoogleAuthPending = null;
+              nativeAuthMode = null;
             }
             const timeoutErr: any = new Error('Google sign-in timed out. Please try again.');
             timeoutErr.code = 'auth/network-request-failed';
@@ -1172,13 +1161,17 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
 
           try {
             const bridge = (window as any).AndroidGoogleAuth;
-            const launchOk = bridge.startGoogleSignIn(
-              'https://joyearn.fatimakiduniya362.workers.dev/?joyearn_oauth=android'
-            );
+            const launchOk =
+              bridgeMode === 'credential_manager' && typeof bridge.startNativeGoogleSignIn === 'function'
+                ? bridge.startNativeGoogleSignIn()
+                : bridge.startGoogleSignIn(
+                    'https://joyearn.fatimakiduniya362.workers.dev/?joyearn_oauth=android'
+                  );
             if (launchOk === false) {
               clearTimeout(timeoutId);
               nativeGoogleAuthPending = null;
-              const err: any = new Error('Could not open secure Google Sign-In browser.');
+              nativeAuthMode = null;
+              const err: any = new Error('Could not start native Google Sign-In.');
               err.code = 'auth/internal-error';
               recordAuthDiagnostic('native_oauth_launch_failed', err);
               reject(err);
@@ -1186,15 +1179,18 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
           } catch (launchErr: any) {
             clearTimeout(timeoutId);
             nativeGoogleAuthPending = null;
+            nativeAuthMode = null;
             recordAuthDiagnostic('native_oauth_launch_exception', launchErr);
             reject(launchErr);
           }
+        }).finally(() => {
+          nativeAuthMode = null;
         });
       }
 
       if (isEmbeddedAndroidWebView()) {
         const webViewErr: any = new Error(
-          'Google OAuth popups are restricted in this embedded Android WebView. Use Email Sign-In below to continue safely.'
+          'Google sign-in is restricted in this embedded Android WebView. Please open the JoyEarn Android app to continue with Google.'
         );
         webViewErr.code = 'auth/operation-not-supported-in-this-environment';
         webViewErr.isUnsupportedWebView = true;
@@ -1228,7 +1224,7 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
           lowerMsg.includes('operation-not-supported-in-this-environment')
         ) {
           const webViewErr: any = new Error(
-            'Google OAuth popups are restricted in this embedded Android WebView. Use Email Sign-In below to continue safely.'
+            'Google sign-in is restricted in this embedded Android WebView. Please open the JoyEarn Android app to continue with Google.'
           );
           webViewErr.code = 'auth/operation-not-supported-in-this-environment';
           webViewErr.isUnsupportedWebView = true;
@@ -1285,6 +1281,13 @@ export const getAccessToken = async (): Promise<string | null> => {
 export const logout = async () => {
   clearPendingLinkCredential();
   clearLastProfile();
+  nativeAuthMode = null;
+  try {
+    const w = typeof window !== 'undefined' ? (window as any) : null;
+    if (w?.AndroidGoogleAuth && typeof w.AndroidGoogleAuth.signOutNative === 'function') {
+      w.AndroidGoogleAuth.signOutNative();
+    }
+  } catch {}
   await signOut(auth).catch(() => {});
   cachedAccessToken = null;
   authLifecycleStatus = 'unauthenticated';
@@ -1292,20 +1295,13 @@ export const logout = async () => {
 };
 
 /**
- * Reauthenticates the active Firebase user safely across providers:
- * - Email/Password accounts use EmailAuthProvider.credential
- * - Google accounts use native Chrome Custom Tabs bridge or web popup
+ * Reauthenticates the active Google Firebase user safely.
  */
-export const reauthenticateCurrentUser = async (options?: { password?: string }): Promise<boolean> => {
+export const reauthenticateCurrentUser = async (): Promise<boolean> => {
   const user = auth.currentUser;
   if (!user) return false;
-  const providerIds = (user.providerData || []).map((p) => p.providerId);
-  if (options?.password && user.email && providerIds.includes('password')) {
-    await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, options.password));
-    return true;
-  }
   if (hasNativeGoogleAuthBridge() || isEmbeddedAndroidWebView()) {
-    const err: any = new Error('Please sign in again using Continue with Google or Sign In before completing this security action.');
+    const err: any = new Error('Please tap Continue with Google again before completing this security action.');
     err.code = 'auth/requires-recent-login';
     throw err;
   }
@@ -1316,7 +1312,7 @@ export const reauthenticateCurrentUser = async (options?: { password?: string })
 /**
  * Permanently deletes the current Firebase Authentication user.
  */
-export const deleteCurrentAuthUser = async (options?: { password?: string }): Promise<boolean> => {
+export const deleteCurrentAuthUser = async (): Promise<boolean> => {
   try {
     const user = auth.currentUser;
     if (user) {
@@ -1329,7 +1325,7 @@ export const deleteCurrentAuthUser = async (options?: { password?: string }): Pr
         ) {
           console.warn('Firebase security requires recent login before account deletion.');
           try {
-            await reauthenticateCurrentUser(options);
+            await reauthenticateCurrentUser();
             await deleteUser(user);
           } catch (reauthErr) {
             console.warn('Re-authentication prompt completed or cancelled:', getShortAuthErrorRef(reauthErr));

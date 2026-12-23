@@ -32,7 +32,6 @@ import {
   getPlayableVlogUrl,
   filterValidFeedVideos,
   isValidPlayableMediaUrl,
-  detectVideoHasAudio,
   hasAudioGestureUnlocked,
   markAudioGestureUnlocked,
   toggleVlogLike,
@@ -111,7 +110,6 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
   const [videoProgressMap, setVideoProgressMap] = useState<Record<string, { current: number; duration: number }>>({});
   const [failedEmbedMap, setFailedEmbedMap] = useState<Record<string, boolean>>({});
   const [errorReelIds, setErrorReelIds] = useState<Record<string, boolean>>({});
-  const [audioTrackMap, setAudioTrackMap] = useState<Record<string, 'unknown' | 'has_audio' | 'silent'>>({});
   const [documentHidden, setDocumentHidden] = useState<boolean>(
     typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false
   );
@@ -909,27 +907,11 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                           : 'none'
                     }
                     onClick={() => handleVideoSurfaceTap(reel)}
-                    onLoadedData={(e) => {
-                      const detected = detectVideoHasAudio(e.currentTarget);
-                      if (detected !== null) {
-                        setAudioTrackMap((prev) => ({
-                          ...prev,
-                          [reel.id]: detected ? 'has_audio' : 'silent',
-                        }));
-                      }
-                    }}
                     onError={() => {
                       setErrorReelIds((prev) => ({ ...prev, [reel.id]: true }));
                     }}
                     onTimeUpdate={(e) => {
                       const vid = e.currentTarget;
-                      const detected = detectVideoHasAudio(vid);
-                      if (detected !== null) {
-                        const nextStatus = detected ? 'has_audio' : 'silent';
-                        setAudioTrackMap((prev) =>
-                          prev[reel.id] === nextStatus ? prev : { ...prev, [reel.id]: nextStatus }
-                        );
-                      }
                       setVideoProgressMap((prev) => ({
                         ...prev,
                         [reel.id]: {

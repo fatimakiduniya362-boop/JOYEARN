@@ -16,9 +16,7 @@ import {
   orderBy,
   limit,
   startAfter,
-  serverTimestamp,
   increment,
-  runTransaction
 } from 'firebase/firestore';
 import { safeLog } from '../utils/safeLogger';
 import { validateSelectedMediaFile } from './cameraPermissionService';

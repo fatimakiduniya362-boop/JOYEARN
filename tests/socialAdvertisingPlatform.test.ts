@@ -48,7 +48,7 @@ import {
   PRODUCTION_ADMOB_IDS,
   validateSponsorDestinationUrl,
 } from '../shared/adPlatformValidation';
-import { ADMOB_CONFIG, adMobManager, resolveDefaultAdMobIds } from '../src/services/adMobService';
+import { adMobManager, resolveDefaultAdMobIds } from '../src/services/adMobService';
 import { DEFAULT_ADS_CONFIG } from '../src/config/adsConfig';
 import {
   buildReelsFeedWithSponsoredSlots,

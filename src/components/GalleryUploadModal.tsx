@@ -94,6 +94,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
   initialFile = null,
   initialDraft = null,
   onPublished,
+  onRequireAuth,
 }) => {
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -101,6 +102,7 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
   const thumbInputRef = useRef<HTMLInputElement | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const publishLockRef = useRef<boolean>(false);
+  const pendingAuthRetryRef = useRef<boolean>(false);
   const uploadControllerRef = useRef<ChunkedUploadController | null>(null);
   const retryVlogIdRef = useRef<string | undefined>(undefined);
   const uploadedMediaCacheRef = useRef<{
@@ -612,6 +614,10 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
     try {
       const guestSession = await ensureGuestOrAuthenticatedSession();
       if (!guestSession.ok || !guestSession.uid) {
+        if (onRequireAuth) {
+          pendingAuthRetryRef.current = true;
+          onRequireAuth();
+        }
         setErrorMsg(guestSession.error || 'Unable to verify guest session right now.');
         setIsUploading(false);
         setUploadStatus('error');
@@ -711,6 +717,14 @@ export const GalleryUploadModal: React.FC<GalleryUploadModalProps> = ({
       adMobManager.setWorkflowBusy('upload', false);
     }
   };
+
+  useEffect(() => {
+    if (currentUser?.uid && pendingAuthRetryRef.current && !isUploading && !publishLockRef.current) {
+      pendingAuthRetryRef.current = false;
+      void handlePublish();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.uid]);
 
   return (
     <>

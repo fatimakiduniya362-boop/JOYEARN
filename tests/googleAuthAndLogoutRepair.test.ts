@@ -75,12 +75,6 @@ async function runGoogleAuthAndLogoutRepairTests() {
       assert.equal(getShortAuthErrorRef({ code }), code.replace('auth/', ''));
     }
 
-    const emailDisabledMsg = formatAuthErrorMessage(
-      { code: 'auth/operation-not-allowed', message: 'Firebase: Error (auth/operation-not-allowed).' },
-      false,
-      'email'
-    );
-    assert.ok(emailDisabledMsg.includes('Email/password sign-in is not enabled'));
     const googleDisabledMsg = formatAuthErrorMessage(
       { code: 'auth/operation-not-allowed', message: 'Firebase: Error (auth/operation-not-allowed).' },
       false,
@@ -200,7 +194,7 @@ async function runGoogleAuthAndLogoutRepairTests() {
     console.log('PASS: 4 Android Chrome Custom Tabs OAuth bridge & UI verified');
   }
 
-  // 5. Strict Two-Button Premium Login Screen verification
+  // 5. Strict Single-Button Google-Only Login Screen verification
   {
     const { FirstOpenAuthScreen } = await import('../src/components/FirstOpenAuthScreen.js');
     const loginHtml = renderToStaticMarkup(
@@ -211,18 +205,17 @@ async function runGoogleAuthAndLogoutRepairTests() {
     );
 
     const buttonMatches = [...loginHtml.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)];
-    assert.equal(buttonMatches.length, 2, 'Initial login screen MUST render strictly two buttons');
+    assert.equal(buttonMatches.length, 1, 'Initial login screen MUST render strictly one button');
 
     const stripTags = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-    assert.equal(stripTags(buttonMatches[0][1]), 'Sign In', 'Button 1 label must be exact Sign In');
     assert.equal(
-      stripTags(buttonMatches[1][1]),
+      stripTags(buttonMatches[0][1]),
       'Continue with Google',
-      'Button 2 label must be exact Continue with Google'
+      'Only button label must be exact Continue with Google'
     );
 
     assert.equal(loginHtml.includes('<a '), false, 'Login screen must not include extra clickable links');
-    for (const forbidden of ['Sign Up', 'Register', 'Create Account', 'Forgot Password', 'Facebook', 'Guest']) {
+    for (const forbidden of ['Sign In', 'Sign Up', 'Register', 'Create Account', 'Forgot Password', 'Password', 'Email', 'Facebook', 'Guest']) {
       assert.equal(loginHtml.includes(forbidden), false, `Login screen must not render "${forbidden}"`);
     }
 

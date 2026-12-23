@@ -81,7 +81,10 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
     private boolean adsInitTriggered = false;
     private boolean mainFrameHttpError = false;
     private boolean customTabAuthLaunched = false;
+    private boolean credentialManagerAuthInFlight = false;
     private boolean deliveringNativeGoogleAuth = false;
+    private volatile String currentMainFrameUrl = APP_ORIGIN;
+    private final JoyEarnCredentialAuthHelper credentialAuthHelper = new JoyEarnCredentialAuthHelper();
     @Nullable
     private String pendingNativeGoogleAuthPayloadJson = null;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -674,6 +677,9 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
                 mainFrameHttpError = false;
+                if (url != null && !url.isEmpty()) {
+                    currentMainFrameUrl = url;
+                }
                 if (url != null && url.startsWith("https://" + NATIVE_MEDIA_HOST)) {
                     cancelStartupWatchdog();
                 }
@@ -685,6 +691,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
                 if (url == null || isFinishing() || isDestroyed()) {
                     return;
                 }
+                currentMainFrameUrl = url;
                 if (url.startsWith("https://" + NATIVE_MEDIA_HOST)) {
                     appShellLoaded = true;
                     cancelStartupWatchdog();
@@ -964,26 +971,56 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         }
     }
 
+    private boolean isTrustedAuthOrigin(@Nullable String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            Uri uri = Uri.parse(rawUrl.trim());
+            String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.US) : "";
+            String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
+            if (host.isEmpty()) {
+                return false;
+            }
+            if ("https".equals(scheme)) {
+                return APP_HOST.equals(host)
+                    || NATIVE_MEDIA_HOST.equals(host)
+                    || "localhost".equals(host)
+                    || "127.0.0.1".equals(host);
+            }
+            if ("http".equals(scheme)) {
+                return "localhost".equals(host) || "127.0.0.1".equals(host);
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
     private void deliverPendingGoogleAuthToWeb() {
         final String payload = pendingNativeGoogleAuthPayloadJson;
         if (payload == null || deliveringNativeGoogleAuth || webView == null || isFinishing() || isDestroyed()) {
             return;
         }
         deliveringNativeGoogleAuth = true;
-        String js = "(function(){ if (typeof window.__joyearnOnNativeGoogleAuth === 'function') { window.__joyearnOnNativeGoogleAuth("
-            + JSONObject.quote(payload)
-            + "); return 'handled'; } return 'deferred'; })()";
         webView.post(() -> {
-            if (webView != null && !isFinishing() && !isDestroyed()) {
-                webView.evaluateJavascript(js, value -> {
-                    deliveringNativeGoogleAuth = false;
-                    if (value != null && value.contains("handled") && payload.equals(pendingNativeGoogleAuthPayloadJson)) {
-                        pendingNativeGoogleAuthPayloadJson = null;
-                    }
-                });
-            } else {
+            if (webView == null || isFinishing() || isDestroyed()) {
                 deliveringNativeGoogleAuth = false;
+                return;
             }
+            String liveUrl = webView.getUrl() != null ? webView.getUrl() : currentMainFrameUrl;
+            if (!isTrustedAuthOrigin(liveUrl)) {
+                deliveringNativeGoogleAuth = false;
+                return;
+            }
+            String js = "(function(){ if (typeof window.__joyearnOnNativeGoogleAuth === 'function') { window.__joyearnOnNativeGoogleAuth("
+                + JSONObject.quote(payload)
+                + "); return 'handled'; } return 'deferred'; })()";
+            webView.evaluateJavascript(js, value -> {
+                deliveringNativeGoogleAuth = false;
+                if (value != null && value.contains("handled") && payload.equals(pendingNativeGoogleAuthPayloadJson)) {
+                    pendingNativeGoogleAuthPayloadJson = null;
+                }
+            });
         });
     }
 
@@ -994,14 +1031,61 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         }
 
         @JavascriptInterface
+        public String getBridgeMode() {
+            return JoyEarnCredentialAuthHelper.isConfigured(BuildConfig.GOOGLE_WEB_CLIENT_ID)
+                ? "credential_manager"
+                : "custom_tabs";
+        }
+
+        @JavascriptInterface
+        public boolean startNativeGoogleSignIn() {
+            if (!isTrustedAuthOrigin(currentMainFrameUrl)) {
+                return false;
+            }
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || webView == null) return;
+                String liveUrl = webView.getUrl() != null ? webView.getUrl() : currentMainFrameUrl;
+                if (!isTrustedAuthOrigin(liveUrl)) {
+                    return;
+                }
+                pendingNativeGoogleAuthPayloadJson = null;
+                deliveringNativeGoogleAuth = false;
+                customTabAuthLaunched = false;
+                credentialManagerAuthInFlight = true;
+                credentialAuthHelper.signIn(
+                    JoyEarnWebViewActivity.this,
+                    BuildConfig.GOOGLE_WEB_CLIENT_ID,
+                    payload -> mainHandler.post(() -> {
+                        credentialManagerAuthInFlight = false;
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        pendingNativeGoogleAuthPayloadJson = payload.toString();
+                        deliveringNativeGoogleAuth = false;
+                        deliverPendingGoogleAuthToWeb();
+                    })
+                );
+            });
+            return true;
+        }
+
+        @JavascriptInterface
         public boolean startGoogleSignIn(@Nullable String launchUrl) {
+            if (!isTrustedAuthOrigin(currentMainFrameUrl)) {
+                return false;
+            }
             final String targetUrl = (launchUrl != null && launchUrl.startsWith(APP_ORIGIN))
                 ? launchUrl
                 : (APP_ORIGIN + "/?joyearn_oauth=android");
             runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
+                if (isFinishing() || isDestroyed() || webView == null) return;
+                String liveUrl = webView.getUrl() != null ? webView.getUrl() : currentMainFrameUrl;
+                if (!isTrustedAuthOrigin(liveUrl)) {
+                    return;
+                }
                 pendingNativeGoogleAuthPayloadJson = null;
                 deliveringNativeGoogleAuth = false;
+                credentialManagerAuthInFlight = false;
                 customTabAuthLaunched = true;
                 Uri authUri = Uri.parse(targetUrl);
                 try {
@@ -1019,7 +1103,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
                         try {
                             JSONObject errPayload = new JSONObject();
                             errPayload.put("errorCode", "auth/internal-error");
-                            errPayload.put("error", "Could not open secure Chrome sign-in browser.");
+                            errPayload.put("error", "Could not open secure Google Sign-In.");
                             pendingNativeGoogleAuthPayloadJson = errPayload.toString();
                             deliverPendingGoogleAuthToWeb();
                         } catch (Exception ignored) {
@@ -1031,8 +1115,21 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         }
 
         @JavascriptInterface
+        public void signOutNative() {
+            if (!isTrustedAuthOrigin(currentMainFrameUrl)) {
+                return;
+            }
+            pendingNativeGoogleAuthPayloadJson = null;
+            deliveringNativeGoogleAuth = false;
+            credentialAuthHelper.clearCredentialState(getApplicationContext());
+        }
+
+        @JavascriptInterface
         @Nullable
         public String consumePendingAuthResult() {
+            if (!isTrustedAuthOrigin(currentMainFrameUrl)) {
+                return null;
+            }
             String payload = pendingNativeGoogleAuthPayloadJson;
             pendingNativeGoogleAuthPayloadJson = null;
             deliveringNativeGoogleAuth = false;
@@ -1119,7 +1216,7 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
         notifyWebCameraPermissionState();
         if (pendingNativeGoogleAuthPayloadJson != null) {
             deliverPendingGoogleAuthToWeb();
-        } else if (customTabAuthLaunched && webView != null && !isFinishing() && !isDestroyed()) {
+        } else if (customTabAuthLaunched && !credentialManagerAuthInFlight && webView != null && !isFinishing() && !isDestroyed()) {
             customTabAuthLaunched = false;
             webView.post(() -> {
                 if (webView != null && !isFinishing() && !isDestroyed()) {
@@ -1156,6 +1253,12 @@ public class JoyEarnWebViewActivity extends AppCompatActivity implements JoyEarn
     @Override
     protected void onDestroy() {
         cancelStartupWatchdog();
+        credentialManagerAuthInFlight = false;
+        if (isFinishing()) {
+            credentialAuthHelper.shutdown();
+        } else {
+            credentialAuthHelper.cancelActiveRequest();
+        }
         if (pendingPermissionRequest != null) {
             try {
                 pendingPermissionRequest.deny();

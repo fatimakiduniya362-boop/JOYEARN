@@ -12,7 +12,6 @@ import {
   MessageCircle,
   Edit3,
   Trash2,
-  Globe,
   Lock,
   EyeOff,
   Check,
@@ -21,7 +20,6 @@ import {
   Loader2,
   ShieldAlert,
   Camera,
-  Upload,
   MoreHorizontal,
 } from 'lucide-react';
 import { AppUser } from '../types';

@@ -221,8 +221,9 @@ async function runRepairVerificationSuite() {
   {
     const firstOpenSrc = fs.readFileSync(path.join(root, 'src/components/FirstOpenAuthScreen.tsx'), 'utf8');
     assert.equal(firstOpenSrc.includes('joy_${Date.now()}'), false, 'Fake joy_ UID generator must be removed');
-    assert.ok(firstOpenSrc.includes('emailPasswordSignIn'), 'FirstOpenAuthScreen must use real Firebase email auth');
-    assert.equal(firstOpenSrc.includes('Create Account'), false, 'FirstOpenAuthScreen must strictly stay a two-button login screen with no Create Account button');
+    assert.ok(firstOpenSrc.includes('googleSignIn'), 'FirstOpenAuthScreen must use Google Sign-In');
+    assert.equal(firstOpenSrc.includes('emailPasswordSignIn'), false, 'FirstOpenAuthScreen must not use email/password login');
+    assert.equal(firstOpenSrc.includes('Create Account'), false, 'FirstOpenAuthScreen must strictly stay Google-only with no Create Account button');
 
     const authModalSrc = fs.readFileSync(path.join(root, 'src/components/GoogleAuthModal.tsx'), 'utf8');
     assert.ok(authModalSrc.includes('hasVerifiedFirebaseSession'), 'GoogleAuthModal must verify real Firebase session');
@@ -270,7 +271,8 @@ async function runRepairVerificationSuite() {
     const { formatAuthErrorMessage } = await import('../src/services/googleAuth');
     const authErr = formatAuthErrorMessage({ code: 'auth/invalid-credential', message: 'Firebase: Error (auth/invalid-credential).' });
     assert.ok(!authErr.includes('auth/'), 'User-facing auth errors must hide raw Firebase codes');
-    assert.ok(authErr.toLowerCase().includes('incorrect email or password'));
+    assert.ok(authErr.toLowerCase().includes('continue with google'));
+    assert.equal(authErr.toLowerCase().includes('password'), false);
 
     const unknownFirebaseErr = formatAuthErrorMessage({ message: 'Firebase: Error (auth/internal-error).' });
     assert.ok(!unknownFirebaseErr.includes('Firebase:'), 'Unknown Firebase wrappers must be sanitized');

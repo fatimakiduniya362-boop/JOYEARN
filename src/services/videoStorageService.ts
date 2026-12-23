@@ -77,7 +77,9 @@ export async function saveVideoBlob(
       request.onerror = () => reject(request.error);
     });
   } catch (err) {
-    console.warn('Could not save video blob to IndexedDB, using memory fallback:', err);
+    if (typeof window !== 'undefined' && window.indexedDB) {
+      console.warn('Could not save video blob to IndexedDB, using memory fallback:', err);
+    }
     // In-memory fallback
     const fallbackUrl = URL.createObjectURL(blob);
     activeBlobUrls.set(id, fallbackUrl);
@@ -103,7 +105,9 @@ export async function getVideoBlob(id: string): Promise<Blob | null> {
       request.onerror = () => reject(request.error);
     });
   } catch (err) {
-    console.warn('Could not read video from IndexedDB:', err);
+    if (typeof window !== 'undefined' && window.indexedDB) {
+      console.warn('Could not read video from IndexedDB:', err);
+    }
     return null;
   }
 }
@@ -145,7 +149,9 @@ export async function deleteVideoBlob(id: string): Promise<void> {
       request.onerror = () => reject(request.error);
     });
   } catch (err) {
-    console.warn('Could not delete video blob:', err);
+    if (typeof window !== 'undefined' && window.indexedDB) {
+      console.warn('Could not delete video blob:', err);
+    }
   }
 }
 

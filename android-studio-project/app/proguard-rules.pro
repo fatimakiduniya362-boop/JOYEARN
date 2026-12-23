@@ -33,6 +33,14 @@
 -keep class com.joyearn.rewards.learning.JoyEarnWebChromeClient$* { *; }
 -keep class com.joyearn.rewards.learning.JoyEarnPushBridge { *; }
 -keep class com.joyearn.rewards.learning.JoyEarnNotificationHelper { *; }
+-keep class com.joyearn.rewards.learning.JoyEarnCredentialAuthHelper { *; }
+-keep class com.joyearn.rewards.learning.JoyEarnCredentialAuthHelper$* { *; }
+
+# Preserve Jetpack Credential Manager & Google Identity Services for native Google Sign-In
+-keep class androidx.credentials.** { *; }
+-dontwarn androidx.credentials.**
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-dontwarn com.google.android.libraries.identity.googleid.**
 
 # Preserve CameraX & Camera2 implementation classes under R8
 -keep class androidx.camera.** { *; }

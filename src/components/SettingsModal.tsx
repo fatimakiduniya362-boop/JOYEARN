@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { updatePassword, sendEmailVerification, updateProfile } from 'firebase/auth';
+import { sendEmailVerification, updateProfile } from 'firebase/auth';
 import { doc, setDoc } from 'firebase/firestore';
 import { AnimatedNumber } from './AnimatedNumber';
 import {
@@ -68,7 +68,7 @@ import { APP_VERSION, APP_VERSION_CODE } from '../config/appVersion';
 import { AppUpdateEvaluation, openPlayStoreUpdate } from '../services/appUpdateService';
 import { AdBannerSlot } from './AdBannerSlot';
 import { adMobManager } from '../services/adMobService';
-import { auth, sendPasswordReset } from '../services/googleAuth';
+import { auth } from '../services/googleAuth';
 import { getFirestoreDB } from '../services/firestoreService';
 import {
   UserSocialSettings,
@@ -257,8 +257,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileFeedback, setProfileFeedback] = useState<string | null>(null);
 
-  const [newPasswordInput, setNewPasswordInput] = useState('');
-  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [securityActionStatus, setSecurityActionStatus] = useState<string | null>(null);
   const [emailVerifySending, setEmailVerifySending] = useState(false);
   const [showDeactivateConfirm, setShowDeactivateConfirm] = useState(false);
@@ -268,7 +266,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     () => (firebaseUser?.providerData || []).map((p) => p?.providerId || '').filter(Boolean),
     [firebaseUser]
   );
-  const hasPasswordProvider = providerIds.includes('password');
   const hasGoogleProvider = providerIds.includes('google.com');
   const isEmailVerified = Boolean(firebaseUser?.emailVerified);
   const linkedPhone = firebaseUser?.phoneNumber || '';
@@ -308,42 +305,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setTimeout(() => setProfileFeedback(null), 2600);
     } finally {
       setProfileSaving(false);
-    }
-  };
-
-  const handlePasswordUpdate = async () => {
-    if (!auth.currentUser || !hasPasswordProvider) return;
-    if (newPasswordInput.length < 6) {
-      setSecurityActionStatus('Password must be at least 6 characters.');
-      return;
-    }
-    if (newPasswordInput !== confirmPasswordInput) {
-      setSecurityActionStatus('Passwords do not match.');
-      return;
-    }
-    try {
-      await updatePassword(auth.currentUser, newPasswordInput);
-      setNewPasswordInput('');
-      setConfirmPasswordInput('');
-      setSecurityActionStatus('Password updated successfully.');
-    } catch (err: any) {
-      if (err?.code === 'auth/requires-recent-login') {
-        setSecurityActionStatus(
-          'Security check: please log out and sign in again, or use "Send Password Reset Email" below.'
-        );
-      } else {
-        setSecurityActionStatus(err?.message || 'Unable to update password right now.');
-      }
-    }
-  };
-
-  const handleSendPasswordReset = async () => {
-    if (!currentUser?.email) return;
-    try {
-      await sendPasswordReset(currentUser.email);
-      setSecurityActionStatus(`Password reset link sent to ${currentUser.email}.`);
-    } catch (err: any) {
-      setSecurityActionStatus(err?.message || 'Could not send reset email right now.');
     }
   };
 
@@ -855,54 +816,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Provider-Aware Password & Account Security */}
+                    {/* Google Sign-In Provider Security */}
                     <div className="p-2.5 bg-white dark:bg-slate-900 rounded-xl border border-rose-200/70 dark:border-slate-700 space-y-2">
                       <div className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
                         <KeyRound className="w-3.5 h-3.5 text-amber-600" />
-                        <span>Password & Login Provider</span>
+                        <span>Sign-In Provider</span>
                       </div>
-                      {hasPasswordProvider ? (
-                        <div className="space-y-2">
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <input
-                              type="password"
-                              value={newPasswordInput}
-                              onChange={(e) => setNewPasswordInput(e.target.value)}
-                              placeholder="New password"
-                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px]"
-                            />
-                            <input
-                              type="password"
-                              value={confirmPasswordInput}
-                              onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                              placeholder="Confirm"
-                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px]"
-                            />
-                          </div>
-                          <div className="flex gap-1.5">
-                            <button
-                              type="button"
-                              onClick={handlePasswordUpdate}
-                              className="flex-1 py-1.5 rounded-lg bg-slate-900 text-white font-bold text-[10px]"
-                            >
-                              Change Password
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleSendPasswordReset}
-                              className="flex-1 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold text-[10px]"
-                            >
-                              Send Reset Email
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <p className="text-[10px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                          {hasGoogleProvider
-                            ? 'Signed in with Google. Your password and 2-Step Verification are protected directly by your Google Account security settings.'
-                            : 'Signed in via external provider session. Password controls apply to email/password accounts.'}
-                        </p>
-                      )}
+                      <p className="text-[10px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {hasGoogleProvider
+                          ? 'Signed in with Google. Your account security and 2-Step Verification are protected directly by your Google Account.'
+                          : 'JoyEarn uses Google Sign-In only. No separate JoyEarn password is required.'}
+                      </p>
                       {securityActionStatus && (
                         <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-900">
                           {securityActionStatus}
@@ -1027,7 +951,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="w-full py-2.5 bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-700 hover:to-pink-700 text-white font-extrabold rounded-xl shadow-md flex items-center justify-center gap-2"
                     >
                       <LogIn className="w-4 h-4 shrink-0" />
-                      <span>{isUrdu ? 'سائن ان کریں' : 'Sign In with Google or Email'}</span>
+                      <span>{isUrdu ? 'گوگل کے ساتھ جاری رکھیں' : 'Continue with Google'}</span>
                     </motion.button>
                   </div>
                 )}

@@ -152,6 +152,7 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const activeInlineVideoRef = React.useRef<HTMLVideoElement | null>(null);
   const submittingLockRef = React.useRef<boolean>(false);
+  const pendingAuthRetryRef = React.useRef<boolean>(false);
   const retryVlogIdRef = React.useRef<string | undefined>(undefined);
   const likingIdsRef = React.useRef<Set<string>>(new Set());
   const uploadedMediaCacheRef = React.useRef<{
@@ -631,13 +632,13 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
 
   if (!isOpen) return null;
 
-  // Handle Share Submission
-  const handleSubmitVlog = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // Handle Share Submission (preserves selected video & caption across auth prompts)
+  const executeSubmitVlog = async () => {
     if (submitting || submittingLockRef.current) return;
     setFormError(null);
 
     if (!currentUser) {
+      pendingAuthRetryRef.current = true;
       onOpenAuth?.();
       return;
     }
@@ -758,6 +759,19 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
       setUploadProgress(0);
     }
   };
+
+  const handleSubmitVlog = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeSubmitVlog();
+  };
+
+  useEffect(() => {
+    if (currentUser?.uid && pendingAuthRetryRef.current && !submitting && !submittingLockRef.current) {
+      pendingAuthRetryRef.current = false;
+      void executeSubmitVlog();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.uid]);
 
   // Handle Report
   const handleConfirmReport = async () => {

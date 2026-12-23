@@ -3,7 +3,6 @@ import {
   X,
   Upload,
   Heart,
-  Music,
   Plus,
   CheckCircle2,
   Flag,
@@ -107,6 +106,7 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const likingIdsRef = useRef<Set<string>>(new Set());
+  const pendingAuthRetryRef = useRef<boolean>(false);
   const { light, success, warning } = useHaptics();
 
   const loadFeed = async (forceRefresh = true) => {
@@ -422,8 +422,7 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
     }
   };
 
-  const handleUpload = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeUpload = async () => {
     if (isUploading) return;
     if (!uploadTitle.trim() || !selectedFile) {
       setUploadError('Please select a valid video file and enter a title.');
@@ -431,6 +430,7 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
     }
     const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid, 'publish a video');
     if (!authCheck.ok || !authCheck.user) {
+      pendingAuthRetryRef.current = true;
       setUploadError(authCheck.error || 'Please sign in to your JoyEarn account before publishing a video.');
       onOpenAuth?.();
       return;
@@ -489,6 +489,19 @@ export const VlogShortsModal: React.FC<VlogShortsModalProps> = ({
       adMobManager.setWorkflowBusy('upload', false);
     }
   };
+
+  const handleUpload = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeUpload();
+  };
+
+  useEffect(() => {
+    if (currentUser?.uid && pendingAuthRetryRef.current && !isUploading && selectedFile && uploadTitle.trim()) {
+      pendingAuthRetryRef.current = false;
+      void executeUpload();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.uid]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/80 backdrop-blur-md animate-in fade-in duration-200">

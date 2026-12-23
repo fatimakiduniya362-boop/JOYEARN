@@ -1,93 +1,58 @@
 import React from 'react';
-import { Sparkles, ShieldCheck } from 'lucide-react';
 import { soundService } from '../services/soundService';
 
 interface OnboardingGoogleModalProps {
   onContinueWithGoogle: () => void;
-  onExploreAsGuest: () => void;
   seniorMode: boolean;
 }
 
 export const OnboardingGoogleModal: React.FC<OnboardingGoogleModalProps> = ({
   onContinueWithGoogle,
-  onExploreAsGuest,
   seniorMode
 }) => {
   return (
-    <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 overflow-y-auto animate-fade-in">
-      <div className="bg-gradient-to-b from-white via-pink-50/50 to-white rounded-3xl w-full max-w-sm p-5 text-center shadow-2xl border-4 border-rose-300 relative space-y-4 my-auto">
-        {/* Top App Icon & Mascot */}
-        <div className="relative mx-auto w-16 h-16 rounded-2xl bg-gradient-to-tr from-rose-500 to-pink-500 flex items-center justify-center shadow-lg shadow-pink-500/30 text-3xl">
-          🌸
-          <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-amber-400 border-2 border-white flex items-center justify-center text-xs">
-            ✨
+    <div className="fixed inset-0 z-60 flex items-center justify-center bg-[#090812]/90 backdrop-blur-sm p-5 overflow-y-auto animate-fade-in">
+      <div className="w-full max-w-[390px] rounded-[28px] border border-white/12 bg-white/[0.04] backdrop-blur-xl px-6 py-9 text-center shadow-[0_28px_80px_-16px_rgba(0,0,0,0.85)] space-y-8 my-auto text-white">
+        {/* JoyEarn Logo & App Name */}
+        <div className="flex flex-col items-center text-center">
+          <div className="relative mb-4 flex h-[76px] w-[76px] items-center justify-center rounded-[22px] bg-gradient-to-br from-pink-500 via-rose-500 to-purple-600 p-[1px] shadow-[0_14px_34px_-6px_rgba(236,72,153,0.55)]">
+            <div className="flex h-full w-full items-center justify-center rounded-[21px] bg-[#130f22]/90">
+              <svg className="h-10 w-10" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="joyearn-onboard-logo-grad" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#F472B6" />
+                    <stop offset="52%" stopColor="#EC4899" />
+                    <stop offset="100%" stopColor="#A855F7" />
+                  </linearGradient>
+                </defs>
+                <path
+                  d="M24 6C26.2 13.6 31.4 18.8 39 21C31.4 23.2 26.2 28.4 24 36C21.8 28.4 16.6 23.2 9 21C16.6 18.8 21.8 13.6 24 6Z"
+                  fill="url(#joyearn-onboard-logo-grad)"
+                />
+                <path
+                  d="M24 13.5C25.2 17.5 27.9 20.2 31.9 21.4C27.9 22.6 25.2 25.3 24 29.3C22.8 25.3 20.1 22.6 16.1 21.4C20.1 20.2 22.8 17.5 24 13.5Z"
+                  fill="#FFF7FB"
+                />
+                <circle cx="37" cy="11" r="2.6" fill="#F9A8D4" />
+                <circle cx="11.5" cy="34.5" r="2" fill="#C4B5FD" />
+              </svg>
+            </div>
           </div>
-        </div>
-
-        {/* Title */}
-        <div className="space-y-1">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-rose-100 text-rose-800 rounded-full text-xs font-black">
-            <Sparkles className="w-3.5 h-3.5 text-rose-600" />
-            <span>{seniorMode ? 'خوش آمدید!' : 'Welcome to JoyEarn!'}</span>
-          </div>
-          <h2 className="font-black text-2xl text-slate-900 tracking-tight">
-            {seniorMode ? 'پوائنٹس محفوظ کریں اور انعام پائیں' : 'Start Earning & Save Points'}
+          <h2 className="font-display text-[30px] font-extrabold tracking-tight leading-none text-white">
+            JOY <span className="bg-gradient-to-r from-pink-400 via-fuchsia-400 to-purple-400 bg-clip-text text-transparent">EARN</span>
           </h2>
-          <p className="text-xs text-gray-600 leading-relaxed">
-            {seniorMode
-              ? 'اپنے پوائنٹس کو کلاؤڈ میں محفوظ رکھنے اور تصدیقی ای میل پانے کے لیے گوگل کے ساتھ لاگ ان کریں۔'
-              : 'Sign in with Google to enable cloud sync and protect your verified JoyPoints balance.'}
-          </p>
         </div>
 
-        {/* Perks Card */}
-        <div className="p-3.5 bg-white border border-rose-200/80 rounded-2xl text-left space-y-2.5 shadow-xs">
-          <div className="flex items-center gap-2.5 text-xs text-slate-700">
-            <div className="w-6 h-6 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0 font-black text-xs">
-              🔐
-            </div>
-            <div>
-              <span className="font-extrabold text-slate-900">
-                {seniorMode ? 'محفوظ کلاؤڈ سنک فعال' : 'Protected Reward Ledger'}
-              </span>
-              <p className="text-[10px] text-gray-500">Sync your verified points and activity XP across sessions.</p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2.5 text-xs text-slate-700">
-            <div className="w-6 h-6 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center shrink-0 font-black text-xs">
-              ✉️
-            </div>
-            <div>
-              <span className="font-extrabold text-slate-900">
-                {seniorMode ? 'تصدیقی ای میل رسید' : 'Account Confirmation Receipt'}
-              </span>
-              <p className="text-[10px] text-gray-500">Official statement sent to your verified email.</p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2.5 text-xs text-slate-700">
-            <div className="w-6 h-6 rounded-full bg-purple-100 text-purple-700 flex items-center justify-center shrink-0 font-black text-xs">
-              ☁️
-            </div>
-            <div>
-              <span className="font-extrabold text-slate-900">
-                {seniorMode ? 'محفوظ کلاؤڈ سنک' : 'Zero Data Loss on Phone Switch'}
-              </span>
-              <p className="text-[10px] text-gray-500">Your streak and wallet balance are safely preserved.</p>
-            </div>
-          </div>
-        </div>
-
-        {/* Continue with Google Button */}
+        {/* Single Login Option: Continue with Google */}
         <button
+          type="button"
           onClick={() => {
             soundService.playClick();
             onContinueWithGoogle();
           }}
-          className="w-full py-3.5 px-4 bg-white hover:bg-gray-50 text-slate-800 font-extrabold rounded-2xl border-2 border-slate-300 shadow-md tap-bounce flex items-center justify-center gap-3 text-sm transition-all"
+          className="w-full h-[54px] px-5 bg-white hover:bg-slate-100 active:scale-[0.985] text-slate-900 font-semibold rounded-2xl border border-white/80 shadow-[0_10px_24px_-8px_rgba(0,0,0,0.6)] flex items-center justify-center gap-3 text-[15px] cursor-pointer transition-all"
         >
-          <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24">
+          <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
             <path
               fill="#4285F4"
               d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
@@ -107,25 +72,6 @@ export const OnboardingGoogleModal: React.FC<OnboardingGoogleModalProps> = ({
           </svg>
           <span>{seniorMode ? 'گوگل کے ساتھ جاری رکھیں' : 'Continue with Google'}</span>
         </button>
-
-        {/* Explore as Guest (Play Store Mandatory Policy: No Forced Sign-in) */}
-        <div>
-          <button
-            onClick={() => {
-              soundService.playClick();
-              onExploreAsGuest();
-            }}
-            className="text-xs font-bold text-gray-500 hover:text-gray-800 underline decoration-gray-300 tap-bounce py-1"
-          >
-            {seniorMode ? 'مہمان کے طور پر دیکھیں (بعد میں لاگ ان کریں)' : 'Explore as Guest (I will sign in later)'}
-          </button>
-        </div>
-
-        {/* Safety Note */}
-        <div className="flex items-center justify-center gap-1 text-[10px] text-gray-400">
-          <ShieldCheck className="w-3 h-3 text-emerald-500" />
-          <span>Google Play Approved • 100% Free & Secure</span>
-        </div>
       </div>
     </div>
   );

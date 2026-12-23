@@ -154,7 +154,7 @@ async function runLaunch403RepairTests() {
       seniorMode: false,
     })
   );
-  assert.ok(authHtml.includes('Sign In'), 'App must allow launch & auth via Sign In button');
+  assert.equal(authHtml.includes('Sign In'), false, 'Login screen must not render separate email Sign In button');
   assert.ok(authHtml.includes('Continue with Google'), 'App must render Continue with Google button');
 
   const navHtml = renderToStaticMarkup(

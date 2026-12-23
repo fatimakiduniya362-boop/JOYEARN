@@ -59,6 +59,7 @@ interface ProfilePageProps {
   onOpenSettings: () => void;
   onOpenGalleryUpload: (file?: File) => void;
   onOpenCameraStudio?: () => void;
+  onOpenAuth?: () => void;
   onPostMutated?: () => void;
   onProfilePrefsChanged?: (prefs: { displayName: string; bio: string; photoURL: string }) => void;
   refreshTrigger?: number;
@@ -69,6 +70,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   currentUser,
   guestSessionUid = null,
   onOpenSettings,
+  onOpenAuth,
   onPostMutated,
   onProfilePrefsChanged,
   refreshTrigger = 0,
@@ -89,6 +91,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const avatarAbortRef = useRef<boolean>(false);
+  const pendingQuickRetryRef = useRef<boolean>(false);
 
   const [displayName, setDisplayName] = useState<string>(() => {
     const local = readLocalProfilePrefs(prefsScopeUid);
@@ -318,6 +321,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     try {
       const guestRes = await ensureGuestOrAuthenticatedSession();
       if (!guestRes.ok || !guestRes.uid) {
+        if (onOpenAuth) {
+          pendingQuickRetryRef.current = true;
+          onOpenAuth();
+        }
         setQuickError(guestRes.error || 'Unable to establish a Cloudflare guest session right now.');
         setQuickUploading(false);
         quickPublishLockRef.current = false;
@@ -401,6 +408,14 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       quickPublishLockRef.current = false;
     }
   };
+
+  useEffect(() => {
+    if (currentUser?.uid && pendingQuickRetryRef.current && quickItems.length > 0 && !quickUploading) {
+      pendingQuickRetryRef.current = false;
+      void handleQuickPublish();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.uid]);
 
   useEffect(() => {
     const local = readLocalProfilePrefs(prefsScopeUid);
@@ -743,7 +758,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             {seniorMode ? 'پروفائل' : 'Profile'}
           </h1>
           <p className="text-[11px] text-pink-300/80 font-medium">
-            {currentUser?.email ? 'Synced JoyEarn Account' : 'Guest Profile'}
+            {currentUser?.email ? 'Synced JoyEarn Account' : 'JoyEarn Profile'}
           </p>
         </div>
         <div className="flex items-center gap-2">

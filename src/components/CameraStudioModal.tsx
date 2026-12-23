@@ -262,6 +262,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
   const [activeDraftBlobKey, setActiveDraftBlobKey] = useState<string | undefined>(undefined);
   const uploadControllerRef = useRef<ChunkedUploadController | null>(null);
   const publishLockRef = useRef(false);
+  const pendingAuthRetryRef = useRef(false);
   const retryVlogIdRef = useRef<string | undefined>(undefined);
   const uploadedMediaCacheRef = useRef<{
     vlogId: string;
@@ -1928,6 +1929,7 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     try {
       const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid);
       if (!authCheck.ok || !authCheck.user) {
+        pendingAuthRetryRef.current = true;
         setPublishError(
           authCheck.error || 'Please sign in to your JoyEarn account before publishing your video.'
         );
@@ -2027,10 +2029,18 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (currentUser?.uid && pendingAuthRetryRef.current && recordedVideoUrl && !isPublishing && !publishLockRef.current) {
+      pendingAuthRetryRef.current = false;
+      void handlePublishVideoToFeed();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.uid]);
+
   const handleSaveRecordedDraft = async () => {
     const authCheck = await ensureAuthenticatedFirebaseUser(currentUser?.uid);
     if (!authCheck.ok || !authCheck.user) {
-      setPublishError(authCheck.error || 'Sign in with Google or Email to save studio drafts.');
+      setPublishError(authCheck.error || 'Continue with Google to save studio drafts.');
       onRequireAuth?.();
       return;
     }

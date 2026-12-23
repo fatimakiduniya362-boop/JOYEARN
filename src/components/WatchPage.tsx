@@ -62,7 +62,6 @@ import {
   deleteVlogComment,
   reportVlogComment,
   updateVlogCommentPrivacy,
-  getReelComments,
   getFollowedCreators,
   toggleFollowCreator,
   fetchSocialNotifications,
