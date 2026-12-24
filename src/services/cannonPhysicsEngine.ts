@@ -497,7 +497,13 @@ export function stepCannonWorld(world: CannonPhysicsWorld, dtMs = FIXED_DT_MS): 
     world.recoilTicks -= 1;
   }
 
-  Matter.Engine.update(world.engine, clampedDt);
+  const maxMatterStepMs = 16.666;
+  let remainingDt = clampedDt;
+  while (remainingDt > 0) {
+    const stepDt = Math.min(maxMatterStepMs, remainingDt);
+    Matter.Engine.update(world.engine, stepDt);
+    remainingDt -= stepDt;
+  }
 
   // Enable top-surface platform bounce once a cannonball starts descending
   for (const ball of world.balls) {
