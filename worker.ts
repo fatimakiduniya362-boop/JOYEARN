@@ -736,13 +736,47 @@ export async function handleAdMobWorkerRequest(
   }
 
   // 3f. Cloudflare-native Auth, Private R2 Media Uploads/Streaming, Social Feed, Profile, Notifications & Push
-  const cfSocialResponse = await dispatchCloudflareSocialApi({
-    request,
-    url,
-    env,
-    corsHeaders,
-    waitUntil: _ctx?.waitUntil ? _ctx.waitUntil.bind(_ctx) : undefined,
-  });
+  let cfSocialResponse: Response | null = null;
+  try {
+    cfSocialResponse = await dispatchCloudflareSocialApi({
+      request,
+      url,
+      env,
+      corsHeaders,
+      waitUntil: _ctx?.waitUntil ? _ctx.waitUntil.bind(_ctx) : undefined,
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    const lower = msg.toLowerCase();
+    const isSchemaNotReady =
+      lower.includes('no such table') ||
+      lower.includes('no such column') ||
+      (lower.includes('d1_error') && lower.includes('does not exist'));
+    console.error('[JoyEarn:Worker] Unhandled API error', {
+      path: url.pathname,
+      method: request.method,
+      code: isSchemaNotReady ? 'd1_schema_not_ready' : 'worker_api_error',
+    });
+    if (isSchemaNotReady) {
+      return jsonResponse(
+        {
+          error:
+            'Cloudflare D1 schema is not initialized yet. Apply pending D1 migrations to joyearn-db.',
+          code: 'd1_schema_not_ready',
+        },
+        503,
+        corsHeaders
+      );
+    }
+    return jsonResponse(
+      {
+        error: 'Backend request failed. Please try again.',
+        code: 'worker_api_error',
+      },
+      500,
+      corsHeaders
+    );
+  }
   if (cfSocialResponse) {
     return cfSocialResponse;
   }
