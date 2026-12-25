@@ -637,10 +637,20 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
     if (submitting || submittingLockRef.current) return;
     setFormError(null);
 
-    if (!currentUser) {
-      pendingAuthRetryRef.current = true;
-      onOpenAuth?.();
-      return;
+    let effectiveUid = currentUser?.uid || '';
+    let effectiveDisplayName = currentUser?.displayName || 'Community Learner';
+    let effectivePhotoURL = currentUser?.photoURL || '';
+    if (!effectiveUid) {
+      const restored = await ensureAuthenticatedFirebaseUser(null, 'share a vlog');
+      if (restored.ok && restored.uid && restored.user && !restored.user.isAnonymous) {
+        effectiveUid = restored.uid;
+        effectiveDisplayName = restored.user.displayName || effectiveDisplayName;
+        effectivePhotoURL = restored.user.photoURL || effectivePhotoURL;
+      } else {
+        pendingAuthRetryRef.current = true;
+        onOpenAuth?.();
+        return;
+      }
     }
 
     // YouTube link is COMPLETELY OPTIONAL
@@ -698,9 +708,9 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
           : null;
 
       const res = await submitVlog({
-        uid: currentUser.uid,
-        creatorName: currentUser.displayName || 'Community Learner',
-        creatorPhotoURL: currentUser.photoURL || '',
+        uid: effectiveUid,
+        creatorName: effectiveDisplayName,
+        creatorPhotoURL: effectivePhotoURL,
         title: vlogTitle,
         description: vlogDesc,
         category: vlogCat,

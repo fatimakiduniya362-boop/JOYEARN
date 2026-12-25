@@ -553,9 +553,13 @@ export const ensureGuestOrAuthenticatedSession = async (): Promise<GuestOrAuthSe
 
   guestSessionInFlight = (async (): Promise<GuestOrAuthSessionResult> => {
     try {
-      // Primary: Always honor an active real (non-anonymous) Firebase Google account first
-      // so a stale Cloudflare guest token or D1 outage never overrides a signed-in user.
-      const syncFirebaseUser = auth.currentUser;
+      // Primary: Always wait briefly for Firebase Auth restoration and honor an active real
+      // (non-anonymous) Google account first so a stale Cloudflare guest token or D1 outage
+      // never overrides a signed-in user after app restart.
+      let syncFirebaseUser = auth.currentUser;
+      if (!syncFirebaseUser) {
+        syncFirebaseUser = await waitForAuthReady(1500).catch(() => null);
+      }
       if (syncFirebaseUser && !syncFirebaseUser.isAnonymous) {
         authLifecycleStatus = 'authenticated';
         const token = await getFreshFirebaseIdToken(false);
@@ -720,9 +724,12 @@ export const ensureAuthenticatedFirebaseUser = async (
     | 'anonymous_auth_disabled';
   error?: string;
 }> => {
-  // If a real (non-anonymous) Firebase Google user is active, honor it directly
-  // instead of rejecting due to a stale Cloudflare guest token or D1 unavailability.
-  const activeFirebaseUser = auth.currentUser;
+  // Wait briefly for Firebase Auth restoration and honor any real (non-anonymous) Google
+  // user directly instead of rejecting due to a stale guest token or D1 unavailability.
+  let activeFirebaseUser = auth.currentUser;
+  if (!activeFirebaseUser) {
+    activeFirebaseUser = await waitForAuthReady(1500).catch(() => null);
+  }
   if (activeFirebaseUser && !activeFirebaseUser.isAnonymous) {
     if (
       expectedUid &&
