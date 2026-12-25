@@ -325,7 +325,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           pendingQuickRetryRef.current = true;
           onOpenAuth();
         }
-        setQuickError(guestRes.error || 'Unable to establish a Cloudflare guest session right now.');
+        setQuickError(guestRes.error || 'Unable to connect right now. Please try again shortly.');
         setQuickUploading(false);
         quickPublishLockRef.current = false;
         return;

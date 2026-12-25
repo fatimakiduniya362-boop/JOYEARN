@@ -635,15 +635,26 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   const claimingVideoIdsRef = useRef<Set<string>>(new Set());
   const REQUIRED_WATCH_SECONDS = 15;
 
-  // User interactions: saved playlist, likes, 3-dot menu, report modal, toast
-  const [savedIds, setSavedIds] = useState<string[]>(() => {
+  // User interactions: saved playlist (isolated per account UID), likes, 3-dot menu, report modal, toast
+  const savedPlaylistStorageKey = currentUser?.uid
+    ? `${SAVED_PLAYLIST_KEY}_${currentUser.uid}`
+    : SAVED_PLAYLIST_KEY;
+  const readSavedPlaylistIds = (key: string): string[] => {
     try {
-      const raw = localStorage.getItem(SAVED_PLAYLIST_KEY);
-      return raw ? JSON.parse(raw) : [];
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+      }
+      return [];
     } catch {
       return [];
     }
-  });
+  };
+  const [savedIds, setSavedIds] = useState<string[]>(() => readSavedPlaylistIds(savedPlaylistStorageKey));
+  useEffect(() => {
+    setSavedIds(readSavedPlaylistIds(savedPlaylistStorageKey));
+  }, [savedPlaylistStorageKey]);
   const [likedIds, setLikedIds] = useState<string[]>([]);
   const [catalogLikeCounts, setCatalogLikeCounts] = useState<Record<string, number>>({});
   const likingIdsRef = useRef<Set<string>>(new Set());
@@ -1297,7 +1308,7 @@ export const WatchPage: React.FC<WatchPageProps> = ({
       const exists = prev.includes(video.id);
       const next = exists ? prev.filter((id) => id !== video.id) : [...prev, video.id];
       try {
-        localStorage.setItem(SAVED_PLAYLIST_KEY, JSON.stringify(next));
+        localStorage.setItem(savedPlaylistStorageKey, JSON.stringify(next));
       } catch {}
       showToast(exists ? 'Removed from your playlist' : 'Saved to your playlist');
       return next;

@@ -655,14 +655,14 @@ export const ensureGuestOrAuthenticatedSession = async (): Promise<GuestOrAuthSe
             try {
               const errBody = (await resp.json()) as { error?: string; code?: string };
               if (errBody?.code === 'd1_not_bound' || resp.status === 503) {
-                serverGuestError =
-                  errBody?.error ||
-                  'Cloudflare database (JOYEARN_DB) is not yet bound on this server.';
-              } else if (errBody?.error) {
+                serverGuestError = 'Posting is temporarily unavailable. Please try again shortly.';
+              } else if (errBody?.error && !/d1_not_bound|JOYEARN_DB|cloudflare|HTTP\s*\d+/i.test(errBody.error)) {
                 serverGuestError = errBody.error;
+              } else {
+                serverGuestError = 'Unable to connect right now. Please try again shortly.';
               }
             } catch {
-              serverGuestError = `Cloudflare guest session returned HTTP ${resp.status}.`;
+              serverGuestError = 'Unable to connect right now. Please try again shortly.';
             }
           }
         } catch {
@@ -693,7 +693,7 @@ export const ensureGuestOrAuthenticatedSession = async (): Promise<GuestOrAuthSe
         reason: 'network_error',
         error:
           serverGuestError ||
-          'Unable to establish a Cloudflare guest session right now. Please check your internet connection and retry.',
+          'Unable to connect right now. Please check your internet connection and try again.',
       };
     } finally {
       guestSessionInFlight = null;
@@ -785,8 +785,8 @@ export const ensureAuthenticatedFirebaseUser = async (
     ok: false,
     reason: isLegacyLocalProfileUid(expectedUid) ? 'legacy_local_only' : 'not_signed_in',
     error: actionLabel
-      ? `Unable to verify guest session to ${actionLabel}. Please check your connection and try again.`
-      : 'Unable to verify guest session right now. Please check your connection and try again.',
+      ? `Please try again to ${actionLabel}. Check your connection or sign in with Google.`
+      : 'Please check your connection and try again.',
   };
 };
 
