@@ -128,6 +128,15 @@ public class AndroidAdMobBridge {
     }
 
     @JavascriptInterface
+    public void applyRuntimeConfig(final String jsonConfig) {
+        if (jsonConfig == null || jsonConfig.length() > 4096) return;
+        activity.runOnUiThread(() -> {
+            if (!isTrustedWebViewOrigin()) return;
+            JoyEarnAdsController.getInstance().applyRuntimeConfigJson(activity.getApplicationContext(), jsonConfig);
+        });
+    }
+
+    @JavascriptInterface
     public void showInterstitial(final String callbackName) {
         activity.runOnUiThread(() -> {
             if (!isTrustedWebViewOrigin()) {

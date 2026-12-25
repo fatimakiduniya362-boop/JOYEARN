@@ -279,7 +279,7 @@ async function runAdMobSsvTests() {
     );
     assert.equal(appAdsRes.status, 200);
     const appAdsBody = await appAdsRes.text();
-    assert.ok(appAdsBody.includes('google.com, pub-6394573678638730, DIRECT, f08c47fec0942fa0'));
+    assert.ok(appAdsBody.includes('google.com, pub-9417570083314502, DIRECT, f08c47fec0942fa0'));
 
     // CORS preflight & allowlisted Android fallback / Cloud Run origin headers
     const preflightAllowed = await handleAdMobWorkerRequest(

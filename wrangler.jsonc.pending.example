@@ -1,0 +1,40 @@
+{
+  // TEMPLATE ONLY — DO NOT OVERWRITE wrangler.jsonc UNTIL REAL DATABASE IDs ARE CONFIRMED.
+  // 1. Run `npx wrangler d1 list` locally to copy the EXISTING `joyearn-db` database_id.
+  // 2. Do NOT create a new database or reset existing tables/rows.
+  // 3. Configure secrets ONLY via `npx wrangler secret put <NAME>`:
+  //    - SESSION_HMAC_SECRET (minimum 16 random characters; required for guest session HMAC)
+  //    - FIREBASE_SERVICE_ACCOUNT_JSON (server-only; required for AdMob SSV Firestore writes)
+  //    - TASK_CALLBACK_HMAC_SECRET (optional; required only for signed task callbacks)
+  "name": "joyearn",
+  "main": "./worker.ts",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/assets/*", "/__/*"]
+  },
+  "vars": {
+    "FIREBASE_PROJECT_ID": "gen-lang-client-0919717194"
+  },
+  "d1_databases": [
+    {
+      "binding": "JOYEARN_DB",
+      "database_name": "joyearn-db",
+      "database_id": "<PASTE_EXISTING_JOYEARN_DB_UUID_FROM_WRANGLER_D1_LIST>"
+    }
+  ]
+  // Optional bindings (uncomment ONLY if provisioned in Cloudflare dashboard):
+  // "r2_buckets": [
+  //   { "binding": "JOYEARN_MEDIA", "bucket_name": "<EXISTING_R2_BUCKET_NAME>" }
+  // ],
+  // "queues": {
+  //   "producers": [
+  //     { "binding": "NOTIFICATION_QUEUE", "queue": "<EXISTING_QUEUE_NAME>" }
+  //   ],
+  //   "consumers": [
+  //     { "queue": "<EXISTING_QUEUE_NAME>", "max_batch_size": 10, "max_batch_timeout": 5 }
+  //   ]
+  // }
+}

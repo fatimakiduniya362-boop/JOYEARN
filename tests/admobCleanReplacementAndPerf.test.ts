@@ -73,72 +73,72 @@ async function run() {
   assert.deepEqual(hits, [], `Obsolete AdMob IDs found:\n${hits.join('\n')}`);
   console.log('PASS: 1 Zero obsolete production AdMob IDs remain in active code');
 
-  // 2. Canonical main App ID configured; all 6 ad unit IDs remain empty & gated
+  // 2. Authorized main App ID and 5 provided ad unit IDs configured; Rewarded Interstitial remains empty
   const prodDefaults = resolveDefaultAdMobIds(true);
-  assert.equal(prodDefaults.ADMOB_APP_ID, 'ca-app-pub-8422377062060454~6528217967');
-  assert.equal(prodDefaults.BANNER_HOME_UNIT_ID, '');
-  assert.equal(prodDefaults.NATIVE_UNIT_ID, '');
-  assert.equal(prodDefaults.INTERSTITIAL_UNIT_ID, '');
-  assert.equal(prodDefaults.REWARDED_UNIT_ID, '');
+  assert.equal(prodDefaults.ADMOB_APP_ID, 'ca-app-pub-9417570083314502~5466787236');
+  assert.equal(prodDefaults.BANNER_HOME_UNIT_ID, 'ca-app-pub-9417570083314502/6734627717');
+  assert.equal(prodDefaults.NATIVE_UNIT_ID, 'ca-app-pub-9417570083314502/8127600431');
+  assert.equal(prodDefaults.INTERSTITIAL_UNIT_ID, 'ca-app-pub-9417570083314502/3916892686');
+  assert.equal(prodDefaults.REWARDED_UNIT_ID, 'ca-app-pub-9417570083314502/1861574982');
   assert.equal(prodDefaults.REWARDED_INTERSTITIAL_UNIT_ID, '');
-  assert.equal(prodDefaults.APP_OPEN_UNIT_ID, '');
-  assert.equal(PRODUCTION_ADMOB_IDS.APP_ID, 'ca-app-pub-8422377062060454~6528217967');
-  assert.equal(isProductionAdMobConfigured(prodDefaults), false);
+  assert.equal(prodDefaults.APP_OPEN_UNIT_ID, 'ca-app-pub-9417570083314502/3066845447');
+  assert.equal(PRODUCTION_ADMOB_IDS.APP_ID, 'ca-app-pub-9417570083314502~5466787236');
+  assert.equal(isProductionAdMobConfigured(prodDefaults), false); // REWARDED_INTERSTITIAL intentionally unset
 
   const devDefaults = resolveDefaultAdMobIds(false);
   assert.ok(devDefaults.ADMOB_APP_ID.includes('3940256099942544'), 'Dev mode keeps Google test IDs');
-  console.log('PASS: 2 Canonical main App ID set; 6 ad units remain empty & gated; dev/test IDs isolated');
+  console.log('PASS: 2 Authorized App ID & 5 unit IDs set; Rewarded Interstitial empty; dev/test IDs isolated');
 
   // 3. Validation enforces distinct valid non-test non-duplicate production IDs
   assert.equal(isValidProductionAdMobAppId('ca-app-pub-3940256099942544~3347511713'), false);
   assert.equal(isValidProductionAdMobUnitId('ca-app-pub-3940256099942544/6300978111'), false);
   assert.equal(isValidProductionAdMobAppId(''), false);
-  assert.equal(isValidProductionAdMobAppId('ca-app-pub-8422377062060454~6528217967'), true);
+  assert.equal(isValidProductionAdMobAppId('ca-app-pub-9417570083314502~5466787236'), true);
 
   // Reject both duplicate dashboard App IDs
   assert.equal(isDuplicateAdMobAppId('ca-app-pub-8422377062060454~8374158812'), true);
   assert.equal(isDuplicateAdMobAppId('ca-app-pub-8422377062060454~3121832137'), true);
-  assert.equal(isDuplicateAdMobAppId('ca-app-pub-8422377062060454~6528217967'), false);
+  assert.equal(isDuplicateAdMobAppId('ca-app-pub-9417570083314502~5466787236'), false);
   assert.equal(isValidProductionAdMobAppId('ca-app-pub-8422377062060454~8374158812'), false);
   assert.equal(isValidProductionAdMobAppId('ca-app-pub-8422377062060454~3121832137'), false);
   assert.equal(DUPLICATE_OR_LEGACY_ADMOB_APP_IDS.length >= 2, true);
 
-  // Dashboard mismatch metadata accurately flagged
+  // Package mismatch remains flagged while app-ads.txt now matches pub-9417570083314502
   assert.equal(CANONICAL_ADMOB_DASHBOARD_INFO.PACKAGE_ID_MISMATCH, true);
   assert.equal(CANONICAL_ADMOB_DASHBOARD_INFO.CODEBASE_PACKAGE_ID, 'com.joyearn.rewards.learning');
   assert.equal(CANONICAL_ADMOB_DASHBOARD_INFO.DASHBOARD_PLAY_LISTING, 'joyearn.learner.app');
-  assert.equal(CANONICAL_ADMOB_DASHBOARD_INFO.APP_ADS_TXT_PUBLISHER_MISMATCH, true);
-  assert.equal(CANONICAL_ADMOB_DASHBOARD_INFO.DASHBOARD_PUBLISHER_ID, 'pub-8422377062060454');
-  assert.equal(CANONICAL_ADMOB_DASHBOARD_INFO.APP_ADS_TXT_CURRENT_PUBLISHER_ID, 'pub-6394573678638730');
+  assert.equal(CANONICAL_ADMOB_DASHBOARD_INFO.APP_ADS_TXT_PUBLISHER_MISMATCH, false);
+  assert.equal(CANONICAL_ADMOB_DASHBOARD_INFO.DASHBOARD_PUBLISHER_ID, 'pub-9417570083314502');
+  assert.equal(CANONICAL_ADMOB_DASHBOARD_INFO.APP_ADS_TXT_CURRENT_PUBLISHER_ID, 'pub-9417570083314502');
 
   const dupCheck = validateProductionAdMobConfig({
-    ADMOB_APP_ID: 'ca-app-pub-8422377062060454~6528217967',
-    BANNER_HOME_UNIT_ID: 'ca-app-pub-8422377062060454/1000000001',
-    NATIVE_UNIT_ID: 'ca-app-pub-8422377062060454/1000000001',
-    INTERSTITIAL_UNIT_ID: 'ca-app-pub-8422377062060454/1000000003',
-    REWARDED_UNIT_ID: 'ca-app-pub-8422377062060454/1000000004',
-    REWARDED_INTERSTITIAL_UNIT_ID: 'ca-app-pub-8422377062060454/1000000005',
-    APP_OPEN_UNIT_ID: 'ca-app-pub-8422377062060454/1000000006',
+    ADMOB_APP_ID: 'ca-app-pub-9417570083314502~5466787236',
+    BANNER_HOME_UNIT_ID: 'ca-app-pub-9417570083314502/1000000001',
+    NATIVE_UNIT_ID: 'ca-app-pub-9417570083314502/1000000001',
+    INTERSTITIAL_UNIT_ID: 'ca-app-pub-9417570083314502/1000000003',
+    REWARDED_UNIT_ID: 'ca-app-pub-9417570083314502/1000000004',
+    REWARDED_INTERSTITIAL_UNIT_ID: 'ca-app-pub-9417570083314502/1000000005',
+    APP_OPEN_UNIT_ID: 'ca-app-pub-9417570083314502/1000000006',
   });
   assert.equal(dupCheck.configured, false);
   assert.ok(dupCheck.duplicates.length === 1);
 
   const validCheck = validateProductionAdMobConfig({
-    ADMOB_APP_ID: 'ca-app-pub-8422377062060454~6528217967',
-    BANNER_HOME_UNIT_ID: 'ca-app-pub-8422377062060454/1000000001',
-    NATIVE_UNIT_ID: 'ca-app-pub-8422377062060454/1000000002',
-    INTERSTITIAL_UNIT_ID: 'ca-app-pub-8422377062060454/1000000003',
-    REWARDED_UNIT_ID: 'ca-app-pub-8422377062060454/1000000004',
-    REWARDED_INTERSTITIAL_UNIT_ID: 'ca-app-pub-8422377062060454/1000000005',
-    APP_OPEN_UNIT_ID: 'ca-app-pub-8422377062060454/1000000006',
+    ADMOB_APP_ID: 'ca-app-pub-9417570083314502~5466787236',
+    BANNER_HOME_UNIT_ID: 'ca-app-pub-9417570083314502/1000000001',
+    NATIVE_UNIT_ID: 'ca-app-pub-9417570083314502/1000000002',
+    INTERSTITIAL_UNIT_ID: 'ca-app-pub-9417570083314502/1000000003',
+    REWARDED_UNIT_ID: 'ca-app-pub-9417570083314502/1000000004',
+    REWARDED_INTERSTITIAL_UNIT_ID: 'ca-app-pub-9417570083314502/1000000005',
+    APP_OPEN_UNIT_ID: 'ca-app-pub-9417570083314502/1000000006',
   });
   assert.equal(validCheck.configured, true);
-  console.log('PASS: 3 Validator enforces canonical App ID, rejects duplicates/test IDs, flags mismatches');
+  console.log('PASS: 3 Validator enforces canonical App ID, rejects duplicates/test IDs, flags package mismatch');
 
-  // 4. Publisher ID preserved in app-ads.txt pending account ownership confirmation
+  // 4. Publisher ID in public/app-ads.txt matches pub-9417570083314502
   const appAds = fs.readFileSync(path.join(process.cwd(), 'public', 'app-ads.txt'), 'utf8');
-  assert.ok(appAds.includes('google.com, pub-6394573678638730, DIRECT, f08c47fec0942fa0'));
-  console.log('PASS: 4 Publisher ID preserved in public/app-ads.txt (mismatch flagged)');
+  assert.ok(appAds.includes('google.com, pub-9417570083314502, DIRECT, f08c47fec0942fa0'));
+  console.log('PASS: 4 Authorized publisher ID set in public/app-ads.txt');
 
   // 5. Android JoyEarnAdsController & build.gradle guard duplicates & permanent errors
   const adsJava = fs.readFileSync(
@@ -159,7 +159,12 @@ async function run() {
   assert.equal(permanentGuardCount, 6, `Expected permanent error guard in all 6 onAdFailedToLoad handlers, got ${permanentGuardCount}`);
 
   const buildGradle = fs.readFileSync(path.join(process.cwd(), 'android-studio-project/app/build.gradle'), 'utf8');
-  assert.ok(buildGradle.includes('ca-app-pub-8422377062060454~6528217967'));
+  assert.ok(buildGradle.includes('ca-app-pub-9417570083314502~5466787236'));
+  assert.ok(buildGradle.includes('ca-app-pub-9417570083314502/6734627717'));
+  assert.ok(buildGradle.includes('ca-app-pub-9417570083314502/8127600431'));
+  assert.ok(buildGradle.includes('ca-app-pub-9417570083314502/3916892686'));
+  assert.ok(buildGradle.includes('ca-app-pub-9417570083314502/1861574982'));
+  assert.ok(buildGradle.includes('ca-app-pub-9417570083314502/3066845447'));
   assert.ok(buildGradle.includes('duplicateDashboardAppIds'));
   console.log('PASS: 5 Android single-init, duplicate blocking & all 6 permanent-error guards verified');
 

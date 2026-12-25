@@ -553,6 +553,24 @@ export const ensureGuestOrAuthenticatedSession = async (): Promise<GuestOrAuthSe
 
   guestSessionInFlight = (async (): Promise<GuestOrAuthSessionResult> => {
     try {
+      // Primary: Always honor an active real (non-anonymous) Firebase Google account first
+      // so a stale Cloudflare guest token or D1 outage never overrides a signed-in user.
+      const syncFirebaseUser = auth.currentUser;
+      if (syncFirebaseUser && !syncFirebaseUser.isAnonymous) {
+        authLifecycleStatus = 'authenticated';
+        const token = await getFreshFirebaseIdToken(false);
+        if (token) {
+          return {
+            ok: true,
+            mode: 'firebase_account',
+            uid: syncFirebaseUser.uid,
+            user: syncFirebaseUser,
+            token,
+            isAnonymous: false,
+          };
+        }
+      }
+
       const {
         buildPlatformApiUrl,
         getPlatformApiSessionToken,
@@ -702,6 +720,33 @@ export const ensureAuthenticatedFirebaseUser = async (
     | 'anonymous_auth_disabled';
   error?: string;
 }> => {
+  // If a real (non-anonymous) Firebase Google user is active, honor it directly
+  // instead of rejecting due to a stale Cloudflare guest token or D1 unavailability.
+  const activeFirebaseUser = auth.currentUser;
+  if (activeFirebaseUser && !activeFirebaseUser.isAnonymous) {
+    if (
+      expectedUid &&
+      expectedUid !== activeFirebaseUser.uid &&
+      !isLegacyLocalProfileUid(expectedUid) &&
+      !expectedUid.startsWith('guest_')
+    ) {
+      return {
+        ok: false,
+        reason: 'uid_mismatch',
+        error: 'Your session changed. Please retry this action.',
+      };
+    }
+    const token = await getFreshFirebaseIdToken(false);
+    if (token) {
+      return {
+        ok: true,
+        user: activeFirebaseUser,
+        uid: activeFirebaseUser.uid,
+        token,
+      };
+    }
+  }
+
   const guestAttempt = await ensureGuestOrAuthenticatedSession();
   if (guestAttempt.ok && guestAttempt.uid && guestAttempt.token) {
     if (expectedUid && expectedUid !== guestAttempt.uid && !isLegacyLocalProfileUid(expectedUid)) {
@@ -1289,6 +1334,7 @@ export const logout = async () => {
     }
   } catch {}
   await signOut(auth).catch(() => {});
+  serverGuestCache = null;
   cachedAccessToken = null;
   authLifecycleStatus = 'unauthenticated';
   authReadyPromise = null;

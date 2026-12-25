@@ -82,18 +82,18 @@ async function runSocialAdvertisingPlatformTests() {
   {
     assert.equal(JOYEARN_OWNER_EMAIL, 'joyearnlearner@gmail.com');
     const prodIds = resolveDefaultAdMobIds(true);
-    assert.equal(prodIds.ADMOB_APP_ID, 'ca-app-pub-8422377062060454~6528217967');
-    assert.equal(prodIds.BANNER_HOME_UNIT_ID, '');
-    assert.equal(prodIds.NATIVE_UNIT_ID, '');
-    assert.equal(prodIds.INTERSTITIAL_UNIT_ID, '');
-    assert.equal(prodIds.REWARDED_UNIT_ID, '');
+    assert.equal(prodIds.ADMOB_APP_ID, 'ca-app-pub-9417570083314502~5466787236');
+    assert.equal(prodIds.BANNER_HOME_UNIT_ID, 'ca-app-pub-9417570083314502/6734627717');
+    assert.equal(prodIds.NATIVE_UNIT_ID, 'ca-app-pub-9417570083314502/8127600431');
+    assert.equal(prodIds.INTERSTITIAL_UNIT_ID, 'ca-app-pub-9417570083314502/3916892686');
+    assert.equal(prodIds.REWARDED_UNIT_ID, 'ca-app-pub-9417570083314502/1861574982');
     assert.equal(prodIds.REWARDED_INTERSTITIAL_UNIT_ID, '');
-    assert.equal(prodIds.APP_OPEN_UNIT_ID, '');
-    assert.equal(PRODUCTION_ADMOB_IDS.APP_ID, 'ca-app-pub-8422377062060454~6528217967');
+    assert.equal(prodIds.APP_OPEN_UNIT_ID, 'ca-app-pub-9417570083314502/3066845447');
+    assert.equal(PRODUCTION_ADMOB_IDS.APP_ID, 'ca-app-pub-9417570083314502~5466787236');
     assert.equal(DEFAULT_ADS_CONFIG.ADS_ENABLED, true);
 
     const appAdsContent = fs.readFileSync(path.join(process.cwd(), 'public', 'app-ads.txt'), 'utf8');
-    assert.ok(appAdsContent.includes('google.com, pub-6394573678638730, DIRECT, f08c47fec0942fa0'));
+    assert.ok(appAdsContent.includes('google.com, pub-9417570083314502, DIRECT, f08c47fec0942fa0'));
 
     const pkgBuild = fs.readFileSync(
       path.join(process.cwd(), 'android-studio-project', 'app', 'build.gradle'),

@@ -315,6 +315,105 @@ public final class JoyEarnAdsController {
     @Nullable
     private volatile String currentUserUid = null;
 
+    // Runtime-configurable AppCreator24-style admin controls (persisted in SharedPreferences)
+    private volatile boolean runtimeConfigHydrated = false;
+    private volatile boolean runtimeAdsEnabled = true;
+    private volatile boolean runtimeBannersEnabled = true;
+    private volatile boolean runtimeNativeEnabled = true;
+    private volatile boolean runtimeInterstitialsEnabled = true;
+    private volatile boolean runtimeRewardedEnabled = true;
+    @NonNull
+    private volatile String runtimeBannerPosition = "bottom";
+    private volatile long runtimeInterstitialCooldownMs = INTERSTITIAL_COOLDOWN_MS;
+    private volatile long runtimeAppOpenCooldownMs = APP_OPEN_COOLDOWN_MS;
+    private volatile int runtimeMaxInterstitialPerDay = MAX_INTERSTITIAL_ADS_PER_DAY;
+    private volatile int runtimeMaxRewardedPerDay = MAX_REWARDED_ADS_PER_DAY;
+
+    private void hydrateRuntimeConfigIfNeeded(@Nullable Context context) {
+        if (runtimeConfigHydrated) return;
+        Context resolved = context != null
+            ? context.getApplicationContext()
+            : (cachedAppContextRef != null ? cachedAppContextRef.get() : null);
+        if (resolved == null) return;
+        SharedPreferences prefs = getAdsPrefs(resolved);
+        runtimeAdsEnabled = prefs.getBoolean("rt_ads_enabled", true);
+        runtimeBannersEnabled = prefs.getBoolean("rt_banners_enabled", true);
+        runtimeNativeEnabled = prefs.getBoolean("rt_native_enabled", true);
+        runtimeInterstitialsEnabled = prefs.getBoolean("rt_interstitials_enabled", true);
+        runtimeRewardedEnabled = prefs.getBoolean("rt_rewarded_enabled", true);
+        String pos = prefs.getString("rt_banner_position", "bottom");
+        runtimeBannerPosition = ("top".equals(pos) || "bottom".equals(pos) || "inactive".equals(pos)) ? pos : "bottom";
+        runtimeInterstitialCooldownMs = Math.max(0L, Math.min(600_000L, prefs.getLong("rt_int_cd_ms", INTERSTITIAL_COOLDOWN_MS)));
+        runtimeAppOpenCooldownMs = Math.max(0L, Math.min(3_600_000L, prefs.getLong("rt_ao_cd_ms", APP_OPEN_COOLDOWN_MS)));
+        runtimeMaxInterstitialPerDay = Math.max(1, Math.min(100, prefs.getInt("rt_max_int_day", MAX_INTERSTITIAL_ADS_PER_DAY)));
+        runtimeMaxRewardedPerDay = Math.max(1, Math.min(100, prefs.getInt("rt_max_rew_day", MAX_REWARDED_ADS_PER_DAY)));
+        runtimeConfigHydrated = true;
+    }
+
+    public void applyRuntimeConfigJson(@NonNull Context context, @NonNull String jsonConfig) {
+        Context appContext = context.getApplicationContext();
+        cacheAppContext(appContext);
+        hydrateRuntimeConfigIfNeeded(appContext);
+        try {
+            JSONObject obj = new JSONObject(jsonConfig);
+            SharedPreferences.Editor editor = getAdsPrefs(appContext).edit();
+            if (obj.has("adsEnabled")) {
+                runtimeAdsEnabled = obj.optBoolean("adsEnabled", runtimeAdsEnabled);
+                editor.putBoolean("rt_ads_enabled", runtimeAdsEnabled);
+            }
+            if (obj.has("bannersEnabled")) {
+                runtimeBannersEnabled = obj.optBoolean("bannersEnabled", runtimeBannersEnabled);
+                editor.putBoolean("rt_banners_enabled", runtimeBannersEnabled);
+            }
+            if (obj.has("feedNativeEnabled")) {
+                runtimeNativeEnabled = obj.optBoolean("feedNativeEnabled", runtimeNativeEnabled);
+                editor.putBoolean("rt_native_enabled", runtimeNativeEnabled);
+            }
+            if (obj.has("gamesInterstitialsEnabled")) {
+                runtimeInterstitialsEnabled = obj.optBoolean("gamesInterstitialsEnabled", runtimeInterstitialsEnabled);
+                editor.putBoolean("rt_interstitials_enabled", runtimeInterstitialsEnabled);
+            }
+            if (obj.has("rewardedPerksEnabled")) {
+                runtimeRewardedEnabled = obj.optBoolean("rewardedPerksEnabled", runtimeRewardedEnabled);
+                editor.putBoolean("rt_rewarded_enabled", runtimeRewardedEnabled);
+            }
+            if (obj.has("bannerPosition")) {
+                String pos = obj.optString("bannerPosition", runtimeBannerPosition);
+                if ("top".equals(pos) || "bottom".equals(pos) || "inactive".equals(pos)) {
+                    runtimeBannerPosition = pos;
+                    editor.putString("rt_banner_position", pos);
+                }
+            }
+            if (obj.has("interstitialCooldownSeconds")) {
+                long sec = Math.max(0L, Math.min(600L, Math.round(obj.optDouble("interstitialCooldownSeconds", runtimeInterstitialCooldownMs / 1000.0))));
+                runtimeInterstitialCooldownMs = sec * 1000L;
+                editor.putLong("rt_int_cd_ms", runtimeInterstitialCooldownMs);
+            }
+            if (obj.has("appOpenCooldownSeconds")) {
+                long sec = Math.max(0L, Math.min(3600L, Math.round(obj.optDouble("appOpenCooldownSeconds", runtimeAppOpenCooldownMs / 1000.0))));
+                runtimeAppOpenCooldownMs = sec * 1000L;
+                editor.putLong("rt_ao_cd_ms", runtimeAppOpenCooldownMs);
+            }
+            if (obj.has("maxFullscreenAdsPerDay")) {
+                runtimeMaxInterstitialPerDay = Math.max(1, Math.min(100, obj.optInt("maxFullscreenAdsPerDay", runtimeMaxInterstitialPerDay)));
+                editor.putInt("rt_max_int_day", runtimeMaxInterstitialPerDay);
+            }
+            if (obj.has("maxRewardedAdsPerDay")) {
+                runtimeMaxRewardedPerDay = Math.max(1, Math.min(100, obj.optInt("maxRewardedAdsPerDay", runtimeMaxRewardedPerDay)));
+                editor.putInt("rt_max_rew_day", runtimeMaxRewardedPerDay);
+            }
+            editor.apply();
+            if (!runtimeAdsEnabled || !runtimeBannersEnabled || "inactive".equals(runtimeBannerPosition)) {
+                setBannerVisible(false);
+            }
+            if (!runtimeAdsEnabled || !runtimeNativeEnabled) {
+                hideNativeAdContainer();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Ignored malformed runtime ad config payload");
+        }
+    }
+
     public void setCurrentUserUid(@Nullable String uid) {
         if (uid == null) {
             this.currentUserUid = null;
@@ -930,6 +1029,10 @@ public final class JoyEarnAdsController {
 
     public void preloadAllFormats(@NonNull Context context) {
         Context appContext = context.getApplicationContext();
+        hydrateRuntimeConfigIfNeeded(appContext);
+        if (!runtimeAdsEnabled) {
+            return;
+        }
         if (!canRequestAds() || !isNetworkAvailable(appContext)) {
             return;
         }
@@ -1209,7 +1312,9 @@ public final class JoyEarnAdsController {
         cacheAppContext(activity.getApplicationContext());
         hydrateCountersFromPrefs(activity.getApplicationContext());
 
-        if (!canRequestAds() || BuildConfig.ADMOB_BANNER_UNIT_ID.isEmpty() || bannerPermanentError) {
+        hydrateRuntimeConfigIfNeeded(activity.getApplicationContext());
+        if (!runtimeAdsEnabled || !runtimeBannersEnabled || "inactive".equals(runtimeBannerPosition)
+            || !canRequestAds() || BuildConfig.ADMOB_BANNER_UNIT_ID.isEmpty() || bannerPermanentError) {
             container.setVisibility(View.GONE);
             return null;
         }
@@ -1341,8 +1446,12 @@ public final class JoyEarnAdsController {
     }
 
     public void setBannerVisible(boolean visible) {
-        bannerVisibilityRequested = visible;
         ViewGroup container = activeBannerContainerRef != null ? activeBannerContainerRef.get() : null;
+        if (container != null) {
+            hydrateRuntimeConfigIfNeeded(container.getContext().getApplicationContext());
+        }
+        visible = visible && runtimeAdsEnabled && runtimeBannersEnabled && !"inactive".equals(runtimeBannerPosition);
+        bannerVisibilityRequested = visible;
         if (container != null) {
             boolean hasLoadedBanner = activeBannerViewRef != null
                 && activeBannerViewRef.get() != null
@@ -1398,7 +1507,8 @@ public final class JoyEarnAdsController {
     public void preloadAppOpen(@NonNull Context context) {
         Context appContext = context.getApplicationContext();
         cacheAppContext(appContext);
-        if (!canRequestAds() || BuildConfig.ADMOB_APP_OPEN_UNIT_ID.isEmpty() || !isNetworkAvailable(appContext)) {
+        hydrateRuntimeConfigIfNeeded(appContext);
+        if (!runtimeAdsEnabled || !canRequestAds() || BuildConfig.ADMOB_APP_OPEN_UNIT_ID.isEmpty() || !isNetworkAvailable(appContext)) {
             return;
         }
         if (!isSdkInitialized.get()) {
@@ -1478,8 +1588,14 @@ public final class JoyEarnAdsController {
             if (onComplete != null) onComplete.run();
             return false;
         }
+        hydrateRuntimeConfigIfNeeded(appContext);
+        if (!runtimeAdsEnabled) {
+            setRejectReason("ADS_DISABLED", "Ads disabled by admin configuration");
+            if (onComplete != null) onComplete.run();
+            return false;
+        }
         long now = System.currentTimeMillis();
-        if (lastAppOpenShownAtMs > 0L && (now - lastAppOpenShownAtMs) < APP_OPEN_COOLDOWN_MS) {
+        if (lastAppOpenShownAtMs > 0L && (now - lastAppOpenShownAtMs) < runtimeAppOpenCooldownMs) {
             setRejectReason("COOLDOWN_ACTIVE", "App Open cooldown active");
             if (onComplete != null) onComplete.run();
             return false;
@@ -1555,7 +1671,8 @@ public final class JoyEarnAdsController {
     public void preloadInterstitial(@NonNull Context context) {
         Context appContext = context.getApplicationContext();
         cacheAppContext(appContext);
-        if (!canRequestAds() || BuildConfig.ADMOB_INTERSTITIAL_UNIT_ID.isEmpty() || !isNetworkAvailable(appContext)) {
+        hydrateRuntimeConfigIfNeeded(appContext);
+        if (!runtimeAdsEnabled || !runtimeInterstitialsEnabled || !canRequestAds() || BuildConfig.ADMOB_INTERSTITIAL_UNIT_ID.isEmpty() || !isNetworkAvailable(appContext)) {
             return;
         }
         if (!isSdkInitialized.get()) {
@@ -1670,14 +1787,18 @@ public final class JoyEarnAdsController {
         if (!isNetworkAvailable(appContext)) {
             return setRejectReason("OFFLINE", "Device offline");
         }
+        hydrateRuntimeConfigIfNeeded(appContext);
+        if (!runtimeAdsEnabled || !runtimeInterstitialsEnabled) {
+            return setRejectReason("ADS_DISABLED", "Interstitial ads disabled by admin configuration");
+        }
         long now = System.currentTimeMillis();
-        if (lastInterstitialShownAtMs > 0L && (now - lastInterstitialShownAtMs) < INTERSTITIAL_COOLDOWN_MS) {
+        if (lastInterstitialShownAtMs > 0L && (now - lastInterstitialShownAtMs) < runtimeInterstitialCooldownMs) {
             return setRejectReason("COOLDOWN_ACTIVE", "Interstitial pacing cooldown active");
         }
         if (lastFullscreenShownAtMs > 0L && (now - lastFullscreenShownAtMs) < ANTI_STACK_GAP_MS) {
             return setRejectReason("ANTI_STACK_GAP", "Anti-stacking fullscreen pause active");
         }
-        if (getTodayFormatCount(appContext, "interstitial") >= MAX_INTERSTITIAL_ADS_PER_DAY) {
+        if (getTodayFormatCount(appContext, "interstitial") >= runtimeMaxInterstitialPerDay) {
             return setRejectReason("DAILY_CAP_REACHED", "Daily interstitial cap reached");
         }
         if (interstitialAd != null && isFresh(interstitialLoadedAtMs, FULLSCREEN_EXPIRATION_MS)) {
@@ -1767,7 +1888,8 @@ public final class JoyEarnAdsController {
     public void preloadRewarded(@NonNull Context context) {
         Context appContext = context.getApplicationContext();
         cacheAppContext(appContext);
-        if (!canRequestAds() || BuildConfig.ADMOB_REWARDED_UNIT_ID.isEmpty() || !isNetworkAvailable(appContext)) {
+        hydrateRuntimeConfigIfNeeded(appContext);
+        if (!runtimeAdsEnabled || !runtimeRewardedEnabled || !canRequestAds() || BuildConfig.ADMOB_REWARDED_UNIT_ID.isEmpty() || !isNetworkAvailable(appContext)) {
             return;
         }
         if (!isSdkInitialized.get()) {
@@ -1881,7 +2003,11 @@ public final class JoyEarnAdsController {
         if (!isNetworkAvailable(appContext)) {
             return setRejectReason("OFFLINE", "Device offline");
         }
-        if (getTodayFormatCount(appContext, "rewarded") >= MAX_REWARDED_ADS_PER_DAY) {
+        hydrateRuntimeConfigIfNeeded(appContext);
+        if (!runtimeAdsEnabled || !runtimeRewardedEnabled) {
+            return setRejectReason("ADS_DISABLED", "Rewarded ads disabled by admin configuration");
+        }
+        if (getTodayFormatCount(appContext, "rewarded") >= runtimeMaxRewardedPerDay) {
             return setRejectReason("DAILY_CAP_REACHED", "Daily rewarded ad limit reached");
         }
         if (rewardedAd != null && isFresh(rewardedLoadedAtMs, FULLSCREEN_EXPIRATION_MS)) {
@@ -2299,6 +2425,11 @@ public final class JoyEarnAdsController {
 
     public void loadNativeAdData(@NonNull Context context, @NonNull NativeAdDataCallback callback) {
         Context appContext = context.getApplicationContext();
+        hydrateRuntimeConfigIfNeeded(appContext);
+        if (!runtimeAdsEnabled || !runtimeNativeEnabled) {
+            callback.onResult(false, null, "Native ads disabled by admin configuration");
+            return;
+        }
         if (activeNativeAd != null && isFresh(nativeLoadedAtMs, FULLSCREEN_EXPIRATION_MS)) {
             callback.onResult(true, activeNativeAd, null);
             return;
@@ -2600,6 +2731,16 @@ public final class JoyEarnAdsController {
             obj.put("lastErrorMessage", lastAdErrorMessage != null ? lastAdErrorMessage : "");
             obj.put("ssvUserIdAttached", currentUserUid != null && !currentUserUid.isEmpty());
             obj.put("ssvCallbackPath", "/api/v1/admob/ssv");
+            obj.put("runtimeAdsEnabled", runtimeAdsEnabled);
+            obj.put("runtimeBannersEnabled", runtimeBannersEnabled);
+            obj.put("runtimeNativeEnabled", runtimeNativeEnabled);
+            obj.put("runtimeInterstitialsEnabled", runtimeInterstitialsEnabled);
+            obj.put("runtimeRewardedEnabled", runtimeRewardedEnabled);
+            obj.put("runtimeBannerPosition", runtimeBannerPosition);
+            obj.put("runtimeInterstitialCooldownMs", runtimeInterstitialCooldownMs);
+            obj.put("runtimeAppOpenCooldownMs", runtimeAppOpenCooldownMs);
+            obj.put("runtimeMaxInterstitialPerDay", runtimeMaxInterstitialPerDay);
+            obj.put("runtimeMaxRewardedPerDay", runtimeMaxRewardedPerDay);
             return obj.toString();
         } catch (Exception e) {
             return "{}";

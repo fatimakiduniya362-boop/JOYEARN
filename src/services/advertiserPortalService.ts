@@ -1411,9 +1411,9 @@ export function buildOwnerReadinessChecklist(params: {
           ? 'ready'
           : 'external_action',
       detail:
-        'Main App ID ca-app-pub-8422377062060454~6528217967 configured (duplicate entries ~8374158812 and ~3121832137 blocked). 0/6 production ad units created; payment profile incomplete; app unverified/requires review; package mismatch (com.joyearn.rewards.learning vs joyearn.learner.app).',
+        'Main App ID ca-app-pub-9417570083314502~5466787236 configured with 5/6 unit slots (Banner, Native, Interstitial, Rewarded, App Open; Rewarded Interstitial unset). App status: Requires review / Limited ad serving; package mismatch flagged (com.joyearn.rewards.learning vs joyearn.learner.app).',
       actionHint:
-        'Complete AdMob payment profile, verify Play package mapping, create 6 ad units under ~6528217967, and supply them via VITE_ADMOB_* & local.properties.',
+        'Verify Play package & signing certificate, finish AdMob app verification/review, and optionally supply a Rewarded Interstitial unit ID if used.',
     },
     {
       id: 'chk_native',
@@ -1421,8 +1421,8 @@ export function buildOwnerReadinessChecklist(params: {
       title: 'AdMob Native Advanced & Feed Native Engine',
       status: PRODUCTION_ADMOB_IDS.NATIVE ? 'ready' : 'external_action',
       detail: PRODUCTION_ADMOB_IDS.NATIVE
-        ? `Native unit configured + Direct Feed Native fallback engine active (${telemetryCount} telemetry events recorded locally).`
-        : `Direct Feed Native fallback engine active (${telemetryCount} telemetry events recorded locally). Create Native AdMob unit under ~6528217967 to enable live AdMob Native.`,
+        ? `Native unit ca-app-pub-9417570083314502/8127600431 configured + Direct Feed Native fallback engine active (${telemetryCount} telemetry events recorded locally).`
+        : `Direct Feed Native fallback engine active (${telemetryCount} telemetry events recorded locally). Supply Native AdMob unit under ~5466787236 to enable live AdMob Native.`,
     },
     {
       id: 'chk_mediation',
@@ -1462,8 +1462,8 @@ export function buildOwnerReadinessChecklist(params: {
       title: 'Cloudflare Worker, SSV Webhook & app-ads.txt',
       status: params.appAdsVerified ? 'ready' : 'external_action',
       detail: params.appAdsVerified
-        ? `Verified live pub-6394573678638730 at ${PRODUCTION_APP_ADS_URL}`
-        : `Deploy latest Worker/assets so ${PRODUCTION_APP_ADS_URL} and /api/v1/ads/* routes respond live.`,
+        ? `Verified live pub-9417570083314502 at ${PRODUCTION_APP_ADS_URL}`
+        : `Deploy latest Worker/assets so ${PRODUCTION_APP_ADS_URL} serves pub-9417570083314502 and /api/v1/ads/* routes respond live.`,
       actionHint: 'Deploy Cloudflare Worker & Firebase Rules (`firestore.rules`, `storage.rules`).',
     },
   ];

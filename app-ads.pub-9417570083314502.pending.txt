@@ -1,0 +1,4 @@
+# JoyEarn Authorized Sellers for Apps (app-ads.txt)
+# STAGED PENDING OWNER CONFIRMATION & DEVELOPER WEBSITE VERIFICATION
+# Publisher ID: pub-9417570083314502
+google.com, pub-9417570083314502, DIRECT, f08c47fec0942fa0

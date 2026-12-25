@@ -24,10 +24,19 @@ if (rootEnvFile.exists()) {
     }
 }
 
-// Canonical main Android AdMob Application ID confirmed from owner dashboard ("JOY EARN LEARNER").
-// All 6 Ad Unit IDs remain intentionally empty until created inside the main app in AdMob Console.
-// Duplicate dashboard App IDs (~8374158812, ~3121832137) are explicitly blocked below.
-def canonicalMainAdmobAppId = "ca-app-pub-8422377062060454~6528217967"
+// Authorized production AdMob IDs confirmed by owner ("JOY EARN LEARNER", pub-9417570083314502).
+// REWARDED_INTERSTITIAL remains intentionally empty until owner supplies an exact unit ID.
+// Duplicate legacy dashboard App IDs (~8374158812, ~3121832137) remain explicitly blocked below.
+def canonicalMainAdmobAppId = "ca-app-pub-9417570083314502~5466787236"
+def canonicalProdUnitDefaults = [
+    ADMOB_APP_ID: canonicalMainAdmobAppId,
+    ADMOB_BANNER_UNIT_ID: "ca-app-pub-9417570083314502/6734627717",
+    ADMOB_NATIVE_UNIT_ID: "ca-app-pub-9417570083314502/8127600431",
+    ADMOB_INTERSTITIAL_UNIT_ID: "ca-app-pub-9417570083314502/3916892686",
+    ADMOB_REWARDED_UNIT_ID: "ca-app-pub-9417570083314502/1861574982",
+    ADMOB_APP_OPEN_UNIT_ID: "ca-app-pub-9417570083314502/3066845447",
+    ADMOB_REWARDED_INTERSTITIAL_UNIT_ID: ""
+]
 def duplicateDashboardAppIds = [
     "ca-app-pub-8422377062060454~8374158812",
     "ca-app-pub-8422377062060454~3121832137"
@@ -43,7 +52,7 @@ def readProp = { String key ->
         ?: System.getenv(viteKey)
         ?: rootEnvProps.getProperty(key)
         ?: rootEnvProps.getProperty(viteKey)
-        ?: (key == 'ADMOB_APP_ID' ? canonicalMainAdmobAppId : "")
+        ?: (canonicalProdUnitDefaults.containsKey(key) ? canonicalProdUnitDefaults[key] : "")
     return val.toString().trim()
 }
 
@@ -215,19 +224,22 @@ gradle.taskGraph.whenReady { taskGraph ->
             !(prodAdmobAppId ==~ appIdPattern)
         ) invalidOrMissing << "ADMOB_APP_ID"
         def unitEntries = [
-            ["ADMOB_BANNER_UNIT_ID", prodBannerUnitId],
-            ["ADMOB_NATIVE_UNIT_ID", prodNativeUnitId],
-            ["ADMOB_INTERSTITIAL_UNIT_ID", prodInterstitialUnitId],
-            ["ADMOB_REWARDED_UNIT_ID", prodRewardedUnitId],
-            ["ADMOB_REWARDED_INTERSTITIAL_UNIT_ID", prodRewardedInterstitialUnitId],
-            ["ADMOB_APP_OPEN_UNIT_ID", prodAppOpenUnitId]
+            ["ADMOB_BANNER_UNIT_ID", prodBannerUnitId, true],
+            ["ADMOB_NATIVE_UNIT_ID", prodNativeUnitId, true],
+            ["ADMOB_INTERSTITIAL_UNIT_ID", prodInterstitialUnitId, true],
+            ["ADMOB_REWARDED_UNIT_ID", prodRewardedUnitId, true],
+            ["ADMOB_APP_OPEN_UNIT_ID", prodAppOpenUnitId, true],
+            ["ADMOB_REWARDED_INTERSTITIAL_UNIT_ID", prodRewardedInterstitialUnitId, false]
         ]
         def seenUnits = [:]
         def duplicates = []
-        unitEntries.each { pair ->
-            def key = pair[0]
-            def val = pair[1]
-            if (!val || val.contains("3940256099942544") || !(val ==~ unitIdPattern)) {
+        unitEntries.each { triple ->
+            def key = triple[0]
+            def val = triple[1]
+            def required = triple[2]
+            if (!val) {
+                if (required) invalidOrMissing << key
+            } else if (val.contains("3940256099942544") || !(val ==~ unitIdPattern)) {
                 invalidOrMissing << key
             } else if (seenUnits.containsKey(val)) {
                 duplicates << "${key} == ${seenUnits[val]}"

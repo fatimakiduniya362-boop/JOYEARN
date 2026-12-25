@@ -21,9 +21,13 @@ import {
   AdTrafficClassification,
   AdUnitConfigMode,
   AppAdsTxtCheckResult,
+  BannerPosition,
+  BannerSize,
   PRODUCTION_ADMOB_SSV_CALLBACK_URL,
   PRODUCTION_APP_ADS_URL,
+  RewardedInterval,
 } from '../services/adMobService';
+import type { DynamicAdsConfig } from '../config/adsConfig';
 
 const FORMAT_LABELS: Record<AdFormat, string> = {
   banner: 'Adaptive Banner',
@@ -99,6 +103,12 @@ export const AdminAdMobAnalyticsPanel: React.FC = () => {
   const [checkingAppAds, setCheckingAppAds] = useState(false);
   const [inspectorStatus, setInspectorStatus] = useState<string | null>(null);
   const [copiedDiag, setCopiedDiag] = useState(false);
+  const [adsCfg, setAdsCfg] = useState<DynamicAdsConfig>(() => adMobManager.getConfig());
+
+  const updateAdControl = (partial: Partial<DynamicAdsConfig>) => {
+    const next = adMobManager.updateConfig(partial);
+    setAdsCfg(next);
+  };
 
   const handleRefresh = () => {
     adMobManager.initializeAdMob();
@@ -547,6 +557,395 @@ export const AdminAdMobAnalyticsPanel: React.FC = () => {
               })}
             </tbody>
           </table>
+        </div>
+      </details>
+
+      {/* AppCreator24-Style Functional Ad Controls */}
+      <details className="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5 text-[11px]">
+        <summary className="cursor-pointer font-bold text-sky-300 select-none">
+          AppCreator24-Style Ad Controls (Live Enforcement)
+        </summary>
+        <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3 text-[10.5px]">
+          {/* Global & Format Switches */}
+          <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5 space-y-2 md:col-span-2">
+            <p className="font-black text-slate-200">Global &amp; Format Controls</p>
+            <label className="flex items-center justify-between gap-2 text-slate-200 font-semibold cursor-pointer pb-1 border-b border-slate-800/80">
+              <span>Global Ads Enabled (Master Switch)</span>
+              <input
+                id="ac24-global-enabled"
+                type="checkbox"
+                checked={adsCfg.adsEnabled !== false}
+                onChange={(e) => updateAdControl({ adsEnabled: e.target.checked })}
+              />
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-1.5 pt-0.5">
+              <label className="flex items-center justify-between gap-2 text-slate-300 cursor-pointer">
+                <span>Banner Ads</span>
+                <input
+                  id="ac24-fmt-banners"
+                  type="checkbox"
+                  checked={adsCfg.bannersEnabled !== false}
+                  onChange={(e) => updateAdControl({ bannersEnabled: e.target.checked })}
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2 text-slate-300 cursor-pointer">
+                <span>Feed Native Ads</span>
+                <input
+                  id="ac24-fmt-native"
+                  type="checkbox"
+                  checked={adsCfg.feedNativeEnabled !== false}
+                  onChange={(e) => updateAdControl({ feedNativeEnabled: e.target.checked })}
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2 text-slate-300 cursor-pointer">
+                <span>Games Interstitials</span>
+                <input
+                  id="ac24-fmt-games-int"
+                  type="checkbox"
+                  checked={adsCfg.gamesInterstitialsEnabled !== false}
+                  onChange={(e) => updateAdControl({ gamesInterstitialsEnabled: e.target.checked })}
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2 text-slate-300 cursor-pointer">
+                <span>Rewarded Perks</span>
+                <input
+                  id="ac24-fmt-rewarded"
+                  type="checkbox"
+                  checked={adsCfg.rewardedPerksEnabled !== false}
+                  onChange={(e) => updateAdControl({ rewardedPerksEnabled: e.target.checked })}
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2 text-slate-300 cursor-pointer">
+                <span>Sponsored Reels</span>
+                <input
+                  id="ac24-fmt-reels"
+                  type="checkbox"
+                  checked={adsCfg.reelsSponsoredEnabled !== false}
+                  onChange={(e) => updateAdControl({ reelsSponsoredEnabled: e.target.checked })}
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2 text-slate-300 cursor-pointer">
+                <span>Sponsored Stories</span>
+                <input
+                  id="ac24-fmt-stories"
+                  type="checkbox"
+                  checked={adsCfg.storiesSponsoredEnabled !== false}
+                  onChange={(e) => updateAdControl({ storiesSponsoredEnabled: e.target.checked })}
+                />
+              </label>
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-1 text-[10px] text-slate-400">
+              <span>Rewarded Interstitial (no unit ID provided)</span>
+              <span className="font-mono text-rose-300">Disabled (Unset)</span>
+            </div>
+          </div>
+
+          {/* Banner Ads */}
+          <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5 space-y-2">
+            <p className="font-black text-slate-200">Banner Ads</p>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="ac24-banner-pos" className="text-slate-400">Position</label>
+              <select
+                id="ac24-banner-pos"
+                value={adsCfg.bannerPosition || 'bottom'}
+                onChange={(e) => updateAdControl({ bannerPosition: e.target.value as BannerPosition })}
+                className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-slate-100"
+              >
+                <option value="top">Top</option>
+                <option value="bottom">Bottom</option>
+                <option value="inactive">Inactive</option>
+              </select>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="ac24-banner-size" className="text-slate-400">Size</label>
+              <select
+                id="ac24-banner-size"
+                value={adsCfg.bannerSize || 'normal'}
+                onChange={(e) => updateAdControl({ bannerSize: e.target.value as BannerSize })}
+                className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-slate-100"
+              >
+                <option value="normal">Normal</option>
+                <option value="large">Large</option>
+              </select>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="ac24-banner-cd" className="text-slate-400">Cooldown (sec, 0–300)</label>
+              <input
+                id="ac24-banner-cd"
+                type="number"
+                min={0}
+                max={300}
+                value={adsCfg.bannerCooldownSeconds ?? 30}
+                onChange={(e) =>
+                  updateAdControl({
+                    bannerCooldownSeconds: Math.max(0, Math.min(300, Math.round(Number(e.target.value) || 0))),
+                  })
+                }
+                className="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-right text-slate-100"
+              />
+            </div>
+          </div>
+
+          {/* Native Ads */}
+          <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5 space-y-2">
+            <p className="font-black text-slate-200">Native Ad Placements (Sponsored)</p>
+            <label className="flex items-center justify-between gap-2 text-slate-300 cursor-pointer">
+              <span>User Profile</span>
+              <input
+                type="checkbox"
+                checked={adsCfg.nativeProfileEnabled !== false}
+                onChange={(e) => updateAdControl({ nativeProfileEnabled: e.target.checked })}
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 text-slate-300 cursor-pointer">
+              <span>Main Menus (Home, Tasks, Learn, Games)</span>
+              <input
+                type="checkbox"
+                checked={adsCfg.nativeMenuEnabled !== false}
+                onChange={(e) => updateAdControl({ nativeMenuEnabled: e.target.checked })}
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 text-slate-300 cursor-pointer">
+              <span>Submenus (Vlogs, Watch, Wallet, Settings)</span>
+              <input
+                type="checkbox"
+                checked={adsCfg.nativeSubmenuEnabled !== false}
+                onChange={(e) => updateAdControl({ nativeSubmenuEnabled: e.target.checked })}
+              />
+            </label>
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <label htmlFor="ac24-native-every" className="text-slate-400">Every N Feed Items (2–20)</label>
+              <input
+                id="ac24-native-every"
+                type="number"
+                min={2}
+                max={20}
+                value={adsCfg.nativeAdEveryNItems ?? 4}
+                onChange={(e) =>
+                  updateAdControl({
+                    nativeAdEveryNItems: Math.max(2, Math.min(20, Math.round(Number(e.target.value) || 4))),
+                  })
+                }
+                className="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-right text-slate-100"
+              />
+            </div>
+          </div>
+
+          {/* Interstitial Frequencies & Limits */}
+          <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5 space-y-2">
+            <p className="font-black text-slate-200">Interstitial Frequencies &amp; Caps</p>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="ac24-int-page" className="text-slate-400">Pages (2–15)</label>
+              <input
+                id="ac24-int-page"
+                type="number"
+                min={2}
+                max={15}
+                value={adsCfg.interstitialPageEveryN ?? 5}
+                onChange={(e) => updateAdControl({ interstitialPageEveryN: Number(e.target.value) })}
+                className="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-right text-slate-100"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="ac24-int-game" className="text-slate-400">Games (2–15 plays)</label>
+              <input
+                id="ac24-int-game"
+                type="number"
+                min={2}
+                max={15}
+                value={adsCfg.interstitialGameEveryN ?? 3}
+                onChange={(e) => updateAdControl({ interstitialGameEveryN: Number(e.target.value) })}
+                className="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-right text-slate-100"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="ac24-int-video" className="text-slate-400">Social Videos (2–20)</label>
+              <input
+                id="ac24-int-video"
+                type="number"
+                min={2}
+                max={20}
+                value={adsCfg.interstitialVideoEveryN ?? 5}
+                onChange={(e) => updateAdControl({ interstitialVideoEveryN: Number(e.target.value) })}
+                className="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-right text-slate-100"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex items-center gap-1.5 text-slate-400 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(adsCfg.interstitialChatEnabled)}
+                  onChange={(e) => updateAdControl({ interstitialChatEnabled: e.target.checked })}
+                />
+                <span>Chat natural breaks (2–15)</span>
+              </label>
+              <input
+                type="number"
+                min={2}
+                max={15}
+                disabled={!adsCfg.interstitialChatEnabled}
+                value={adsCfg.interstitialChatEveryN ?? 8}
+                onChange={(e) => updateAdControl({ interstitialChatEveryN: Number(e.target.value) })}
+                className="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-right text-slate-100 disabled:opacity-40"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="ac24-int-launch" className="text-slate-400">App Launch (0=off)</label>
+              <input
+                id="ac24-int-launch"
+                type="number"
+                min={0}
+                max={20}
+                value={adsCfg.interstitialAppLaunchEveryN ?? 3}
+                onChange={(e) => updateAdControl({ interstitialAppLaunchEveryN: Number(e.target.value) })}
+                className="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-right text-slate-100"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/70">
+              <label htmlFor="ac24-int-cd" className="text-slate-400">Cooldown (sec, 0–600)</label>
+              <input
+                id="ac24-int-cd"
+                type="number"
+                min={0}
+                max={600}
+                value={adsCfg.interstitialCooldownSeconds ?? 45}
+                onChange={(e) =>
+                  updateAdControl({
+                    interstitialCooldownSeconds: Math.max(0, Math.min(600, Math.round(Number(e.target.value) || 0))),
+                  })
+                }
+                className="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-right text-slate-100"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="ac24-game-int-cd" className="text-slate-400">Game Cooldown (sec, 10–600)</label>
+              <input
+                id="ac24-game-int-cd"
+                type="number"
+                min={10}
+                max={600}
+                value={adsCfg.gameInterstitialCooldownSeconds ?? 60}
+                onChange={(e) =>
+                  updateAdControl({
+                    gameInterstitialCooldownSeconds: Math.max(10, Math.min(600, Math.round(Number(e.target.value) || 60))),
+                  })
+                }
+                className="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-right text-slate-100"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="ac24-max-fs-day" className="text-slate-400">Daily Fullscreen Cap (1–100)</label>
+              <input
+                id="ac24-max-fs-day"
+                type="number"
+                min={1}
+                max={100}
+                value={adsCfg.maxFullscreenAdsPerDay ?? 30}
+                onChange={(e) =>
+                  updateAdControl({
+                    maxFullscreenAdsPerDay: Math.max(1, Math.min(100, Math.round(Number(e.target.value) || 30))),
+                  })
+                }
+                className="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-right text-slate-100"
+              />
+            </div>
+          </div>
+
+          {/* Rewarded Video & App Open */}
+          <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5 space-y-2">
+            <p className="font-black text-slate-200">Rewarded Video &amp; App Open</p>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="ac24-rew-interval" className="text-slate-400">Rewarded Interval</label>
+              <select
+                id="ac24-rew-interval"
+                value={adsCfg.rewardedInterval || 'always'}
+                onChange={(e) => updateAdControl({ rewardedInterval: e.target.value as RewardedInterval })}
+                className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-slate-100"
+              >
+                <option value="always">Always</option>
+                <option value="once">Once</option>
+                <option value="1d">Every 1 day</option>
+                <option value="3d">Every 3 days</option>
+                <option value="7d">Every 7 days</option>
+                <option value="15d">Every 15 days</option>
+                <option value="30d">Every 30 days</option>
+              </select>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="ac24-max-rew-day" className="text-slate-400">Rewarded Daily Cap (1–100)</label>
+              <input
+                id="ac24-max-rew-day"
+                type="number"
+                min={1}
+                max={100}
+                value={adsCfg.maxRewardedAdsPerDay ?? 50}
+                onChange={(e) =>
+                  updateAdControl({
+                    maxRewardedAdsPerDay: Math.max(1, Math.min(100, Math.round(Number(e.target.value) || 50))),
+                  })
+                }
+                className="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-right text-slate-100"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="ac24-rew-msg" className="text-slate-400 block">Pre-Watch Custom Message (non-cash perk)</label>
+              <input
+                id="ac24-rew-msg"
+                type="text"
+                maxLength={240}
+                placeholder="Optional note shown before watching"
+                value={adsCfg.rewardedCustomMessage || ''}
+                onChange={(e) => updateAdControl({ rewardedCustomMessage: e.target.value })}
+                className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-slate-100 placeholder:text-slate-500"
+              />
+            </div>
+            <label className="flex items-center justify-between gap-2 text-slate-300 cursor-pointer pt-1 border-t border-slate-800/70">
+              <span>App Open on First Launch</span>
+              <input
+                type="checkbox"
+                checked={Boolean(adsCfg.appOpenShowOnFirstLaunch)}
+                onChange={(e) => updateAdControl({ appOpenShowOnFirstLaunch: e.target.checked })}
+              />
+            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="ac24-ao-freq" className="text-slate-400">App Open Every N Launches</label>
+              <input
+                id="ac24-ao-freq"
+                type="number"
+                min={1}
+                max={20}
+                value={adsCfg.appOpenLaunchFrequency ?? 2}
+                onChange={(e) => updateAdControl({ appOpenLaunchFrequency: Number(e.target.value) })}
+                className="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-right text-slate-100"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="ac24-ao-cd" className="text-slate-400">App Open Cooldown (sec, 0–3600)</label>
+              <input
+                id="ac24-ao-cd"
+                type="number"
+                min={0}
+                max={3600}
+                value={adsCfg.appOpenCooldownSeconds ?? 300}
+                onChange={(e) =>
+                  updateAdControl({
+                    appOpenCooldownSeconds: Math.max(0, Math.min(3600, Math.round(Number(e.target.value) || 0))),
+                  })
+                }
+                className="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-right text-slate-100"
+              />
+            </div>
+          </div>
+        </div>
+        <div className="mt-2.5 rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-2 text-[10px] text-slate-300 space-y-1">
+          <p>
+            <strong className="text-emerald-300">Exemptions &amp; Protections (Always Enforced):</strong>{' '}
+            Owner exemption (<code>{adMobManager.isOwnerAdExempt() ? 'Active for current session' : 'Inactive'}</code>),
+            Shop Ad-Free pass exemption, zero-cash/zero-wallet reward policy, anti-duplicate nonce locking, and fullscreen anti-stacking gap are active.
+          </p>
+          <p className="text-amber-300">
+            Configured: App ID <code>ca-app-pub-9417570083314502~5466787236</code> with 5/6 unit slots (Banner, Native, Interstitial, Rewarded, App Open; Rewarded Interstitial unset &amp; disabled) and <code>app-ads.txt</code> for <code>pub-9417570083314502</code>. Live serving still depends on Google AdMob review, Play developer website verification, and deploying updated assets.
+          </p>
         </div>
       </details>
 

@@ -15,8 +15,9 @@ export const JOYEARN_FIREBASE_PROJECT_ID = 'gen-lang-client-0919717194';
 export const JOYEARN_WORKER_URL = 'https://joyearn.fatimakiduniya362.workers.dev';
 
 /**
- * Actual AdMob dashboard metadata reported by owner (romeelajutt23@gmail.com).
- * Package ID `com.joyearn.rewards.learning` is NOT modified in code without explicit authorization.
+ * Authorized production AdMob identity reported by owner dashboard ("JOY EARN LEARNER").
+ * Package ID `com.joyearn.rewards.learning` is NOT modified in code until the published Play
+ * Store package and signing keystore are verified.
  */
 export const DUPLICATE_OR_LEGACY_ADMOB_APP_IDS = [
   'ca-app-pub-8422377062060454~8374158812', // duplicate: "joyearn" (no store linked, 0 ad units)
@@ -25,27 +26,26 @@ export const DUPLICATE_OR_LEGACY_ADMOB_APP_IDS = [
 
 export const CANONICAL_ADMOB_DASHBOARD_INFO = {
   MAIN_APP_NAME: 'JOY EARN LEARNER',
-  MAIN_APP_ID: 'ca-app-pub-8422377062060454~6528217967',
-  DASHBOARD_PUBLISHER_ID: 'pub-8422377062060454',
+  MAIN_APP_ID: 'ca-app-pub-9417570083314502~5466787236',
+  DASHBOARD_PUBLISHER_ID: 'pub-9417570083314502',
   DASHBOARD_PLAY_LISTING: 'joyearn.learner.app',
   CODEBASE_PACKAGE_ID: JOYEARN_PACKAGE_NAME,
   PACKAGE_ID_MISMATCH: true,
-  APP_ADS_TXT_CURRENT_PUBLISHER_ID: 'pub-6394573678638730',
-  APP_ADS_TXT_PUBLISHER_MISMATCH: true,
+  APP_ADS_TXT_CURRENT_PUBLISHER_ID: 'pub-9417570083314502',
+  APP_ADS_TXT_PUBLISHER_MISMATCH: false,
   PAYMENT_SETUP_STATUS: 'incomplete' as const,
   APP_VERIFICATION_STATUS: 'not_verified' as const,
   APPROVAL_STATUS: 'requires_review' as const,
   AD_SERVING_STATUS: 'limited' as const,
-  ACTIVE_AD_UNITS_COUNT: 0,
+  ACTIVE_AD_UNITS_COUNT: 8,
   DUPLICATE_APP_IDS: DUPLICATE_OR_LEGACY_ADMOB_APP_IDS,
 } as const;
 
 /**
- * Centralized AdMob production configuration.
- * - Canonical main Application ID is set to `ca-app-pub-8422377062060454~6528217967`.
- * - All 6 Ad Unit IDs remain intentionally empty until created inside the main app in AdMob Console.
- * - `APP_ADS_TXT` is preserved unchanged pending owner verification of publisher ownership
- *   (`pub-6394573678638730` vs dashboard `pub-8422377062060454`).
+ * Centralized AdMob production configuration (`pub-9417570083314502`).
+ * - Exact App ID and 5 format-specific Ad Unit IDs provided by owner.
+ * - `REWARDED_INTERSTITIAL` remains intentionally empty until owner supplies its exact ID.
+ * - No obsolete IDs (`pub-6394573678638730` / `pub-8422377062060454`) are used for serving.
  */
 export const ADMOB_REQUIRED_ENV_KEYS = {
   APP_ID: 'VITE_ADMOB_APP_ID',
@@ -58,14 +58,14 @@ export const ADMOB_REQUIRED_ENV_KEYS = {
 } as const;
 
 export const PRODUCTION_ADMOB_IDS = {
-  APP_ID: 'ca-app-pub-8422377062060454~6528217967',
-  BANNER: '',
-  NATIVE: '',
-  INTERSTITIAL: '',
-  REWARDED: '',
+  APP_ID: 'ca-app-pub-9417570083314502~5466787236',
+  BANNER: 'ca-app-pub-9417570083314502/6734627717',
+  NATIVE: 'ca-app-pub-9417570083314502/8127600431',
+  INTERSTITIAL: 'ca-app-pub-9417570083314502/3916892686',
+  REWARDED: 'ca-app-pub-9417570083314502/1861574982',
   REWARDED_INTERSTITIAL: '',
-  APP_OPEN: '',
-  APP_ADS_TXT: 'google.com, pub-6394573678638730, DIRECT, f08c47fec0942fa0',
+  APP_OPEN: 'ca-app-pub-9417570083314502/3066845447',
+  APP_ADS_TXT: 'google.com, pub-9417570083314502, DIRECT, f08c47fec0942fa0',
 } as const;
 
 export const ADMOB_GOOGLE_TEST_PUBLISHER_TOKEN = '3940256099942544';

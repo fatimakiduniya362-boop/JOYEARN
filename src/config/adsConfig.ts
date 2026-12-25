@@ -21,7 +21,64 @@ export const DEFAULT_ADS_CONFIG = {
   DEFAULT_ECPM: 1.5,
   DEFAULT_DAILY_REVENUE_TARGET: 100,
   DEFAULT_ADS_PER_USER_DAY: 12,
+  // AppCreator24-style functional ad defaults
+  BANNER_POSITION: 'bottom' as BannerPosition,
+  BANNER_SIZE: 'normal' as BannerSize,
+  INTERSTITIAL_PAGE_EVERY_N: 5, // 2-15
+  INTERSTITIAL_GAME_EVERY_N: 3, // 2-15
+  INTERSTITIAL_VIDEO_EVERY_N: 5, // 2-20
+  INTERSTITIAL_CHAT_ENABLED: false,
+  INTERSTITIAL_CHAT_EVERY_N: 8, // 2-15 (natural breaks only)
+  INTERSTITIAL_APP_LAUNCH_EVERY_N: 3, // 0 = off, else every N launches
+  REWARDED_INTERVAL: 'always' as RewardedInterval,
+  APP_OPEN_SHOW_ON_FIRST_LAUNCH: false,
+  APP_OPEN_LAUNCH_FREQUENCY: 2, // Every N launches
 };
+
+export type BannerPosition = 'top' | 'bottom' | 'inactive';
+export type BannerSize = 'normal' | 'large';
+export type RewardedInterval = 'once' | 'always' | '1d' | '3d' | '7d' | '15d' | '30d';
+
+const VALID_BANNER_POSITIONS: ReadonlySet<BannerPosition> = new Set(['top', 'bottom', 'inactive']);
+const VALID_BANNER_SIZES: ReadonlySet<BannerSize> = new Set(['normal', 'large']);
+const VALID_REWARDED_INTERVALS: ReadonlySet<RewardedInterval> = new Set([
+  'once',
+  'always',
+  '1d',
+  '3d',
+  '7d',
+  '15d',
+  '30d',
+]);
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+function normalizeBannerPosition(value: unknown): BannerPosition {
+  return VALID_BANNER_POSITIONS.has(value as BannerPosition)
+    ? (value as BannerPosition)
+    : DEFAULT_ADS_CONFIG.BANNER_POSITION;
+}
+
+function normalizeBannerSize(value: unknown): BannerSize {
+  return VALID_BANNER_SIZES.has(value as BannerSize)
+    ? (value as BannerSize)
+    : DEFAULT_ADS_CONFIG.BANNER_SIZE;
+}
+
+function normalizeRewardedInterval(value: unknown): RewardedInterval {
+  return VALID_REWARDED_INTERVALS.has(value as RewardedInterval)
+    ? (value as RewardedInterval)
+    : DEFAULT_ADS_CONFIG.REWARDED_INTERVAL;
+}
+
+function normalizeRewardedMessage(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.trim().slice(0, 240);
+}
 
 export const ADS_ENABLED = DEFAULT_ADS_CONFIG.ADS_ENABLED;
 export const AD_AFTER_FEATURE = DEFAULT_ADS_CONFIG.AD_AFTER_FEATURE;
@@ -51,6 +108,22 @@ export interface DynamicAdsConfig {
   bannersEnabled?: boolean;
   gamesInterstitialsEnabled?: boolean;
   rewardedPerksEnabled?: boolean;
+  // AppCreator24-style functional controls
+  bannerPosition?: BannerPosition;
+  bannerSize?: BannerSize;
+  interstitialPageEveryN?: number;
+  interstitialGameEveryN?: number;
+  interstitialVideoEveryN?: number;
+  interstitialChatEnabled?: boolean;
+  interstitialChatEveryN?: number;
+  interstitialAppLaunchEveryN?: number;
+  nativeProfileEnabled?: boolean;
+  nativeMenuEnabled?: boolean;
+  nativeSubmenuEnabled?: boolean;
+  rewardedInterval?: RewardedInterval;
+  rewardedCustomMessage?: string;
+  appOpenShowOnFirstLaunch?: boolean;
+  appOpenLaunchFrequency?: number;
   childDirectedTreatment?: boolean;
   nonPersonalizedAdsOnly?: boolean;
   mediationEnabled?: boolean;
@@ -84,6 +157,21 @@ function buildDefaultDynamicConfig(): DynamicAdsConfig {
     bannersEnabled: true,
     gamesInterstitialsEnabled: true,
     rewardedPerksEnabled: true,
+    bannerPosition: DEFAULT_ADS_CONFIG.BANNER_POSITION,
+    bannerSize: DEFAULT_ADS_CONFIG.BANNER_SIZE,
+    interstitialPageEveryN: DEFAULT_ADS_CONFIG.INTERSTITIAL_PAGE_EVERY_N,
+    interstitialGameEveryN: DEFAULT_ADS_CONFIG.INTERSTITIAL_GAME_EVERY_N,
+    interstitialVideoEveryN: DEFAULT_ADS_CONFIG.INTERSTITIAL_VIDEO_EVERY_N,
+    interstitialChatEnabled: DEFAULT_ADS_CONFIG.INTERSTITIAL_CHAT_ENABLED,
+    interstitialChatEveryN: DEFAULT_ADS_CONFIG.INTERSTITIAL_CHAT_EVERY_N,
+    interstitialAppLaunchEveryN: DEFAULT_ADS_CONFIG.INTERSTITIAL_APP_LAUNCH_EVERY_N,
+    nativeProfileEnabled: true,
+    nativeMenuEnabled: true,
+    nativeSubmenuEnabled: true,
+    rewardedInterval: DEFAULT_ADS_CONFIG.REWARDED_INTERVAL,
+    rewardedCustomMessage: '',
+    appOpenShowOnFirstLaunch: DEFAULT_ADS_CONFIG.APP_OPEN_SHOW_ON_FIRST_LAUNCH,
+    appOpenLaunchFrequency: DEFAULT_ADS_CONFIG.APP_OPEN_LAUNCH_FREQUENCY,
     childDirectedTreatment: false,
     nonPersonalizedAdsOnly: false,
     mediationEnabled: true,
@@ -159,6 +247,21 @@ export function getDynamicAdsConfig(): DynamicAdsConfig {
         bannersEnabled: typeof parsed.bannersEnabled === 'boolean' ? parsed.bannersEnabled : true,
         gamesInterstitialsEnabled: typeof parsed.gamesInterstitialsEnabled === 'boolean' ? parsed.gamesInterstitialsEnabled : true,
         rewardedPerksEnabled: typeof parsed.rewardedPerksEnabled === 'boolean' ? parsed.rewardedPerksEnabled : true,
+        bannerPosition: normalizeBannerPosition(parsed.bannerPosition),
+        bannerSize: normalizeBannerSize(parsed.bannerSize),
+        interstitialPageEveryN: clampInt(parsed.interstitialPageEveryN, 2, 15, DEFAULT_ADS_CONFIG.INTERSTITIAL_PAGE_EVERY_N),
+        interstitialGameEveryN: clampInt(parsed.interstitialGameEveryN, 2, 15, DEFAULT_ADS_CONFIG.INTERSTITIAL_GAME_EVERY_N),
+        interstitialVideoEveryN: clampInt(parsed.interstitialVideoEveryN, 2, 20, DEFAULT_ADS_CONFIG.INTERSTITIAL_VIDEO_EVERY_N),
+        interstitialChatEnabled: typeof parsed.interstitialChatEnabled === 'boolean' ? parsed.interstitialChatEnabled : DEFAULT_ADS_CONFIG.INTERSTITIAL_CHAT_ENABLED,
+        interstitialChatEveryN: clampInt(parsed.interstitialChatEveryN, 2, 15, DEFAULT_ADS_CONFIG.INTERSTITIAL_CHAT_EVERY_N),
+        interstitialAppLaunchEveryN: clampInt(parsed.interstitialAppLaunchEveryN, 0, 20, DEFAULT_ADS_CONFIG.INTERSTITIAL_APP_LAUNCH_EVERY_N),
+        nativeProfileEnabled: typeof parsed.nativeProfileEnabled === 'boolean' ? parsed.nativeProfileEnabled : true,
+        nativeMenuEnabled: typeof parsed.nativeMenuEnabled === 'boolean' ? parsed.nativeMenuEnabled : true,
+        nativeSubmenuEnabled: typeof parsed.nativeSubmenuEnabled === 'boolean' ? parsed.nativeSubmenuEnabled : true,
+        rewardedInterval: normalizeRewardedInterval(parsed.rewardedInterval),
+        rewardedCustomMessage: normalizeRewardedMessage(parsed.rewardedCustomMessage),
+        appOpenShowOnFirstLaunch: typeof parsed.appOpenShowOnFirstLaunch === 'boolean' ? parsed.appOpenShowOnFirstLaunch : DEFAULT_ADS_CONFIG.APP_OPEN_SHOW_ON_FIRST_LAUNCH,
+        appOpenLaunchFrequency: clampInt(parsed.appOpenLaunchFrequency, 1, 20, DEFAULT_ADS_CONFIG.APP_OPEN_LAUNCH_FREQUENCY),
         childDirectedTreatment: typeof parsed.childDirectedTreatment === 'boolean' ? parsed.childDirectedTreatment : false,
         nonPersonalizedAdsOnly: typeof parsed.nonPersonalizedAdsOnly === 'boolean' ? parsed.nonPersonalizedAdsOnly : false,
         mediationEnabled: typeof parsed.mediationEnabled === 'boolean' ? parsed.mediationEnabled : true,
@@ -185,6 +288,48 @@ export function saveDynamicAdsConfig(newConfig: Partial<DynamicAdsConfig>): Dyna
   const merged: DynamicAdsConfig = {
     ...current,
     ...newConfig,
+    bannerPosition: normalizeBannerPosition(newConfig.bannerPosition ?? current.bannerPosition),
+    bannerSize: normalizeBannerSize(newConfig.bannerSize ?? current.bannerSize),
+    interstitialPageEveryN: clampInt(
+      newConfig.interstitialPageEveryN ?? current.interstitialPageEveryN,
+      2,
+      15,
+      DEFAULT_ADS_CONFIG.INTERSTITIAL_PAGE_EVERY_N
+    ),
+    interstitialGameEveryN: clampInt(
+      newConfig.interstitialGameEveryN ?? current.interstitialGameEveryN,
+      2,
+      15,
+      DEFAULT_ADS_CONFIG.INTERSTITIAL_GAME_EVERY_N
+    ),
+    interstitialVideoEveryN: clampInt(
+      newConfig.interstitialVideoEveryN ?? current.interstitialVideoEveryN,
+      2,
+      20,
+      DEFAULT_ADS_CONFIG.INTERSTITIAL_VIDEO_EVERY_N
+    ),
+    interstitialChatEveryN: clampInt(
+      newConfig.interstitialChatEveryN ?? current.interstitialChatEveryN,
+      2,
+      15,
+      DEFAULT_ADS_CONFIG.INTERSTITIAL_CHAT_EVERY_N
+    ),
+    interstitialAppLaunchEveryN: clampInt(
+      newConfig.interstitialAppLaunchEveryN ?? current.interstitialAppLaunchEveryN,
+      0,
+      20,
+      DEFAULT_ADS_CONFIG.INTERSTITIAL_APP_LAUNCH_EVERY_N
+    ),
+    rewardedInterval: normalizeRewardedInterval(newConfig.rewardedInterval ?? current.rewardedInterval),
+    rewardedCustomMessage: normalizeRewardedMessage(
+      newConfig.rewardedCustomMessage ?? current.rewardedCustomMessage
+    ),
+    appOpenLaunchFrequency: clampInt(
+      newConfig.appOpenLaunchFrequency ?? current.appOpenLaunchFrequency,
+      1,
+      20,
+      DEFAULT_ADS_CONFIG.APP_OPEN_LAUNCH_FREQUENCY
+    ),
     configVersion: ADS_CONFIG_VERSION,
   };
   try {

@@ -114,6 +114,10 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
 
   if (!isOpen || !adMobManager.getConfig().adsEnabled) return null;
 
+  const adsConfig = adMobManager.getConfig();
+  const customMessage = (adsConfig.rewardedCustomMessage || '').trim();
+  const intervalGate = adMobManager.canShowRewardedForPlacement(placement);
+
   return (
     <div className="fixed inset-0 z-100 flex items-center justify-center bg-black/90 backdrop-blur-md p-4 animate-in fade-in duration-200">
       <div className="w-full max-w-sm bg-slate-900 border-2 border-pink-400/70 rounded-3xl p-6 text-white text-center shadow-2xl space-y-5 relative">
@@ -173,6 +177,19 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
               </div>
             )}
 
+            {customMessage && (
+              <div className="p-2.5 bg-indigo-950/60 border border-indigo-500/40 rounded-xl text-[11px] text-indigo-100 text-center">
+                {customMessage}
+              </div>
+            )}
+
+            {!intervalGate.allowed && !statusMessage && (
+              <div className="p-3 bg-amber-950/60 border border-amber-600/50 rounded-xl text-[11px] text-amber-200 flex items-start gap-2 text-left">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                <span>{intervalGate.reason || 'This optional rewarded ad is currently on cooldown.'}</span>
+              </div>
+            )}
+
             {statusMessage && (
               <div className="p-3 bg-amber-950/60 border border-amber-600/50 rounded-xl text-[11px] text-amber-200 flex items-start gap-2 text-left">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
@@ -189,10 +206,10 @@ export const AdMobRewardedModal: React.FC<AdMobRewardedModalProps> = ({
               <button
                 type="button"
                 onClick={handleStartWatching}
-                disabled={isLoadingAd}
+                disabled={isLoadingAd || !intervalGate.allowed}
                 className={`w-full py-3 rounded-xl font-black text-xs shadow-lg tap-bounce flex items-center justify-center gap-2 ${
-                  isLoadingAd
-                    ? 'bg-slate-800 text-slate-300 cursor-wait'
+                  isLoadingAd || !intervalGate.allowed
+                    ? 'bg-slate-800 text-slate-400 cursor-not-allowed'
                     : 'bg-gradient-to-r from-rose-500 to-pink-500 hover:brightness-110 text-white'
                 }`}
               >

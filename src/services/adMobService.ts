@@ -31,7 +31,12 @@ import {
   getDynamicAdsConfig,
   saveDynamicAdsConfig,
   DynamicAdsConfig,
+  BannerPosition,
+  BannerSize,
+  RewardedInterval,
 } from '../config/adsConfig';
+
+export type { BannerPosition, BannerSize, RewardedInterval };
 
 import {
   PRODUCTION_ADMOB_IDS,
@@ -105,13 +110,13 @@ export function resolveDefaultAdMobIds(isProdBuild: boolean) {
 
 const DEFAULT_IDS = resolveDefaultAdMobIds(Boolean(env.PROD));
 
-export const JOYEARN_ADMOB_PUBLISHER_ID = 'pub-6394573678638730';
+export const JOYEARN_ADMOB_PUBLISHER_ID = 'pub-9417570083314502';
 export const PRODUCTION_APP_ADS_URL = 'https://joyearn.fatimakiduniya362.workers.dev/app-ads.txt';
 export const PRODUCTION_ADMOB_SSV_CALLBACK_URL = 'https://joyearn.fatimakiduniya362.workers.dev/api/v1/admob/ssv';
 export const PRODUCTION_ADMOB_SSV_VERIFY_ENDPOINT = 'https://joyearn.fatimakiduniya362.workers.dev/api/v1/admob/ssv/verify';
 
 export function normalizeAdMobPublisherId(raw?: string | null): string {
-  const fallback = 'ca-pub-6394573678638730';
+  const fallback = 'ca-pub-9417570083314502';
   const trimmed = String(raw || '').trim();
   if (!trimmed) return fallback;
   const pubMatch = trimmed.match(/(?:ca-)?pub-\d{10,20}/i);
@@ -755,6 +760,12 @@ class AdMobManager {
   private nativeMediationAdapterCount: number = 0;
   private activeUserUid: string | null = null;
   private slotHealthListeners: Set<() => void> = new Set();
+  private pageViewsSinceInterstitial: number = 0;
+  private gamePlaysSinceInterstitial: number = 0;
+  private videoViewsSinceInterstitial: number = 0;
+  private chatBreaksSinceInterstitial: number = 0;
+  private appLaunchCount: number = 0;
+  private rewardedLastShownMap: Record<string, number> = {};
 
   public subscribeSlotHealth(listener: () => void): () => void {
     this.slotHealthListeners.add(listener);
@@ -876,6 +887,17 @@ class AdMobManager {
           const parsed = JSON.parse(rawNonces);
           if (Array.isArray(parsed)) {
             parsed.forEach((n) => typeof n === 'string' && this.consumedNonces.add(n));
+          }
+        }
+        const savedLaunchCount = localStorage.getItem('joyearn_app_launch_count');
+        if (savedLaunchCount) {
+          this.appLaunchCount = Math.max(0, parseInt(savedLaunchCount, 10) || 0);
+        }
+        const rawRewardedMap = localStorage.getItem('joyearn_rewarded_last_shown_map');
+        if (rawRewardedMap) {
+          const parsedMap = JSON.parse(rawRewardedMap);
+          if (parsedMap && typeof parsedMap === 'object') {
+            this.rewardedLastShownMap = parsedMap;
           }
         }
       } catch {}
@@ -1025,6 +1047,7 @@ class AdMobManager {
     if (androidBridge) {
       this.initialized = true;
       this.sdkStatus = 'native_bridge_ready';
+      this.syncRuntimeConfigToNativeBridge(this.getConfig());
       this.syncNativeDiagnostics();
       return this.sdkStatus;
     }
@@ -2012,6 +2035,25 @@ class AdMobManager {
         message: 'Ads are currently disabled in configuration.',
       };
     }
+    if (config.rewardedPerksEnabled === false) {
+      return {
+        status: 'unavailable',
+        errorCode: 'REWARDED_DISABLED',
+        errorDomain: 'joyearn.config',
+        errorMessage: 'Rewarded video ads are currently disabled in ad settings.',
+        message: 'Rewarded video ads are currently disabled in ad settings.',
+      };
+    }
+    const intervalCheck = this.canShowRewardedForPlacement(placement);
+    if (!intervalCheck.allowed) {
+      return {
+        status: 'unavailable',
+        errorCode: 'REWARDED_INTERVAL_LOCKED',
+        errorDomain: 'joyearn.ads',
+        errorMessage: intervalCheck.reason || 'Rewarded ad interval has not elapsed yet.',
+        message: intervalCheck.reason || 'This optional rewarded ad is not available again yet.',
+      };
+    }
     if (this.sdkStatus === 'external_wrapper_managed' || isExternalAndroidWebViewWrapper()) {
       this.sdkStatus = 'external_wrapper_managed';
       return {
@@ -2022,13 +2064,22 @@ class AdMobManager {
         message: 'Rewarded video ads are managed by your app wrapper. No in-app reward is granted without verified provider completion.',
       };
     }
+    if (format === 'rewarded_interstitial' && Boolean(env.PROD) && !ADMOB_CONFIG.REWARDED_INTERSTITIAL_UNIT_ID) {
+      return {
+        status: 'unavailable',
+        errorCode: 'UNCONFIGURED_UNIT_ID',
+        errorDomain: 'joyearn.config',
+        errorMessage: 'Rewarded Interstitial is disabled because no production unit ID is configured.',
+        message: 'This ad format is currently unavailable.',
+      };
+    }
     if (!this.getNativeAndroidBridge() && Boolean(env.PROD) && !isAdMobFormatUnitConfigured(format, true)) {
       return {
         status: 'unavailable',
         errorCode: 'UNCONFIGURED_UNIT_ID',
         errorDomain: 'joyearn.config',
         errorMessage: 'Production rewarded AdMob unit ID not configured yet.',
-        message: 'Production rewarded ads are paused until new AdMob unit IDs are configured.',
+        message: 'This ad format is currently unavailable.',
       };
     }
 
@@ -2106,7 +2157,7 @@ class AdMobManager {
           if (!accepted) {
             return { status: 'duplicate_blocked', message: 'Duplicate reward claim blocked.' };
           }
-          this.recordRewardedShown();
+          this.recordRewardedShown(placement);
           this.slotHealth.rewarded.state = 'reloading';
           this.preloadAllFormats();
           safeLog('Ads', 'info', 'Verified Capacitor Rewarded Ad completion', { placement });
@@ -2220,9 +2271,9 @@ class AdMobManager {
             this.recordAdMatched(format);
             this.recordAdLoaded(format);
             if (format === 'rewarded_interstitial') {
-              this.recordRewardedInterstitialShown();
+              this.recordRewardedInterstitialShown(placement);
             } else {
-              this.recordRewardedShown();
+              this.recordRewardedShown(placement);
             }
             this.slotHealth[format] = { ...this.slotHealth[format], state: 'reloading' };
             this.preloadAllFormats();
@@ -2414,6 +2465,10 @@ class AdMobManager {
    * global Android adaptive banner while another AdBannerSlot screen remains mounted.
    */
   public registerBannerMount(token: string, placement: string): void {
+    if (!this.isBannerActive()) {
+      this.syncNativeBannerSlot(false, placement);
+      return;
+    }
     if (token) {
       this.activeBannerTokens.add(token);
     }
@@ -2434,6 +2489,9 @@ class AdMobManager {
   }
 
   public registerNativeMount(token: string, placement: string): void {
+    if (!this.isNativePlacementEnabled(placement)) {
+      return;
+    }
     if (token) {
       this.activeNativeTokens.add(token);
     }
@@ -2625,7 +2683,7 @@ class AdMobManager {
       if (/pub-0{6,}|pub-x+|3940256099942544/i.test(text)) {
         return {
           status: 'placeholder_only',
-          details: `Placeholder publisher ID found at ${targetUrl}; deploy pub-6394573678638730`,
+          details: `Placeholder publisher ID found at ${targetUrl}; deploy pub-9417570083314502`,
           checkedAt,
           targetUrl,
         };
@@ -2658,8 +2716,208 @@ class AdMobManager {
     return getDynamicAdsConfig();
   }
 
+  private syncRuntimeConfigToNativeBridge(config: DynamicAdsConfig): void {
+    const androidBridge = this.getNativeAndroidBridge();
+    if (!androidBridge || typeof androidBridge.applyRuntimeConfig !== 'function') {
+      return;
+    }
+    try {
+      androidBridge.applyRuntimeConfig(
+        JSON.stringify({
+          adsEnabled: config.adsEnabled !== false,
+          bannersEnabled: config.bannersEnabled !== false,
+          feedNativeEnabled: config.feedNativeEnabled !== false,
+          gamesInterstitialsEnabled: config.gamesInterstitialsEnabled !== false,
+          rewardedPerksEnabled: config.rewardedPerksEnabled !== false,
+          bannerPosition: config.bannerPosition || 'bottom',
+          interstitialCooldownSeconds: config.interstitialCooldownSeconds,
+          appOpenCooldownSeconds: config.appOpenCooldownSeconds,
+          maxFullscreenAdsPerDay: config.maxFullscreenAdsPerDay,
+          maxRewardedAdsPerDay: config.maxRewardedAdsPerDay,
+        })
+      );
+    } catch {}
+  }
+
   public updateConfig(partial: Partial<DynamicAdsConfig>): DynamicAdsConfig {
-    return saveDynamicAdsConfig(partial);
+    const updated = saveDynamicAdsConfig(partial);
+    this.syncRuntimeConfigToNativeBridge(updated);
+    if (!this.isBannerActive()) {
+      this.syncNativeBannerSlot(false, 'config_update');
+    }
+    return updated;
+  }
+
+  public getBannerPosition(): BannerPosition {
+    return this.getConfig().bannerPosition || 'bottom';
+  }
+
+  public getBannerSize(): BannerSize {
+    return this.getConfig().bannerSize || 'normal';
+  }
+
+  public isBannerActive(): boolean {
+    const cfg = this.getConfig();
+    return Boolean(cfg.adsEnabled && cfg.bannersEnabled !== false && cfg.bannerPosition !== 'inactive');
+  }
+
+  public isNativePlacementEnabled(placement: string): boolean {
+    const cfg = this.getConfig();
+    if (!cfg.adsEnabled || cfg.feedNativeEnabled === false) return false;
+    const p = String(placement || '').toLowerCase();
+    if (p === 'profile') return cfg.nativeProfileEnabled !== false;
+    if (p === 'home' || p === 'tasks' || p === 'learn' || p === 'games' || p === 'rewards' || p === 'menu') {
+      return cfg.nativeMenuEnabled !== false;
+    }
+    if (p === 'vlogs' || p === 'watch' || p === 'wallet' || p === 'settings' || p === 'submenu') {
+      return cfg.nativeSubmenuEnabled !== false;
+    }
+    return true;
+  }
+
+  public getRewardedIntervalMs(interval: RewardedInterval): number | null {
+    switch (interval) {
+      case '1d':
+        return 24 * 60 * 60 * 1000;
+      case '3d':
+        return 3 * 24 * 60 * 60 * 1000;
+      case '7d':
+        return 7 * 24 * 60 * 60 * 1000;
+      case '15d':
+        return 15 * 24 * 60 * 60 * 1000;
+      case '30d':
+        return 30 * 24 * 60 * 60 * 1000;
+      default:
+        return null;
+    }
+  }
+
+  public canShowRewardedForPlacement(placement: string): {
+    allowed: boolean;
+    reason?: string;
+    retryAfterMs?: number;
+  } {
+    const cfg = this.getConfig();
+    if (!cfg.adsEnabled) {
+      return { allowed: false, reason: 'Ads are currently disabled.' };
+    }
+    if (cfg.rewardedPerksEnabled === false) {
+      return { allowed: false, reason: 'Rewarded video ads are currently disabled.' };
+    }
+    const interval: RewardedInterval = cfg.rewardedInterval || 'always';
+    if (interval === 'always') return { allowed: true };
+
+    const key = placement || 'default';
+    let lastShown = this.rewardedLastShownMap[key] || 0;
+    if (!lastShown && typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('joyearn_rewarded_last_shown_map');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed[key] === 'number') {
+            lastShown = parsed[key];
+            this.rewardedLastShownMap[key] = lastShown;
+          }
+        }
+      } catch {}
+    }
+
+    if (!lastShown) return { allowed: true };
+    if (interval === 'once') {
+      return {
+        allowed: false,
+        reason: 'This optional rewarded video ad is configured to show once per placement.',
+      };
+    }
+    const intervalMs = this.getRewardedIntervalMs(interval);
+    if (!intervalMs) return { allowed: true };
+    const elapsed = Date.now() - lastShown;
+    if (elapsed < intervalMs) {
+      const remainingMs = intervalMs - elapsed;
+      const hoursLeft = Math.max(1, Math.ceil(remainingMs / (60 * 60 * 1000)));
+      return {
+        allowed: false,
+        retryAfterMs: remainingMs,
+        reason:
+          hoursLeft >= 24
+            ? `Available again in about ${Math.ceil(hoursLeft / 24)} day(s).`
+            : `Available again in about ${hoursLeft} hour(s).`,
+      };
+    }
+    return { allowed: true };
+  }
+
+  public recordAppLaunch(): number {
+    this.appLaunchCount += 1;
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('joyearn_app_launch_count', String(this.appLaunchCount));
+      } catch {}
+    }
+    return this.appLaunchCount;
+  }
+
+  public getAppLaunchCount(): number {
+    return this.appLaunchCount;
+  }
+
+  public resetFrequencyCountersForTest(): void {
+    this.pageViewsSinceInterstitial = 0;
+    this.gamePlaysSinceInterstitial = 0;
+    this.videoViewsSinceInterstitial = 0;
+    this.chatBreaksSinceInterstitial = 0;
+    this.appLaunchCount = 0;
+    this.rewardedLastShownMap = {};
+  }
+
+  public recordPageViewForInterstitial(userEmail?: string | null): boolean {
+    const cfg = this.getConfig();
+    const everyN = Math.max(2, Math.min(15, cfg.interstitialPageEveryN ?? 5));
+    this.pageViewsSinceInterstitial += 1;
+    if (this.pageViewsSinceInterstitial < everyN) return false;
+    if (!this.canShowInterstitial(userEmail)) return false;
+    this.pageViewsSinceInterstitial = 0;
+    return true;
+  }
+
+  public recordGamePlayForInterstitial(userEmail?: string | null): boolean {
+    const cfg = this.getConfig();
+    const everyN = Math.max(2, Math.min(15, cfg.interstitialGameEveryN ?? 3));
+    this.gamePlaysSinceInterstitial += 1;
+    if (this.gamePlaysSinceInterstitial < everyN) return false;
+    if (!this.canShowInterstitial(userEmail, { isGameTransition: true })) return false;
+    this.gamePlaysSinceInterstitial = 0;
+    return true;
+  }
+
+  public recordSocialVideoViewForInterstitial(userEmail?: string | null): boolean {
+    const cfg = this.getConfig();
+    const everyN = Math.max(2, Math.min(20, cfg.interstitialVideoEveryN ?? 5));
+    this.videoViewsSinceInterstitial += 1;
+    if (this.videoViewsSinceInterstitial < everyN) return false;
+    if (!this.canShowInterstitial(userEmail)) return false;
+    this.videoViewsSinceInterstitial = 0;
+    return true;
+  }
+
+  public recordChatBreakForInterstitial(userEmail?: string | null): boolean {
+    const cfg = this.getConfig();
+    if (!cfg.interstitialChatEnabled) return false;
+    const everyN = Math.max(2, Math.min(15, cfg.interstitialChatEveryN ?? 8));
+    this.chatBreaksSinceInterstitial += 1;
+    if (this.chatBreaksSinceInterstitial < everyN) return false;
+    if (!this.canShowInterstitial(userEmail)) return false;
+    this.chatBreaksSinceInterstitial = 0;
+    return true;
+  }
+
+  public canShowLaunchInterstitial(userEmail?: string | null): boolean {
+    const cfg = this.getConfig();
+    const everyN = cfg.interstitialAppLaunchEveryN ?? 3;
+    if (everyN <= 0) return false;
+    if (this.appLaunchCount <= 0) return false;
+    if (this.appLaunchCount % everyN !== 0) return false;
+    return this.canShowInterstitial(userEmail);
   }
 
   private getTodayDateStr(): string {
@@ -2965,6 +3223,14 @@ class AdMobManager {
     if (!config.adsEnabled) return false;
     if (this.isOwnerAdExempt(userEmail)) return false;
     if (this.isAdShowing || this.isWorkflowBusy()) return false;
+    if (this.appLaunchCount === 1 && config.appOpenShowOnFirstLaunch === false) {
+      return false;
+    }
+    if (this.appLaunchCount > 1) {
+      const freq = Math.max(1, config.appOpenLaunchFrequency ?? 2);
+      const offset = config.appOpenShowOnFirstLaunch ? this.appLaunchCount - 1 : this.appLaunchCount;
+      if (offset % freq !== 0) return false;
+    }
     const now = Date.now();
     const cooldownMs =
       typeof config.appOpenCooldownSeconds === 'number'
@@ -2990,21 +3256,43 @@ class AdMobManager {
     this.recordImpression('interstitial');
   }
 
-  public recordRewardedShown(): void {
+  public recordRewardedShown(placement?: string): void {
     const now = Date.now();
     // Voluntary Rewarded Ads update anti-stacking timestamp ONLY (never trigger interstitial cooldown!)
     this.lastFullscreenTimestamp = now;
+    if (placement) {
+      this.rewardedLastShownMap[placement] = now;
+    }
     if (typeof window !== 'undefined') {
       localStorage.setItem('joyearn_last_fullscreen_ad_time', String(now));
+      if (placement) {
+        try {
+          localStorage.setItem(
+            'joyearn_rewarded_last_shown_map',
+            JSON.stringify(this.rewardedLastShownMap)
+          );
+        } catch {}
+      }
     }
     this.recordImpression('rewarded');
   }
 
-  public recordRewardedInterstitialShown(): void {
+  public recordRewardedInterstitialShown(placement?: string): void {
     const now = Date.now();
     this.lastFullscreenTimestamp = now;
+    if (placement) {
+      this.rewardedLastShownMap[placement] = now;
+    }
     if (typeof window !== 'undefined') {
       localStorage.setItem('joyearn_last_fullscreen_ad_time', String(now));
+      if (placement) {
+        try {
+          localStorage.setItem(
+            'joyearn_rewarded_last_shown_map',
+            JSON.stringify(this.rewardedLastShownMap)
+          );
+        } catch {}
+      }
     }
     this.recordImpression('rewarded_interstitial');
   }

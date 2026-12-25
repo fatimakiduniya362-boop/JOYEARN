@@ -210,7 +210,7 @@ async function runUltimateProductionRepairTests() {
     assert.equal(releaseSection.includes('testAdmobAppId'), false);
 
     const appAdsTxt = read('public/app-ads.txt');
-    assert.ok(appAdsTxt.includes('google.com, pub-6394573678638730, DIRECT, f08c47fec0942fa0'));
+    assert.ok(appAdsTxt.includes('google.com, pub-9417570083314502, DIRECT, f08c47fec0942fa0'));
 
     const learnModalSrc = read('src/components/LearnModal.tsx');
     assert.ok(learnModalSrc.includes('userUid || adMobManager.getActiveUserUid()'));
@@ -405,12 +405,17 @@ async function runUltimateProductionRepairTests() {
     assert.equal(prodAuditRows.length, 7);
     const appIdRow = prodAuditRows.find((r) => r.key === 'ADMOB_APP_ID');
     assert.ok(appIdRow && appIdRow.isProductionConfigured && !appIdRow.isTestId);
-    assert.equal(appIdRow.fullUnitId, 'ca-app-pub-8422377062060454~6528217967');
+    assert.equal(appIdRow.fullUnitId, 'ca-app-pub-9417570083314502~5466787236');
     const unitRows = prodAuditRows.filter((r) => r.key !== 'ADMOB_APP_ID');
     assert.equal(unitRows.length, 6);
+    const configuredUnitRows = unitRows.filter((r) => r.isProductionConfigured);
+    const unsetUnitRows = unitRows.filter((r) => !r.isProductionConfigured);
+    assert.equal(configuredUnitRows.length, 5);
+    assert.equal(unsetUnitRows.length, 1);
+    assert.equal(unsetUnitRows[0].key, 'REWARDED_INTERSTITIAL_UNIT_ID');
     assert.ok(
-      unitRows.every((r) => !r.isProductionConfigured && !r.isTestId && r.duplicateWithKeys.length === 0),
-      'Production ad unit defaults must stay empty (gated) and never fall back to old or Google test IDs'
+      unitRows.every((r) => !r.isTestId && r.duplicateWithKeys.length === 0),
+      'Production ad unit defaults must never fall back to Google test IDs or duplicate IDs'
     );
 
     const testDefaults = resolveDefaultAdMobIds(false);

@@ -45,7 +45,7 @@ async function runTests() {
   const { saveDynamicAdsConfig } = await import('../src/config/adsConfig');
 
   // 1. validateAdUnitFormat, duplicate detection, missing production keys & getAdUnitAuditRows
-  assert.equal(JOYEARN_ADMOB_PUBLISHER_ID, 'pub-6394573678638730');
+  assert.equal(JOYEARN_ADMOB_PUBLISHER_ID, 'pub-9417570083314502');
   assert.equal(validateAdUnitFormat('app_id', 'ca-app-pub-3940256099942544~3347511713'), true);
   assert.equal(validateAdUnitFormat('app_id', 'ca-app-pub-1234567890123456/1234567890'), false);
   assert.equal(validateAdUnitFormat('unit_id', 'ca-app-pub-3940256099942544/6300978111'), true);
@@ -329,7 +329,7 @@ async function runTests() {
   // 7. app-ads.txt, Gradle release duplicate/regex guards & complete placement wiring
   const appAdsTxt = fs.readFileSync(path.join(root, 'public/app-ads.txt'), 'utf8');
   assert.ok(
-    appAdsTxt.includes('google.com, pub-6394573678638730, DIRECT, f08c47fec0942fa0'),
+    appAdsTxt.includes('google.com, pub-9417570083314502, DIRECT, f08c47fec0942fa0'),
     'public/app-ads.txt must contain real JoyEarn authorized seller entry'
   );
   assert.ok(

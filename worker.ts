@@ -10,7 +10,7 @@
  * 2. `POST /api/v1/admob/ssv/verify` & `GET /api/v1/admob/ssv/status`: Authenticated
  *    SSV verification lookup guarded by Firebase ID Token RS256 JWK verification.
  * 3. `GET /app-ads.txt` & all SPA static routes: Delegates to Cloudflare Static Assets
- *    (`env.ASSETS`) with guaranteed fallback for `pub-6394573678638730`.
+ *    (`env.ASSETS`) with guaranteed fallback for `pub-9417570083314502`.
  */
 
 import {
@@ -790,7 +790,7 @@ export async function handleAdMobWorkerRequest(
   if (env.ASSETS) {
     const assetResponse = await env.ASSETS.fetch(request);
     if (url.pathname === '/app-ads.txt' && !assetResponse.ok) {
-      return new Response('google.com, pub-6394573678638730, DIRECT, f08c47fec0942fa0\n', {
+      return new Response('google.com, pub-9417570083314502, DIRECT, f08c47fec0942fa0\n', {
         status: 200,
         headers: {
           'Content-Type': 'text/plain; charset=utf-8',
@@ -814,7 +814,7 @@ export async function handleAdMobWorkerRequest(
   }
 
   if (url.pathname === '/app-ads.txt') {
-    return new Response('google.com, pub-6394573678638730, DIRECT, f08c47fec0942fa0\n', {
+    return new Response('google.com, pub-9417570083314502, DIRECT, f08c47fec0942fa0\n', {
       status: 200,
       headers: {
         'Content-Type': 'text/plain; charset=utf-8',

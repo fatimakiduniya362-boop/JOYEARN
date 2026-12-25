@@ -45,6 +45,13 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
   );
 
   const config = adMobManager.getConfig();
+  const isSlotEnabled =
+    variant === 'native_card'
+      ? adMobManager.isNativePlacementEnabled(placement)
+      : adMobManager.isBannerActive();
+  const bannerPosition = adMobManager.getBannerPosition();
+  const bannerSize = adMobManager.getBannerSize();
+  const bannerMinHeightClass = bannerSize === 'large' ? 'min-h-[100px]' : 'min-h-[56px]';
   const isExempt = adMobManager.isOwnerAdExempt(userEmail) || hasAdFree;
   const sdkStatus = adMobManager.getSdkStatus();
   const format = variant === 'native_card' ? 'native' : 'banner';
@@ -72,7 +79,7 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
     let cancelled = false;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     hadNativeAssetRef.current = false;
-    if (!config.adsEnabled || isExempt || sdkStatus === 'offline') {
+    if (!config.adsEnabled || !isSlotEnabled || isExempt || sdkStatus === 'offline') {
       pushedRef.current = false;
       setNativeAsset(null);
       if (variant === 'adaptive_banner') {
@@ -220,9 +227,9 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
         }
       }
     };
-  }, [config.adsEnabled, isExempt, sdkStatus, format, variant, placement, bannerToken, adsenseSlotId]);
+  }, [config.adsEnabled, isSlotEnabled, isExempt, sdkStatus, format, variant, placement, bannerToken, adsenseSlotId]);
 
-  if (!config.adsEnabled || isExempt || sdkStatus === 'offline' || sdkStatus === 'external_wrapper_managed') {
+  if (!config.adsEnabled || !isSlotEnabled || isExempt || sdkStatus === 'offline' || sdkStatus === 'external_wrapper_managed') {
     return null;
   }
 
@@ -256,7 +263,9 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
         aria-hidden="true"
         data-ad-placement={placement}
         data-ad-format={format}
-        className="w-full min-h-[56px]"
+        data-banner-position={bannerPosition}
+        data-banner-size={bannerSize}
+        className={`w-full ${bannerMinHeightClass}`}
       />
     );
   }
@@ -271,9 +280,11 @@ export const AdBannerSlot: React.FC<AdBannerSlotProps> = ({
       aria-label={seniorMode ? 'اشتہار' : 'Advertisement'}
       data-ad-placement={placement}
       data-ad-format={format}
+      data-banner-position={variant === 'adaptive_banner' ? bannerPosition : undefined}
+      data-banner-size={variant === 'adaptive_banner' ? bannerSize : undefined}
       className="relative z-10 w-full max-w-lg mx-auto px-4 py-1.5 overflow-hidden"
     >
-      <div className="w-full min-h-[56px] bg-slate-100/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 shadow-xs">
+      <div className={`w-full ${variant === 'adaptive_banner' ? bannerMinHeightClass : 'min-h-[56px]'} bg-slate-100/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 shadow-xs`}>
         <div className="flex items-center justify-between gap-2 mb-1">
           <span className="px-1.5 py-0.5 bg-amber-400 text-slate-950 font-black text-[9px] rounded uppercase tracking-wider">
             Ad

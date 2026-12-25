@@ -107,7 +107,7 @@ async function runLaunch403RepairTests() {
       {}
     );
     assert.equal(appAds.status, 200);
-    assert.ok((await appAds.text()).includes('pub-6394573678638730'));
+    assert.ok((await appAds.text()).includes('pub-9417570083314502'));
 
     const wranglerCfg = JSON.parse(read('wrangler.jsonc'));
     assert.deepEqual(
