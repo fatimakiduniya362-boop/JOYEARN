@@ -57,6 +57,8 @@ import {
   reportVlog,
   toggleVlogLike,
   fetchVlogLikeCounts,
+  syncSavedItemsFromServer,
+  toggleSavedItemOnServer,
   getVlogComments,
   addVlogComment,
   deleteVlogComment,
@@ -653,8 +655,38 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   };
   const [savedIds, setSavedIds] = useState<string[]>(() => readSavedPlaylistIds(savedPlaylistStorageKey));
   useEffect(() => {
-    setSavedIds(readSavedPlaylistIds(savedPlaylistStorageKey));
-  }, [savedPlaylistStorageKey]);
+    let active = true;
+    const uid = currentUser?.uid || null;
+    let localIds = readSavedPlaylistIds(savedPlaylistStorageKey);
+
+    // Non-destructively carry over legacy un-scoped playlist entries to the first authenticated
+    // account on this device only, keeping the legacy key untouched and never exposing it to a 2nd account.
+    if (uid) {
+      try {
+        const claimedKey = `${SAVED_PLAYLIST_KEY}_legacy_claimed_by`;
+        const claimedBy = localStorage.getItem(claimedKey);
+        if (!claimedBy) {
+          const legacyIds = readSavedPlaylistIds(SAVED_PLAYLIST_KEY);
+          if (legacyIds.length > 0) {
+            localIds = Array.from(new Set([...localIds, ...legacyIds]));
+            localStorage.setItem(savedPlaylistStorageKey, JSON.stringify(localIds));
+            localStorage.setItem(claimedKey, uid);
+          }
+        }
+      } catch {}
+    }
+
+    setSavedIds(localIds);
+
+    if (uid) {
+      void syncSavedItemsFromServer('playlist', uid, localIds).then((synced) => {
+        if (active) setSavedIds(synced);
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [savedPlaylistStorageKey, currentUser?.uid]);
   const [likedIds, setLikedIds] = useState<string[]>([]);
   const [catalogLikeCounts, setCatalogLikeCounts] = useState<Record<string, number>>({});
   const likingIdsRef = useRef<Set<string>>(new Set());
@@ -1304,16 +1336,26 @@ export const WatchPage: React.FC<WatchPageProps> = ({
   const toggleSavePlaylist = (video: WatchFeedVideo) => {
     soundService.playClick();
     light();
+    const exists = savedIds.includes(video.id);
+    const nextSaved = !exists;
     setSavedIds((prev) => {
-      const exists = prev.includes(video.id);
-      const next = exists ? prev.filter((id) => id !== video.id) : [...prev, video.id];
+      const next = nextSaved
+        ? Array.from(new Set([video.id, ...prev]))
+        : prev.filter((id) => id !== video.id);
       try {
         localStorage.setItem(savedPlaylistStorageKey, JSON.stringify(next));
       } catch {}
-      showToast(exists ? 'Removed from your playlist' : 'Saved to your playlist');
       return next;
     });
+    showToast(exists ? 'Removed from your playlist' : 'Saved to your playlist');
     setOpenMenuVideoId(null);
+    if (currentUser?.uid) {
+      void toggleSavedItemOnServer(video.id, 'playlist', nextSaved, currentUser.uid).then((res) => {
+        if (res?.savedIds) {
+          setSavedIds(res.savedIds);
+        }
+      });
+    }
   };
 
   const toggleLikeVideo = async (video: WatchFeedVideo) => {

@@ -1069,6 +1069,39 @@ export async function dispatchCloudflareSocialApi(params: {
     return json({ likedIds, counts }, 200, corsHeaders);
   }
 
+  // Private owner-only Saved Posts & Favorites list (must sit BEFORE vlogGetMatch)
+  if (pathname === '/api/v1/vlogs/saved' && method === 'GET') {
+    const caller = await resolveCfCaller(request, env);
+    if (!caller) {
+      return json({ error: 'Valid signed JoyEarn session required.' }, 401, corsHeaders);
+    }
+    const rawCol = String(url.searchParams.get('collection') || 'saved').trim();
+    if (rawCol !== 'saved' && rawCol !== 'playlist') {
+      return json({ error: 'Invalid collection.' }, 400, corsHeaders);
+    }
+    const collection: 'saved' | 'playlist' = rawCol;
+    try {
+      const savedRes = await db
+        .prepare(
+          'SELECT post_id FROM saved_posts WHERE uid = ? AND collection = ? ORDER BY created_at DESC LIMIT 500'
+        )
+        .bind(caller.uid, collection)
+        .all<{ post_id: string }>();
+      const savedIds = (savedRes.results || []).map((r) => String(r.post_id));
+      return json(
+        { savedIds, collection },
+        200,
+        { ...corsHeaders, 'Cache-Control': 'private, no-store' }
+      );
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (/no such table/i.test(msg)) {
+        return json({ error: 'Saved items sync is temporarily unavailable.' }, 503, corsHeaders);
+      }
+      throw err;
+    }
+  }
+
   const vlogGetMatch = pathname.match(/^\/api\/v1\/vlogs\/([A-Za-z0-9_-]{4,120})$/);
   if (vlogGetMatch && method === 'GET') {
     const postId = vlogGetMatch[1];
@@ -1251,6 +1284,58 @@ export async function dispatchCloudflareSocialApi(params: {
     return json({ error: 'Valid signed JoyEarn session required.' }, 401, corsHeaders);
   }
   await ensureUserRow(db, caller.uid, caller.name, caller.photoURL, caller.isGuest);
+
+  // Merge legacy/local saved items non-destructively into the caller's private account list
+  if (pathname === '/api/v1/vlogs/saved/sync' && method === 'POST') {
+    let body: any = {};
+    try { body = await request.json(); } catch { return json({ error: 'Invalid JSON.' }, 400, corsHeaders); }
+    const rawCol = body.collection === undefined ? 'saved' : String(body.collection).trim();
+    if (rawCol !== 'saved' && rawCol !== 'playlist') {
+      return json({ error: 'Invalid collection.' }, 400, corsHeaders);
+    }
+    const collection: 'saved' | 'playlist' = rawCol;
+    const rawIds = Array.isArray(body.ids) ? body.ids : [];
+    const validIds = Array.from(
+      new Set(
+        rawIds
+          .filter((v: unknown): v is string => typeof v === 'string')
+          .map((s: string) => s.trim())
+          .filter((s: string) => /^[A-Za-z0-9_-]{1,120}$/.test(s))
+      )
+    ).slice(0, 200);
+
+    try {
+      const baseMs = Date.now();
+      for (let i = 0; i < validIds.length; i++) {
+        // Slightly offset timestamps so input order stays deterministic on DESC reads
+        const createdAt = new Date(baseMs - i).toISOString();
+        await db
+          .prepare(
+            'INSERT OR IGNORE INTO saved_posts (uid, post_id, collection, created_at) VALUES (?, ?, ?, ?)'
+          )
+          .bind(caller.uid, validIds[i], collection, createdAt)
+          .run();
+      }
+      const savedRes = await db
+        .prepare(
+          'SELECT post_id FROM saved_posts WHERE uid = ? AND collection = ? ORDER BY created_at DESC LIMIT 500'
+        )
+        .bind(caller.uid, collection)
+        .all<{ post_id: string }>();
+      const savedIds = (savedRes.results || []).map((r) => String(r.post_id));
+      return json(
+        { savedIds, collection },
+        200,
+        { ...corsHeaders, 'Cache-Control': 'private, no-store' }
+      );
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (/no such table/i.test(msg)) {
+        return json({ error: 'Saved items sync is temporarily unavailable.' }, 503, corsHeaders);
+      }
+      throw err;
+    }
+  }
 
   // Profile update (/api/v1/channels/me or own /api/v1/channels/:uid)
   const channelUpdateMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)$/);
@@ -1834,6 +1919,79 @@ export async function dispatchCloudflareSocialApi(params: {
     const exactCount = Number(cntRow?.cnt || 0);
     await db.prepare('UPDATE posts SET like_count = ? WHERE id = ?').bind(exactCount, postId).run();
     return json({ liked, likeCount: exactCount }, 200, corsHeaders);
+  }
+
+  // Save / Unsave Post or Watch item — Strictly private to caller.uid (never touches likes or notifications)
+  const saveMatch = pathname.match(/^\/api\/v1\/vlogs\/([A-Za-z0-9_-]{1,120})\/save$/);
+  if (saveMatch && method === 'POST') {
+    const postId = saveMatch[1];
+    let body: any = {};
+    try {
+      const text = await request.text();
+      if (text.trim()) body = JSON.parse(text);
+    } catch {
+      return json({ error: 'Invalid JSON.' }, 400, corsHeaders);
+    }
+    const rawCol = body.collection === undefined ? 'saved' : String(body.collection).trim();
+    if (rawCol !== 'saved' && rawCol !== 'playlist') {
+      return json({ error: 'Invalid collection.' }, 400, corsHeaders);
+    }
+    const collection: 'saved' | 'playlist' = rawCol;
+    const desiredSaved = typeof body.saved === 'boolean' ? body.saved : undefined;
+
+    try {
+      let saved: boolean;
+      if (desiredSaved === true) {
+        await db
+          .prepare(
+            'INSERT OR IGNORE INTO saved_posts (uid, post_id, collection, created_at) VALUES (?, ?, ?, ?)'
+          )
+          .bind(caller.uid, postId, collection, new Date().toISOString())
+          .run();
+        saved = true;
+      } else if (desiredSaved === false) {
+        await db
+          .prepare('DELETE FROM saved_posts WHERE uid = ? AND post_id = ? AND collection = ?')
+          .bind(caller.uid, postId, collection)
+          .run();
+        saved = false;
+      } else {
+        const delRes = await db
+          .prepare('DELETE FROM saved_posts WHERE uid = ? AND post_id = ? AND collection = ?')
+          .bind(caller.uid, postId, collection)
+          .run();
+        if (Number(delRes.meta?.changes || 0) > 0) {
+          saved = false;
+        } else {
+          await db
+            .prepare(
+              'INSERT OR IGNORE INTO saved_posts (uid, post_id, collection, created_at) VALUES (?, ?, ?, ?)'
+            )
+            .bind(caller.uid, postId, collection, new Date().toISOString())
+            .run();
+          saved = true;
+        }
+      }
+
+      const savedRes = await db
+        .prepare(
+          'SELECT post_id FROM saved_posts WHERE uid = ? AND collection = ? ORDER BY created_at DESC LIMIT 500'
+        )
+        .bind(caller.uid, collection)
+        .all<{ post_id: string }>();
+      const savedIds = (savedRes.results || []).map((r) => String(r.post_id));
+      return json(
+        { saved, savedIds, collection },
+        200,
+        { ...corsHeaders, 'Cache-Control': 'private, no-store' }
+      );
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (/no such table/i.test(msg)) {
+        return json({ error: 'Saved items sync is temporarily unavailable.' }, 503, corsHeaders);
+      }
+      throw err;
+    }
   }
 
   // Create Comment / Reply (duplicate-submission guard + exact COUNT(*))

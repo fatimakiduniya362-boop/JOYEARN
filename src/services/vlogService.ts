@@ -2050,6 +2050,116 @@ export function toggleReelSave(vlogId: string, uid?: string | null): boolean {
   return nextSaved;
 }
 
+export type SavedCollection = 'saved' | 'playlist';
+const SAVED_PLAYLIST_STORAGE_PREFIX = 'joyearn_saved_vlogs_playlist_';
+const SAVED_SYNC_MIGRATED_PREFIX = 'joyearn_saved_migrated_';
+
+function getSavedStorageKey(collection: SavedCollection, uid: string): string {
+  return collection === 'playlist'
+    ? `${SAVED_PLAYLIST_STORAGE_PREFIX}${uid}`
+    : `${SAVED_REELS_PREFIX}${uid}`;
+}
+
+function getSavedMigratedKey(collection: SavedCollection, uid: string): string {
+  return `${SAVED_SYNC_MIGRATED_PREFIX}${collection}_${uid}`;
+}
+
+/**
+ * Loads the signed-in account's private saved list from the backend.
+ * On the first sync for an account with pre-existing local entries, non-destructively
+ * merges those local entries via POST /api/v1/vlogs/saved/sync so nothing is lost.
+ * On subsequent syncs, reads server state via GET so cross-device unsaves stay accurate.
+ */
+export async function syncSavedItemsFromServer(
+  collection: SavedCollection,
+  uid?: string | null,
+  localFallbackIds: string[] = []
+): Promise<string[]> {
+  const safeLocal = Array.from(
+    new Set(localFallbackIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))
+  );
+  if (!uid || uid === 'guest') {
+    return safeLocal;
+  }
+
+  const migratedKey = getSavedMigratedKey(collection, uid);
+  const storageKey = getSavedStorageKey(collection, uid);
+  let alreadyMigrated = false;
+  if (typeof window !== 'undefined') {
+    try {
+      alreadyMigrated = localStorage.getItem(migratedKey) === '1';
+    } catch {}
+  }
+
+  const shouldMergeLocal = !alreadyMigrated && safeLocal.length > 0;
+  const serverRes = shouldMergeLocal
+    ? await apiFetch<{ savedIds: string[]; collection: SavedCollection }>(
+        '/api/v1/vlogs/saved/sync',
+        {
+          method: 'POST',
+          requireAuth: true,
+          body: JSON.stringify({ collection, ids: safeLocal.slice(0, 200) }),
+        }
+      )
+    : await apiFetch<{ savedIds: string[]; collection: SavedCollection }>(
+        `/api/v1/vlogs/saved?collection=${encodeURIComponent(collection)}`,
+        {
+          method: 'GET',
+          requireAuth: true,
+        }
+      );
+
+  if (serverRes.ok && serverRes.data && Array.isArray(serverRes.data.savedIds)) {
+    const serverIds = serverRes.data.savedIds.filter(
+      (id): id is string => typeof id === 'string' && id.trim().length > 0
+    );
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(serverIds));
+        localStorage.setItem(migratedKey, '1');
+      } catch {}
+    }
+    return serverIds;
+  }
+
+  return safeLocal;
+}
+
+/**
+ * Persists a private save/unsave action for the signed-in account.
+ * Silently returns null if offline or unavailable so local UX remains smooth.
+ */
+export async function toggleSavedItemOnServer(
+  postId: string,
+  collection: SavedCollection,
+  desiredSaved: boolean,
+  uid?: string | null
+): Promise<{ saved: boolean; savedIds: string[] } | null> {
+  if (!uid || uid === 'guest' || !postId) return null;
+  const serverRes = await apiFetch<{ saved: boolean; savedIds: string[]; collection: SavedCollection }>(
+    `/api/v1/vlogs/${encodeURIComponent(postId)}/save`,
+    {
+      method: 'POST',
+      requireAuth: true,
+      body: JSON.stringify({ collection, saved: desiredSaved }),
+    }
+  );
+
+  if (serverRes.ok && serverRes.data && Array.isArray(serverRes.data.savedIds)) {
+    const confirmedIds = serverRes.data.savedIds.filter(
+      (id): id is string => typeof id === 'string' && id.trim().length > 0
+    );
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(getSavedStorageKey(collection, uid), JSON.stringify(confirmedIds));
+      } catch {}
+    }
+    return { saved: Boolean(serverRes.data.saved), savedIds: confirmedIds };
+  }
+
+  return null;
+}
+
 const inFlightCommentKeys = new Set<string>();
 
 /**

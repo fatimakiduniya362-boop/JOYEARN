@@ -39,6 +39,8 @@ import {
   fetchVlogLikeCounts,
   getSavedReelIds,
   toggleReelSave,
+  syncSavedItemsFromServer,
+  toggleSavedItemOnServer,
   getVlogComments,
   addVlogComment,
   deleteVlogComment,
@@ -150,10 +152,21 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
 
   // Sync user engagement states when account changes
   useEffect(() => {
+    let active = true;
+    const localSaved = getSavedReelIds(uid);
     setLikedIds([]);
-    setSavedIds(getSavedReelIds(uid));
+    setSavedIds(localSaved);
     setRewardedTodayIds(getReelsRewardedToday(uid));
     setFollowedCreators(getFollowedCreators(uid));
+
+    if (uid && uid !== 'guest') {
+      void syncSavedItemsFromServer('saved', uid, localSaved).then((synced) => {
+        if (active) setSavedIds(synced);
+      });
+    }
+    return () => {
+      active = false;
+    };
   }, [uid]);
 
   // Seed initial like counts, comment counts, and privacy map from real post payload
@@ -469,6 +482,13 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
         ? seniorMode ? 'ریل محفوظ ہوگئی' : 'Saved to your Reels'
         : seniorMode ? 'محفوظ فہرست سے ہٹایا گیا' : 'Removed from Saved Reels'
     );
+    if (uid && uid !== 'guest') {
+      void toggleSavedItemOnServer(reel.id, 'saved', saved, uid).then((res) => {
+        if (res?.savedIds) {
+          setSavedIds(res.savedIds);
+        }
+      });
+    }
   };
 
   const handleShareReel = async (reel: VlogItem) => {

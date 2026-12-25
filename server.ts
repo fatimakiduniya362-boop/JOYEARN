@@ -1924,6 +1924,24 @@ export async function createJoyEarnServer(options?: {
     res.json({ likedIds, counts });
   });
 
+  app.get('/api/v1/vlogs/saved', apiRateLimiter(120, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const rawCol = String(req.query.collection || 'saved').trim();
+    if (rawCol !== 'saved' && rawCol !== 'playlist') {
+      return res.status(400).json({ error: 'Invalid collection.' });
+    }
+    const collection: 'saved' | 'playlist' = rawCol;
+    const allSaved = store.readCollection<Record<string, { saved?: string[]; playlist?: string[] }>>(
+      'savedPosts',
+      {}
+    );
+    const savedIds = Array.isArray(allSaved[caller.uid]?.[collection])
+      ? allSaved[caller.uid][collection]!
+      : [];
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ savedIds, collection });
+  });
+
   app.get('/api/v1/vlogs/:vlogId', apiRateLimiter(120, 60_000), async (req, res) => {
     const caller = await resolveCaller(req);
     const { vlogId } = req.params;
@@ -2342,6 +2360,69 @@ export async function createJoyEarnServer(options?: {
   // ============================================================================
   // SOCIAL: LIKES, COMMENTS, NESTED REPLIES, @MENTIONS, NOTIFICATIONS
   // ============================================================================
+
+  app.post('/api/v1/vlogs/saved/sync', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const rawCol = req.body?.collection === undefined ? 'saved' : String(req.body.collection).trim();
+    if (rawCol !== 'saved' && rawCol !== 'playlist') {
+      return res.status(400).json({ error: 'Invalid collection.' });
+    }
+    const collection: 'saved' | 'playlist' = rawCol;
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const validIds = Array.from(
+      new Set(
+        rawIds
+          .filter((v: unknown): v is string => typeof v === 'string')
+          .map((s: string) => s.trim())
+          .filter((s: string) => /^[A-Za-z0-9_-]{1,120}$/.test(s))
+      )
+    ).slice(0, 200);
+
+    const allSaved = store.readCollection<Record<string, { saved?: string[]; playlist?: string[] }>>(
+      'savedPosts',
+      {}
+    );
+    const userEntry = allSaved[caller.uid] || {};
+    const existing = Array.isArray(userEntry[collection]) ? userEntry[collection]! : [];
+    const merged = Array.from(new Set([...validIds, ...existing])).slice(0, 500);
+    allSaved[caller.uid] = { ...userEntry, [collection]: merged };
+    store.writeCollection('savedPosts', allSaved);
+
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ savedIds: merged, collection });
+  });
+
+  app.post('/api/v1/vlogs/:vlogId/save', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
+    const caller = getCaller(req)!;
+    const { vlogId } = req.params;
+    if (!/^[A-Za-z0-9_-]{1,120}$/.test(vlogId)) {
+      return res.status(400).json({ error: 'Invalid post ID.' });
+    }
+    const rawCol = req.body?.collection === undefined ? 'saved' : String(req.body.collection).trim();
+    if (rawCol !== 'saved' && rawCol !== 'playlist') {
+      return res.status(400).json({ error: 'Invalid collection.' });
+    }
+    const collection: 'saved' | 'playlist' = rawCol;
+    const desiredSaved = typeof req.body?.saved === 'boolean' ? req.body.saved : undefined;
+
+    const allSaved = store.readCollection<Record<string, { saved?: string[]; playlist?: string[] }>>(
+      'savedPosts',
+      {}
+    );
+    const userEntry = allSaved[caller.uid] || {};
+    const existing = Array.isArray(userEntry[collection]) ? userEntry[collection]! : [];
+    const currentlySaved = existing.includes(vlogId);
+    const nextSaved = desiredSaved !== undefined ? desiredSaved : !currentlySaved;
+    const nextIds = nextSaved
+      ? [vlogId, ...existing.filter((id) => id !== vlogId)].slice(0, 500)
+      : existing.filter((id) => id !== vlogId);
+
+    allSaved[caller.uid] = { ...userEntry, [collection]: nextIds };
+    store.writeCollection('savedPosts', allSaved);
+
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ saved: nextSaved, savedIds: nextIds, collection });
+  });
 
   app.post('/api/v1/vlogs/:vlogId/like', apiRateLimiter(60, 60_000), requireAuth, (req, res) => {
     const caller = getCaller(req)!;
