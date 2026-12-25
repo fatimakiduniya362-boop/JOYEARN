@@ -55,6 +55,7 @@ import {
   isValidPlayableMediaUrl,
   isValidYouTubeVideoId,
   reportVlog,
+  getVisibleDisplayText,
   toggleVlogLike,
   fetchVlogLikeCounts,
   syncSavedItemsFromServer,
@@ -2875,15 +2876,31 @@ export const WatchPage: React.FC<WatchPageProps> = ({
                       onClick={() => handleSelectVideo(video)}
                       className="block w-full text-left"
                     >
-                      <span className="block text-[15px] font-bold text-slate-900 leading-[1.3] line-clamp-2">
-                        {video.title}
-                      </span>
-                      {video.summary &&
-                        video.summary.trim().toLowerCase() !== (video.title || '').trim().toLowerCase() && (
-                        <span className="block text-xs text-slate-600 mt-0.5 line-clamp-2 leading-snug">
-                          {video.summary}
-                        </span>
-                      )}
+                      {(() => {
+                        const visibleTitle = getVisibleDisplayText(video.title);
+                        const visibleSummary = getVisibleDisplayText(video.summary);
+                        const showSummary =
+                          Boolean(visibleSummary) &&
+                          visibleSummary.trim().toLowerCase() !== visibleTitle.trim().toLowerCase();
+                        return (
+                          <>
+                            {visibleTitle && (
+                              <span className="block text-[15px] font-bold text-slate-900 leading-[1.3] line-clamp-2">
+                                {visibleTitle}
+                              </span>
+                            )}
+                            {showSummary && (
+                              <span
+                                className={`block text-xs text-slate-600 line-clamp-2 leading-snug ${
+                                  visibleTitle ? 'mt-0.5' : ''
+                                }`}
+                              >
+                                {visibleSummary}
+                              </span>
+                            )}
+                          </>
+                        );
+                      })()}
                     </button>
                     <p className="text-[12px] text-slate-500 mt-1 truncate">
                       <button

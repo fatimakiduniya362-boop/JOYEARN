@@ -2160,6 +2160,22 @@ export async function toggleSavedItemOnServer(
   return null;
 }
 
+const HIDDEN_DISPLAY_SUBTITLES = new Set(['joyearn pink gaming app ui']);
+
+/**
+ * Display-only filter that hides the exact unwanted subtitle without
+ * deleting, resetting, or modifying any stored user or post record.
+ */
+export function getVisibleDisplayText(value?: string | null): string {
+  if (!value) return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (HIDDEN_DISPLAY_SUBTITLES.has(trimmed.toLowerCase().replace(/\s+/g, ' '))) {
+    return '';
+  }
+  return value;
+}
+
 const inFlightCommentKeys = new Set<string>();
 
 /**

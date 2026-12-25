@@ -56,6 +56,7 @@ import {
   getApprovedVlogs,
   getPlayableVlogUrl,
   filterValidFeedVideos,
+  getVisibleDisplayText,
   isValidPlayableMediaUrl,
   detectVideoHasAudio,
   hasAudioGestureUnlocked,
@@ -2043,21 +2044,28 @@ export const EntertainmentHomeFeed: React.FC<EntertainmentHomeFeedProps> = ({
                     </div>
 
                     {/* Title & Expandable Description */}
-                    <div
-                      onClick={() =>
-                        setExpandedDescIds((prev) => ({ ...prev, [vid.id]: !prev[vid.id] }))
-                      }
-                      className="cursor-pointer"
-                    >
-                      <p className="text-[13px] font-medium text-white/95 leading-snug drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] line-clamp-2 [@media(max-height:480px)]:line-clamp-1">
-                        {vid.title}
-                        {vid.description &&
-                        vid.description.trim().toLowerCase() !== (vid.title || '').trim().toLowerCase() &&
-                        expandedDescIds[vid.id]
-                          ? ` — ${vid.description}`
-                          : ''}
-                      </p>
-                    </div>
+                    {(() => {
+                      const visibleTitle = getVisibleDisplayText(vid.title);
+                      const visibleDesc = getVisibleDisplayText(vid.description);
+                      const showDesc =
+                        Boolean(visibleDesc) &&
+                        visibleDesc.trim().toLowerCase() !== visibleTitle.trim().toLowerCase() &&
+                        Boolean(expandedDescIds[vid.id]);
+                      if (!visibleTitle && !showDesc) return null;
+                      return (
+                        <div
+                          onClick={() =>
+                            setExpandedDescIds((prev) => ({ ...prev, [vid.id]: !prev[vid.id] }))
+                          }
+                          className="cursor-pointer"
+                        >
+                          <p className="text-[13px] font-medium text-white/95 leading-snug drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] line-clamp-2 [@media(max-height:480px)]:line-clamp-1">
+                            {visibleTitle}
+                            {showDesc ? (visibleTitle ? ` — ${visibleDesc}` : visibleDesc) : ''}
+                          </p>
+                        </div>
+                      );
+                    })()}
 
                     {/* Clean Inline Hashtags */}
                     {Array.isArray(vid.hashtags) && vid.hashtags.length > 0 && (

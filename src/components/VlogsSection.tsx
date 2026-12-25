@@ -44,6 +44,7 @@ import {
   getSubmissionsCountToday,
   getPlayableVlogUrl,
   filterValidFeedVideos,
+  getVisibleDisplayText,
   checkVlogContentSafety,
   toggleVlogLike,
   fetchVlogLikeCounts,
@@ -1310,16 +1311,29 @@ export const VlogsSection: React.FC<VlogsSectionProps> = ({
 
                           {/* Card Details */}
                           <div className="p-4 space-y-2.5">
-                            <div>
-                              <h3 className="font-black text-sm text-white line-clamp-2 leading-snug">
-                                {vlog.title}
-                              </h3>
-                              {vlog.description && (
-                                <p className="text-xs text-slate-400 line-clamp-2 mt-1 leading-relaxed">
-                                  {vlog.description}
-                                </p>
-                              )}
-                            </div>
+                            {(() => {
+                              const visibleTitle = getVisibleDisplayText(vlog.title);
+                              const visibleDesc = getVisibleDisplayText(vlog.description);
+                              if (!visibleTitle && !visibleDesc) return null;
+                              return (
+                                <div>
+                                  {visibleTitle && (
+                                    <h3 className="font-black text-sm text-white line-clamp-2 leading-snug">
+                                      {visibleTitle}
+                                    </h3>
+                                  )}
+                                  {visibleDesc && (
+                                    <p
+                                      className={`text-xs text-slate-400 line-clamp-2 leading-relaxed ${
+                                        visibleTitle ? 'mt-1' : ''
+                                      }`}
+                                    >
+                                      {visibleDesc}
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            })()}
 
                             <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-900 gap-2">
                               <div className="flex items-center gap-2 min-w-0">

@@ -31,6 +31,7 @@ import {
   VlogCommentsFetchResult,
   getPlayableVlogUrl,
   filterValidFeedVideos,
+  getVisibleDisplayText,
   isValidPlayableMediaUrl,
   detectVideoHasAudio,
   hasAudioGestureUnlocked,
@@ -1104,27 +1105,38 @@ export const ReelsViewer: React.FC<ReelsViewerProps> = ({
                     </div>
 
                     {/* Title & Expandable Description */}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedDescMap((prev) => ({ ...prev, [reel.id]: !prev[reel.id] }))
-                      }
-                      className="text-left block w-full"
-                    >
-                      <span className="block text-sm font-black text-white leading-snug">
-                        {reel.title}
-                      </span>
-                      {reel.description &&
-                        reel.description.trim().toLowerCase() !== (reel.title || '').trim().toLowerCase() && (
-                        <span
-                          className={`block text-xs text-slate-200/90 mt-1 leading-relaxed ${
-                            expandedDescMap[reel.id] ? '' : 'line-clamp-2'
-                          }`}
+                    {(() => {
+                      const visibleTitle = getVisibleDisplayText(reel.title);
+                      const visibleDesc = getVisibleDisplayText(reel.description);
+                      const showDesc =
+                        Boolean(visibleDesc) &&
+                        visibleDesc.trim().toLowerCase() !== visibleTitle.trim().toLowerCase();
+                      if (!visibleTitle && !showDesc) return null;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedDescMap((prev) => ({ ...prev, [reel.id]: !prev[reel.id] }))
+                          }
+                          className="text-left block w-full"
                         >
-                          {reel.description}
-                        </span>
-                      )}
-                    </button>
+                          {visibleTitle && (
+                            <span className="block text-sm font-black text-white leading-snug">
+                              {visibleTitle}
+                            </span>
+                          )}
+                          {showDesc && (
+                            <span
+                              className={`block text-xs text-slate-200/90 leading-relaxed ${
+                                visibleTitle ? 'mt-1' : ''
+                              } ${expandedDescMap[reel.id] ? '' : 'line-clamp-2'}`}
+                            >
+                              {visibleDesc}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })()}
 
                     {/* Audio Track (only when genuinely provided by the creator) */}
                     {reel.audioTrack && reel.audioTrack.trim().length > 0 && (
