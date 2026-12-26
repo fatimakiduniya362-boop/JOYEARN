@@ -77,6 +77,10 @@ export interface CloudflareSocialEnv {
   NTFY_TOPIC_URL?: string;
   // Keeps Firebase as wallet/withdrawal source of truth unless explicitly set to 'true'
   D1_WALLET_ENABLED?: string;
+  // Server-only Cloudinary credentials (never exposed to clients)
+  CLOUDINARY_CLOUD_NAME?: string;
+  CLOUDINARY_API_KEY?: string;
+  CLOUDINARY_API_SECRET?: string;
 }
 
 export interface CfVerifiedCaller {
@@ -293,6 +297,81 @@ function checkContentSafety(inputs: Array<string | undefined>): { ok: boolean; r
     }
   }
   return { ok: true };
+}
+
+export const MAX_CLOUDINARY_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB Cloudinary Free Plan cap
+const CLOUDINARY_CLOUD_NAME_REGEX = /^[a-zA-Z0-9_-]{2,80}$/;
+
+export interface CloudinaryServerConfig {
+  cloudName: string;
+  apiKey: string;
+  apiSecret: string;
+}
+
+export function getCloudinaryConfig(env: CloudflareSocialEnv): CloudinaryServerConfig | null {
+  const cloudName = String(env.CLOUDINARY_CLOUD_NAME || '').trim();
+  const apiKey = String(env.CLOUDINARY_API_KEY || '').trim();
+  const apiSecret = String(env.CLOUDINARY_API_SECRET || '').trim();
+  if (!cloudName || !apiKey || !apiSecret) return null;
+  if (!CLOUDINARY_CLOUD_NAME_REGEX.test(cloudName)) return null;
+  return { cloudName, apiKey, apiSecret };
+}
+
+export async function computeCloudinarySignature(
+  paramsToSign: Record<string, string | number>,
+  apiSecret: string
+): Promise<string> {
+  const canonical = Object.keys(paramsToSign)
+    .filter((k) => {
+      const val = paramsToSign[k];
+      return val !== undefined && val !== null && String(val).length > 0;
+    })
+    .sort()
+    .map((k) => `${k}=${paramsToSign[k]}`)
+    .join('&');
+  const data = new TextEncoder().encode(`${canonical}${apiSecret}`);
+  const digest = await globalThis.crypto.subtle.digest('SHA-1', data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export function sanitizeCloudinaryFolderUid(uid: string): string {
+  const cleaned = String(uid || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+  return cleaned || 'user';
+}
+
+export function isValidCloudinarySecureUrl(
+  secureUrl: unknown,
+  cloudName: string,
+  expectedFullPublicId: string
+): secureUrl is string {
+  if (typeof secureUrl !== 'string') return false;
+  const trimmed = secureUrl.trim();
+  if (!trimmed || trimmed.length > 2000) return false;
+  if (trimmed.includes('..') || trimmed.includes('\\') || /%2e%2e|%2f|%5c/i.test(trimmed)) return false;
+  if (!CLOUDINARY_CLOUD_NAME_REGEX.test(cloudName)) return false;
+  if (!expectedFullPublicId || expectedFullPublicId.includes('..')) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.hostname.toLowerCase() !== 'res.cloudinary.com') return false;
+    if (parsed.username || parsed.password || (parsed.port && parsed.port !== '443')) return false;
+    const prefix = `/${cloudName}/video/upload/`;
+    if (!parsed.pathname.startsWith(prefix)) return false;
+    if (parsed.pathname.includes('..')) return false;
+    const rest = parsed.pathname.slice(prefix.length);
+    if (!rest) return false;
+    const normalizedExpected = expectedFullPublicId.replace(/^\/+/, '');
+    return (
+      rest.endsWith(`/${normalizedExpected}`) ||
+      rest === normalizedExpected ||
+      rest.includes(`/${normalizedExpected}.`) ||
+      rest.startsWith(`${normalizedExpected}.`)
+    );
+  } catch {
+    return false;
+  }
 }
 
 function randomId(prefix: string): string {
@@ -761,11 +840,15 @@ export async function dispatchCloudflareSocialApi(params: {
   // Honest health probe showing which Cloudflare bindings are active
   if (pathname === '/api/v1/health/cloudflare' && method === 'GET') {
     const pushInfo = getPushProviderStatus(env);
+    const r2Bound = Boolean(env.JOYEARN_MEDIA);
+    const cloudinaryConfigured = Boolean(getCloudinaryConfig(env));
     return json(
       {
         backend: 'cloudflare',
         d1Bound: Boolean(env.JOYEARN_DB),
-        r2Bound: Boolean(env.JOYEARN_MEDIA),
+        r2Bound,
+        cloudinaryConfigured,
+        mediaStorage: r2Bound ? 'r2' : cloudinaryConfigured ? 'cloudinary' : 'none',
         queueBound: Boolean(env.NOTIFICATION_QUEUE),
         hmacSecretConfigured: Boolean(env.SESSION_HMAC_SECRET && env.SESSION_HMAC_SECRET.length >= 16),
         pushProvider: pushInfo.provider,
@@ -1470,7 +1553,7 @@ export async function dispatchCloudflareSocialApi(params: {
     if (referenced) {
       return json({ error: 'Media is still referenced by a published post.' }, 409, corsHeaders);
     }
-    if (r2) {
+    if (r2 && !r2Key.startsWith('cloudinary:')) {
       await r2.delete(r2Key).catch(() => {});
     }
     await db.prepare('DELETE FROM media_objects WHERE media_id = ?').bind(mediaId).run();
@@ -1510,6 +1593,162 @@ export async function dispatchCloudflareSocialApi(params: {
       .bind(mediaId, r2Key, caller.uid, spec.cleanMime, bytes.byteLength, now)
       .run();
     return json({ mediaId, thumbnailUrl: `/api/v1/media/${mediaId}` }, 201, corsHeaders);
+  }
+
+  // Signed direct video upload to Cloudinary (server-side SHA-1 signature; API secret never leaves backend)
+  if (pathname === '/api/v1/uploads/cloudinary/sign' && method === 'POST') {
+    const cloudinary = getCloudinaryConfig(env);
+    if (!cloudinary) {
+      return json(
+        {
+          error: 'Cloudinary video storage is not configured on this environment.',
+          code: 'cloudinary_not_configured',
+        },
+        503,
+        corsHeaders
+      );
+    }
+    let body: any = {};
+    try { body = await request.json(); } catch { return json({ error: 'Invalid JSON.' }, 400, corsHeaders); }
+    const spec = resolveUploadSpec(String(body.mimeType || ''), String(body.fileName || ''));
+    if (!spec || spec.kind !== 'video') {
+      return json(
+        { error: 'Unsupported video type. Allowed: MP4, MOV, WebM, 3GP, or M4V.' },
+        400,
+        corsHeaders
+      );
+    }
+    const totalBytes = Number(body.totalBytes || 0);
+    if (!Number.isFinite(totalBytes) || totalBytes <= 0) {
+      return json({ error: 'Video file size must be greater than 0 bytes.' }, 400, corsHeaders);
+    }
+    if (totalBytes > MAX_CLOUDINARY_VIDEO_BYTES) {
+      return json(
+        {
+          error: `Video size exceeds the ${Math.round(MAX_CLOUDINARY_VIDEO_BYTES / (1024 * 1024))} MB limit for Cloudinary uploads.`,
+          code: 'file_too_large',
+        },
+        413,
+        corsHeaders
+      );
+    }
+
+    const uploadId = randomId('upl');
+    const mediaId = randomId('med');
+    const folder = `joyearn/${sanitizeCloudinaryFolderUid(caller.uid)}`;
+    const fullPublicId = `${folder}/${mediaId}`;
+    const timestamp = Math.floor(Date.now() / 1000);
+    const fileName = String(body.fileName || `${mediaId}.${spec.ext}`).slice(0, 120);
+    const signature = await computeCloudinarySignature(
+      { folder, public_id: mediaId, timestamp },
+      cloudinary.apiSecret
+    );
+    const now = new Date().toISOString();
+
+    await db
+      .prepare(
+        `INSERT INTO uploads (upload_id, uid, r2_key, file_name, mime_type, kind, total_bytes, received_bytes, multipart_upload_id, parts_json, status, media_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, '[]', 'uploading', ?, ?, ?)`
+      )
+      .bind(uploadId, caller.uid, `cloudinary:${fullPublicId}`, fileName, spec.cleanMime, spec.kind, totalBytes, mediaId, now, now)
+      .run();
+
+    return json(
+      {
+        uploadId,
+        mediaId,
+        cloudName: cloudinary.cloudName,
+        apiKey: cloudinary.apiKey,
+        timestamp,
+        signature,
+        folder,
+        publicId: mediaId,
+        fullPublicId,
+        resourceType: 'video',
+        uploadUrl: `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudinary.cloudName)}/video/upload`,
+        maxBytes: MAX_CLOUDINARY_VIDEO_BYTES,
+      },
+      201,
+      corsHeaders
+    );
+  }
+
+  // Verify & persist completed Cloudinary video upload into existing D1 uploads + media_objects tables
+  if (pathname === '/api/v1/uploads/cloudinary/complete' && method === 'POST') {
+    const cloudinary = getCloudinaryConfig(env);
+    if (!cloudinary) {
+      return json(
+        {
+          error: 'Cloudinary video storage is not configured on this environment.',
+          code: 'cloudinary_not_configured',
+        },
+        503,
+        corsHeaders
+      );
+    }
+    let body: any = {};
+    try { body = await request.json(); } catch { return json({ error: 'Invalid JSON.' }, 400, corsHeaders); }
+    const uploadId = typeof body.uploadId === 'string' ? body.uploadId.trim() : '';
+    if (!/^[A-Za-z0-9_-]{4,120}$/.test(uploadId)) {
+      return json({ error: 'Valid uploadId is required.' }, 400, corsHeaders);
+    }
+
+    const row = await db.prepare('SELECT * FROM uploads WHERE upload_id = ?').bind(uploadId).first<Record<string, any>>();
+    if (!row) return json({ error: 'Upload session not found.' }, 404, corsHeaders);
+    if (String(row.uid) !== caller.uid && !caller.isAdmin) {
+      return json({ error: 'Forbidden.' }, 403, corsHeaders);
+    }
+    const storedKey = String(row.r2_key || '');
+    if (!storedKey.startsWith('cloudinary:')) {
+      return json({ error: 'Upload session is not a Cloudinary upload.' }, 400, corsHeaders);
+    }
+    const expectedFullPublicId = storedKey.slice('cloudinary:'.length);
+    const secureUrl = typeof body.secureUrl === 'string' ? body.secureUrl.trim() : '';
+    if (!isValidCloudinarySecureUrl(secureUrl, cloudinary.cloudName, expectedFullPublicId)) {
+      return json({ error: 'Invalid or untrusted Cloudinary video URL.' }, 400, corsHeaders);
+    }
+    if (typeof body.publicId === 'string' && body.publicId.trim() && body.publicId.trim() !== expectedFullPublicId) {
+      return json({ error: 'Cloudinary public_id mismatch.' }, 400, corsHeaders);
+    }
+
+    const reportedBytes = Number(body.bytes);
+    const sizeBytes =
+      Number.isFinite(reportedBytes) && reportedBytes > 0 && reportedBytes <= MAX_CLOUDINARY_VIDEO_BYTES
+        ? Math.round(reportedBytes)
+        : Number(row.total_bytes || 0);
+    const mediaId = String(row.media_id || randomId('med'));
+    const now = new Date().toISOString();
+
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO media_objects (media_id, r2_key, owner_uid, mime_type, size_bytes, kind, visibility, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'public', ?)`
+      )
+      .bind(mediaId, storedKey, String(row.uid), String(row.mime_type || 'video/mp4'), sizeBytes, String(row.kind || 'video'), now)
+      .run();
+
+    await db
+      .prepare("UPDATE uploads SET status = 'ready', received_bytes = ?, updated_at = ? WHERE upload_id = ?")
+      .bind(sizeBytes, now, uploadId)
+      .run();
+
+    return json(
+      {
+        uploadId,
+        mediaId,
+        processingStatus: 'ready',
+        storage: 'cloudinary',
+        publicId: expectedFullPublicId,
+        videoUrl: secureUrl,
+        mediaUrl: secureUrl,
+        url: secureUrl,
+        mimeType: String(row.mime_type || 'video/mp4'),
+        size: sizeBytes,
+        sizeBytes,
+      },
+      200,
+      corsHeaders
+    );
   }
 
   // Chunked / Multipart Upload Init
@@ -1667,7 +1906,7 @@ export async function dispatchCloudflareSocialApi(params: {
     const row = await db.prepare('SELECT * FROM uploads WHERE upload_id = ?').bind(uploadId).first<Record<string, any>>();
     if (!row) return json({ error: 'Upload session not found.' }, 404, corsHeaders);
     if (String(row.uid) !== caller.uid && !caller.isAdmin) return json({ error: 'Forbidden.' }, 403, corsHeaders);
-    if (r2) {
+    if (r2 && !String(row.r2_key || '').startsWith('cloudinary:')) {
       if (row.multipart_upload_id && typeof r2.resumeMultipartUpload === 'function') {
         await r2.resumeMultipartUpload(String(row.r2_key), String(row.multipart_upload_id)).abort().catch(() => {});
       } else {

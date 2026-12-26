@@ -43,7 +43,10 @@ import type { TaskMarketplaceState } from './shared/taskMarketplaceTypes';
 import { getTradingMarketSnapshot } from './shared/tradingMarketApi';
 import {
   dispatchCloudflareSocialApi,
+  getCloudinaryConfig,
+  resolveCfCaller,
   processNotificationQueueBatch,
+  type CfVerifiedCaller,
   type CloudflareSocialEnv,
   type CfNotificationJob,
 } from './shared/cloudflareSocialApi';
@@ -706,6 +709,7 @@ export async function handleAdMobWorkerRequest(
   if (request.method === 'GET' && url.pathname === '/api/v1/health') {
     const d1Bound = Boolean(env.JOYEARN_DB);
     const r2Bound = Boolean(env.JOYEARN_MEDIA);
+    const cloudinaryConfigured = Boolean(getCloudinaryConfig(env));
     const queueBound = Boolean(env.NOTIFICATION_QUEUE);
     const hmacSecretConfigured = Boolean(
       env.SESSION_HMAC_SECRET && env.SESSION_HMAC_SECRET.trim().length >= 16
@@ -716,9 +720,11 @@ export async function handleAdMobWorkerRequest(
         backend: 'cloudflare',
         d1Bound,
         r2Bound,
+        cloudinaryConfigured,
+        mediaStorage: r2Bound ? 'r2' : cloudinaryConfigured ? 'cloudinary' : 'none',
         queueBound,
         hmacSecretConfigured,
-        storageReady: d1Bound && r2Bound,
+        storageReady: d1Bound && (r2Bound || cloudinaryConfigured),
         timestamp: new Date().toISOString(),
       },
       200,
@@ -735,7 +741,41 @@ export async function handleAdMobWorkerRequest(
     return jsonResponse(snapshot as unknown as Record<string, unknown>, 200, corsHeaders);
   }
 
-  // 3f. Cloudflare-native Auth, Private R2 Media Uploads/Streaming, Social Feed, Profile, Notifications & Push
+  // 3f. Cloudflare-native Auth, Media Uploads/Streaming (Cloudinary/R2), Social Feed, Profile, Notifications & Push
+  // Allow existing Firebase Google Sign-In users to call authenticated upload/vlog/media/channel routes
+  // using their verified Firebase RS256 Bearer JWT when no HMAC guest session token is present.
+  let verifiedCallerOverride: CfVerifiedCaller | null | undefined = undefined;
+  const isFirebaseEligibleSocialRoute =
+    url.pathname.startsWith('/api/v1/uploads') ||
+    url.pathname.startsWith('/api/v1/media') ||
+    url.pathname.startsWith('/api/v1/vlogs') ||
+    url.pathname.startsWith('/api/v1/channels');
+  if (isFirebaseEligibleSocialRoute && request.method.toUpperCase() !== 'OPTIONS') {
+    const authHeader = request.headers.get('authorization') || '';
+    if (authHeader.startsWith('Bearer ')) {
+      const hmacCaller = await resolveCfCaller(request, env);
+      if (!hmacCaller) {
+        const bearerToken = authHeader.slice(7).trim();
+        const projectId = env.FIREBASE_PROJECT_ID || FIREBASE_PROJECT_ID;
+        const verifyFn = deps?.verifyFirebaseBearerToken || verifyFirebaseBearerJwt;
+        const fbCaller = await verifyFn(bearerToken, projectId).catch(() => null);
+        if (fbCaller && fbCaller.uid) {
+          const adminEmail = (env.ADMIN_EMAIL || 'joyearnlearner@gmail.com').trim().toLowerCase();
+          const nowSec = Math.floor(Date.now() / 1000);
+          verifiedCallerOverride = {
+            uid: fbCaller.uid,
+            name: fbCaller.email ? fbCaller.email.split('@')[0] : 'Creator',
+            photoURL: '',
+            isGuest: false,
+            isAdmin: Boolean(fbCaller.emailVerified && fbCaller.email?.toLowerCase() === adminEmail),
+            iat: nowSec,
+            exp: nowSec + 3600,
+          };
+        }
+      }
+    }
+  }
+
   let cfSocialResponse: Response | null = null;
   try {
     cfSocialResponse = await dispatchCloudflareSocialApi({
@@ -744,6 +784,7 @@ export async function handleAdMobWorkerRequest(
       env,
       corsHeaders,
       waitUntil: _ctx?.waitUntil ? _ctx.waitUntil.bind(_ctx) : undefined,
+      verifiedCallerOverride,
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err ?? '');

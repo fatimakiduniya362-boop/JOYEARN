@@ -35,6 +35,11 @@ import type { TaskMarketplaceState } from './shared/taskMarketplaceTypes';
 import { getTradingMarketSnapshot } from './shared/tradingMarketApi';
 import {
   dispatchCloudflareSocialApi,
+  getCloudinaryConfig,
+  computeCloudinarySignature,
+  isValidCloudinarySecureUrl,
+  sanitizeCloudinaryFolderUid,
+  MAX_CLOUDINARY_VIDEO_BYTES,
   type CfD1Database,
   type CfD1PreparedStatement,
   type CfVerifiedCaller,
@@ -767,6 +772,8 @@ export interface UploadSessionRecord {
   mediaId?: string;
   ext: string;
   createdAt: string;
+  storage?: 'local' | 'cloudinary';
+  cloudinaryPublicId?: string;
 }
 
 export interface ServerAdMobSsvRecord extends VerifiedAdMobSsvPayload {
@@ -1173,15 +1180,25 @@ export async function createJoyEarnServer(options?: {
 
   // Health Check
   app.get('/api/v1/health', (_req, res) => {
-    res.json({ ok: true, storageReady: true, timestamp: new Date().toISOString() });
+    const cloudinaryConfigured = Boolean(getCloudinaryConfig(process.env));
+    res.json({
+      ok: true,
+      storageReady: true,
+      cloudinaryConfigured,
+      mediaStorage: cloudinaryConfigured ? 'cloudinary' : 'local',
+      timestamp: new Date().toISOString(),
+    });
   });
 
   app.get('/api/v1/health/cloudflare', (_req, res) => {
+    const cloudinaryConfigured = Boolean(getCloudinaryConfig(process.env));
     res.json({
       ok: true,
       backend: 'express_local',
       d1Bound: false,
       r2Bound: false,
+      cloudinaryConfigured,
+      mediaStorage: cloudinaryConfigured ? 'cloudinary' : 'local',
       queueBound: false,
       hmacSecretConfigured: true,
       storageReady: true,
@@ -1500,6 +1517,146 @@ export async function createJoyEarnServer(options?: {
     };
     store.writeCollection('uploads', sessions);
     res.status(201).json({ uploadId, chunkSize: 1024 * 1024, kind: spec.kind, status: 'uploading' });
+  });
+
+  // Signed direct video upload to Cloudinary (uses process.env.CLOUDINARY_*; secret never sent to client)
+  app.post('/api/v1/uploads/cloudinary/sign', apiRateLimiter(30, 60_000), requireAuth, async (req, res) => {
+    const cloudinary = getCloudinaryConfig(process.env);
+    if (!cloudinary) {
+      return res.status(503).json({
+        error: 'Cloudinary video storage is not configured on this environment.',
+        code: 'cloudinary_not_configured',
+      });
+    }
+    const caller = getCaller(req)!;
+    const { fileName, mimeType, totalBytes } = req.body || {};
+    const rawMime = typeof mimeType === 'string' ? mimeType : '';
+    const spec = resolveAllowedUploadSpec(rawMime, typeof fileName === 'string' ? fileName : undefined);
+    if (!spec || spec.kind !== 'video') {
+      return res.status(400).json({ error: 'Unsupported video type. Allowed: MP4, MOV, WebM, 3GP, or M4V.' });
+    }
+    const size = Number(totalBytes || 0);
+    if (!Number.isFinite(size) || size <= 0) {
+      return res.status(400).json({ error: 'Video file size must be greater than 0 bytes.' });
+    }
+    if (size > MAX_CLOUDINARY_VIDEO_BYTES) {
+      return res.status(413).json({
+        error: `Video size exceeds the ${Math.round(MAX_CLOUDINARY_VIDEO_BYTES / (1024 * 1024))} MB limit for Cloudinary uploads.`,
+        code: 'file_too_large',
+      });
+    }
+
+    const uploadId = `upl_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
+    const mediaId = `med_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
+    const folder = `joyearn/${sanitizeCloudinaryFolderUid(caller.uid)}`;
+    const fullPublicId = `${folder}/${mediaId}`;
+    const timestamp = Math.floor(Date.now() / 1000);
+    const signature = await computeCloudinarySignature(
+      { folder, public_id: mediaId, timestamp },
+      cloudinary.apiSecret
+    );
+
+    const sessions = store.readCollection<Record<string, UploadSessionRecord>>('uploads', {});
+    sessions[uploadId] = {
+      uploadId,
+      uid: caller.uid,
+      fileName: String(fileName || `${mediaId}.${spec.ext}`).slice(0, 120),
+      mimeType: spec.cleanMime,
+      totalBytes: size,
+      receivedBytes: 0,
+      status: 'uploading',
+      mediaId,
+      ext: spec.ext,
+      createdAt: new Date().toISOString(),
+      storage: 'cloudinary',
+      cloudinaryPublicId: fullPublicId,
+    };
+    store.writeCollection('uploads', sessions);
+
+    res.status(201).json({
+      uploadId,
+      mediaId,
+      cloudName: cloudinary.cloudName,
+      apiKey: cloudinary.apiKey,
+      timestamp,
+      signature,
+      folder,
+      publicId: mediaId,
+      fullPublicId,
+      resourceType: 'video',
+      uploadUrl: `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudinary.cloudName)}/video/upload`,
+      maxBytes: MAX_CLOUDINARY_VIDEO_BYTES,
+    });
+  });
+
+  app.post('/api/v1/uploads/cloudinary/complete', apiRateLimiter(40, 60_000), requireAuth, (req, res) => {
+    const cloudinary = getCloudinaryConfig(process.env);
+    if (!cloudinary) {
+      return res.status(503).json({
+        error: 'Cloudinary video storage is not configured on this environment.',
+        code: 'cloudinary_not_configured',
+      });
+    }
+    const caller = getCaller(req)!;
+    const uploadId = typeof req.body?.uploadId === 'string' ? req.body.uploadId.trim() : '';
+    if (!SAFE_ID_REGEX.test(uploadId)) {
+      return res.status(400).json({ error: 'Valid uploadId is required.' });
+    }
+    const sessions = store.readCollection<Record<string, UploadSessionRecord>>('uploads', {});
+    const session = sessions[uploadId];
+    if (!session) return res.status(404).json({ error: 'Upload session not found.' });
+    if (session.uid !== caller.uid && !caller.isAdmin) {
+      return res.status(403).json({ error: 'Not authorized.' });
+    }
+    if (session.storage !== 'cloudinary' || !session.cloudinaryPublicId) {
+      return res.status(400).json({ error: 'Upload session is not a Cloudinary upload.' });
+    }
+    const secureUrl = typeof req.body?.secureUrl === 'string' ? req.body.secureUrl.trim() : '';
+    if (!isValidCloudinarySecureUrl(secureUrl, cloudinary.cloudName, session.cloudinaryPublicId)) {
+      return res.status(400).json({ error: 'Invalid or untrusted Cloudinary video URL.' });
+    }
+    if (
+      typeof req.body?.publicId === 'string' &&
+      req.body.publicId.trim() &&
+      req.body.publicId.trim() !== session.cloudinaryPublicId
+    ) {
+      return res.status(400).json({ error: 'Cloudinary public_id mismatch.' });
+    }
+    const reportedBytes = Number(req.body?.bytes);
+    const sizeBytes =
+      Number.isFinite(reportedBytes) && reportedBytes > 0 && reportedBytes <= MAX_CLOUDINARY_VIDEO_BYTES
+        ? Math.round(reportedBytes)
+        : session.totalBytes;
+    const mediaId = session.mediaId || `med_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
+
+    session.status = 'ready';
+    session.receivedBytes = sizeBytes;
+    session.mediaId = mediaId;
+    sessions[uploadId] = session;
+    store.writeCollection('uploads', sessions);
+
+    const mediaMeta = store.readCollection<Record<string, { fileName: string; mimeType: string; uid: string; sizeBytes: number }>>('media_manifest', {});
+    mediaMeta[mediaId] = {
+      fileName: `cloudinary:${session.cloudinaryPublicId}`,
+      mimeType: session.mimeType || 'video/mp4',
+      uid: session.uid,
+      sizeBytes,
+    };
+    store.writeCollection('media_manifest', mediaMeta);
+
+    res.json({
+      uploadId,
+      mediaId,
+      processingStatus: 'ready',
+      storage: 'cloudinary',
+      publicId: session.cloudinaryPublicId,
+      videoUrl: secureUrl,
+      mediaUrl: secureUrl,
+      url: secureUrl,
+      mimeType: session.mimeType || 'video/mp4',
+      size: sizeBytes,
+      sizeBytes,
+    });
   });
 
   app.put('/api/v1/uploads/:uploadId/chunk', apiRateLimiter(120, 60_000), requireAuth, (req, res) => {

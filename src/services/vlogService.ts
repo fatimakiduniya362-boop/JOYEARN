@@ -385,7 +385,18 @@ export function formatUploadFailureMessage(err: any): string {
   if (lower.includes('403') || lower.includes('permission')) {
     return 'Permission check failed for this upload. Please retry from your own session.';
   }
-  if (lower.includes('503') || lower.includes('r2') || lower.includes('d1')) {
+  if (
+    lower.includes('413') ||
+    lower.includes('exceeds') ||
+    lower.includes('100 mb') ||
+    lower.includes('too large')
+  ) {
+    return raw || 'Video exceeds the 100 MB upload limit. Please trim or compress it and try again.';
+  }
+  if (lower.includes('cloudinary')) {
+    return raw || 'Video upload to media storage failed. Please check your connection and tap Retry Upload.';
+  }
+  if (lower.includes('503') || lower.includes('r2') || lower.includes('d1') || lower.includes('not initialized')) {
     return raw || 'Cloudflare media storage is not configured on this environment yet.';
   }
   if (

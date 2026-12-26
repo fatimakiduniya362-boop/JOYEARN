@@ -422,12 +422,94 @@ export interface CloudUploadTaskLike {
  * Resumable Cloudflare R2 upload controller supporting Pause, Resume, Cancel,
  * chunk retry, and real progress tracking against `/api/v1/uploads/*`.
  */
+export interface CloudinarySignResponse {
+  uploadId: string;
+  mediaId: string;
+  cloudName: string;
+  apiKey: string;
+  timestamp: number;
+  signature: string;
+  folder: string;
+  publicId: string;
+  fullPublicId?: string;
+  resourceType?: string;
+  uploadUrl: string;
+  maxBytes?: number;
+}
+
+export interface CloudinaryUploadResult {
+  secure_url?: string;
+  public_id?: string;
+  bytes?: number;
+  format?: string;
+  duration?: number;
+  width?: number;
+  height?: number;
+  error?: { message?: string };
+}
+
+function uploadDirectToCloudinaryViaXhr(params: {
+  uploadUrl: string;
+  formData: FormData;
+  totalBytes: number;
+  onProgress?: (percent: number, uploadedBytes: number, totalBytes: number) => void;
+  onXhrCreated?: (xhr: XMLHttpRequest) => void;
+}): Promise<CloudinaryUploadResult> {
+  return new Promise((resolve, reject) => {
+    if (typeof XMLHttpRequest === 'undefined') {
+      reject(new Error('Direct video upload is unavailable in this environment.'));
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    params.onXhrCreated?.(xhr);
+    xhr.open('POST', params.uploadUrl, true);
+    xhr.timeout = 10 * 60 * 1000;
+
+    if (xhr.upload) {
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && evt.total > 0) {
+          const pct = Math.min(95, Math.max(1, Math.round((evt.loaded / evt.total) * 95)));
+          params.onProgress?.(pct, evt.loaded, evt.total);
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      let parsed: CloudinaryUploadResult = {};
+      try {
+        parsed = JSON.parse(xhr.responseText || '{}') as CloudinaryUploadResult;
+      } catch {
+        parsed = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && parsed.secure_url) {
+        resolve(parsed);
+        return;
+      }
+      const errMsg = parsed.error?.message || `Cloudinary video upload failed (HTTP ${xhr.status}).`;
+      reject(new Error(errMsg));
+    };
+
+    xhr.onerror = () => {
+      reject(new Error('Network error while uploading video to Cloudinary. Check your connection and retry.'));
+    };
+    xhr.ontimeout = () => {
+      reject(new Error('Video upload timed out. Please try again on a faster connection.'));
+    };
+    xhr.onabort = () => {
+      reject(new Error('Upload cancelled by user.'));
+    };
+
+    xhr.send(params.formData);
+  });
+}
+
 export class ChunkedUploadController {
   private paused = false;
   private cancelled = false;
   private uploadId: string | null = null;
   private resumeWaiter: (() => void) | null = null;
   private attachedTask: CloudUploadTaskLike | null = null;
+  private activeXhr: XMLHttpRequest | null = null;
   private statusCallback: ChunkedUploadCallbacks['onStatusChange'] | null = null;
 
   attachFirebaseTask(
@@ -487,6 +569,12 @@ export class ChunkedUploadController {
       } catch {}
       this.attachedTask = null;
     }
+    if (this.activeXhr) {
+      try {
+        this.activeXhr.abort();
+      } catch {}
+      this.activeXhr = null;
+    }
     this.statusCallback?.('cancelled');
     if (this.resumeWaiter) {
       const fn = this.resumeWaiter;
@@ -535,6 +623,123 @@ export class ChunkedUploadController {
       throw new Error('Selected file is empty.');
     }
 
+    // Prefer signed direct-to-Cloudinary video uploads when configured on the backend.
+    // Falls back cleanly to R2/local chunked upload if Cloudinary returns 503 or 404.
+    if (normalizedMime.startsWith('video/')) {
+      const signRes = await apiFetch<CloudinarySignResponse>('/api/v1/uploads/cloudinary/sign', {
+        method: 'POST',
+        requireAuth: true,
+        body: JSON.stringify({
+          fileName,
+          mimeType: normalizedMime,
+          totalBytes: blob.size,
+        }),
+      });
+
+      if (signRes.ok && signRes.data?.signature && signRes.data?.uploadUrl && signRes.data?.uploadId) {
+        const signData = signRes.data;
+        const maxBytes = signData.maxBytes || 100 * 1024 * 1024;
+        if (blob.size > maxBytes) {
+          callbacks?.onStatusChange?.('error');
+          throw new Error(
+            `Video size exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB limit for Cloudinary uploads.`
+          );
+        }
+        if (this.cancelled) {
+          callbacks?.onStatusChange?.('cancelled');
+          throw new Error('Upload cancelled by user.');
+        }
+
+        this.uploadId = signData.uploadId;
+        callbacks?.onStatusChange?.('uploading');
+        callbacks?.onProgress?.(1, 0, blob.size);
+
+        const formData = new FormData();
+        formData.append('file', blob, fileName);
+        formData.append('api_key', signData.apiKey);
+        formData.append('timestamp', String(signData.timestamp));
+        formData.append('signature', signData.signature);
+        formData.append('folder', signData.folder);
+        formData.append('public_id', signData.publicId);
+
+        let cloudRes: CloudinaryUploadResult;
+        try {
+          cloudRes = await uploadDirectToCloudinaryViaXhr({
+            uploadUrl: signData.uploadUrl,
+            formData,
+            totalBytes: blob.size,
+            onProgress: callbacks?.onProgress,
+            onXhrCreated: (xhr) => {
+              this.activeXhr = xhr;
+            },
+          });
+        } catch (err) {
+          this.activeXhr = null;
+          if (this.cancelled) {
+            callbacks?.onStatusChange?.('cancelled');
+          } else {
+            callbacks?.onStatusChange?.('error');
+          }
+          throw err;
+        } finally {
+          this.activeXhr = null;
+        }
+
+        if (this.cancelled) {
+          callbacks?.onStatusChange?.('cancelled');
+          throw new Error('Upload cancelled by user.');
+        }
+
+        callbacks?.onStatusChange?.('processing');
+        callbacks?.onProgress?.(97, blob.size, blob.size);
+
+        const completeRes = await apiFetch<{
+          mediaId: string;
+          videoUrl?: string;
+          mediaUrl?: string;
+          url?: string;
+          mimeType?: string;
+          size?: number;
+        }>('/api/v1/uploads/cloudinary/complete', {
+          method: 'POST',
+          requireAuth: true,
+          timeoutMs: 45_000,
+          body: JSON.stringify({
+            uploadId: signData.uploadId,
+            secureUrl: cloudRes.secure_url,
+            publicId: cloudRes.public_id,
+            bytes: cloudRes.bytes,
+            format: cloudRes.format,
+            duration: cloudRes.duration,
+            width: cloudRes.width,
+            height: cloudRes.height,
+          }),
+        });
+
+        const finalUrl =
+          completeRes.data?.videoUrl || completeRes.data?.mediaUrl || completeRes.data?.url || '';
+        if (!completeRes.ok || !completeRes.data?.mediaId || !finalUrl) {
+          callbacks?.onStatusChange?.('error');
+          throw new Error(completeRes.error || 'Could not finalize uploaded Cloudinary video.');
+        }
+
+        callbacks?.onProgress?.(100, blob.size, blob.size);
+        callbacks?.onStatusChange?.('ready');
+        return {
+          mediaId: completeRes.data.mediaId,
+          videoUrl: finalUrl,
+          mediaUrl: finalUrl,
+          mimeType: completeRes.data.mimeType || normalizedMime,
+          size: completeRes.data.size || blob.size,
+        };
+      }
+
+      if (signRes.status !== 503 && signRes.status !== 404 && signRes.status !== 0) {
+        callbacks?.onStatusChange?.('error');
+        throw new Error(signRes.error || 'Could not prepare video upload.');
+      }
+    }
+
     const initRes = await apiFetch<{ uploadId: string; chunkSize: number }>('/api/v1/uploads/init', {
       method: 'POST',
       requireAuth: true,
@@ -546,7 +751,7 @@ export class ChunkedUploadController {
     });
 
     if (!initRes.ok || !initRes.data?.uploadId) {
-      throw new Error(initRes.error || 'Could not initialize Cloudflare R2 upload session.');
+      throw new Error(initRes.error || 'Could not initialize video upload session.');
     }
 
     this.uploadId = initRes.data.uploadId;
