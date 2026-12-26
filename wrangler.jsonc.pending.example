@@ -1,16 +1,16 @@
 {
-  // TEMPLATE ONLY — DO NOT OVERWRITE wrangler.jsonc UNTIL REAL EXISTING IDs ARE CONFIRMED.
-  // Live worker (`joyearn`) currently reports d1Bound=false, r2Bound=false, queueBound=false, hmacSecretConfigured=false.
+  // TEMPLATE ONLY — DO NOT OVERWRITE wrangler.jsonc UNTIL THE REAL `joyearn-db` database_id IS PASTED.
+  // Live worker (`joyearn`) verified 2026-12-26: d1Bound=true, hmacSecretConfigured=true, r2Bound=false, queueBound=false.
+  // WARNING: Live `wrangler.jsonc` does NOT list `JOYEARN_DB` yet. Running `wrangler deploy` without
+  // pasting the real `JOYEARN_DB` block (and any existing R2/Queue/KV bindings) into `wrangler.jsonc`
+  // can overwrite bindings configured in the Cloudflare dashboard.
   //
-  // 1. Confirm existing resources (NEVER create replacements):
-  //      npx wrangler d1 list
-  //      npx wrangler r2 bucket list
-  //      npx wrangler queues list
-  //      npx wrangler kv namespace list
+  // 1. Copy the EXISTING `joyearn-db` UUID from Cloudflare Dashboard → D1 → `joyearn-db` (or `npx wrangler d1 list`).
+  //    NEVER create a replacement database or reset existing tables/rows.
   // 2. Replace ONLY the `<PASTE_EXISTING_...>` placeholders below with real existing values.
-  // 3. Configure secrets ONLY via `npx wrangler secret put <NAME>` (NEVER commit secrets here):
-  //      - SESSION_HMAC_SECRET          (REQUIRED for signed social/guest sessions; >=16 random chars)
-  //      - FIREBASE_SERVICE_ACCOUNT_JSON (REQUIRED for AdMob SSV Firestore ledger commits)
+  // 3. Keep existing secrets in Cloudflare (configured via Dashboard or `npx wrangler secret put <NAME>`):
+  //      - SESSION_HMAC_SECRET          (confirmed configured on live worker)
+  //      - FIREBASE_SERVICE_ACCOUNT_JSON (optional; only for AdMob SSV Firestore ledger commits)
   //      - TASK_CALLBACK_HMAC_SECRET    (optional; only for signed task callbacks)
   //      - ADMIN_EMAIL                  (optional; overrides default admin email check)
   //      - ONESIGNAL_APP_ID / ONESIGNAL_REST_API_KEY (optional push provider)
@@ -31,8 +31,8 @@
   "d1_databases": [
     {
       "binding": "JOYEARN_DB",
-      "database_name": "<PASTE_EXISTING_D1_DATABASE_NAME_FROM_WRANGLER_D1_LIST>",
-      "database_id": "<PASTE_EXISTING_JOYEARN_DB_UUID_FROM_WRANGLER_D1_LIST>",
+      "database_name": "joyearn-db",
+      "database_id": "<PASTE_EXISTING_JOYEARN_DB_UUID_FROM_CLOUDFLARE_DASHBOARD>",
       "migrations_dir": "migrations"
     }
   ]
