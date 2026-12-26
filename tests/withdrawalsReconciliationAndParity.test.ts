@@ -87,6 +87,7 @@ async function runTests() {
   const env: WorkerEnv = {
     JOYEARN_DB: createSqliteD1Adapter(sqlDb),
     SESSION_HMAC_SECRET: TEST_SECRET,
+    D1_WALLET_ENABLED: 'true',
   };
   const callWorker = (route: string, init?: RequestInit) =>
     handleAdMobWorkerRequest(new Request(`${WORKER_ORIGIN}${route}`, init), env);
@@ -213,7 +214,9 @@ async function runTests() {
 
   // 2. Client withdrawal routing via Cloudflare D1 (NO silent Firestore fallback on error)
   const origFetch = globalThis.fetch;
+  const prevWalletFlag = process.env.VITE_USE_CLOUDFLARE_WALLET;
   try {
+    process.env.VITE_USE_CLOUDFLARE_WALLET = 'true';
     let failWith503 = false;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -245,6 +248,8 @@ async function runTests() {
     );
     console.log('✓ 2: Client withdrawal routing uses Cloudflare D1 with zero silent Firestore fallback');
   } finally {
+    if (prevWalletFlag === undefined) delete process.env.VITE_USE_CLOUDFLARE_WALLET;
+    else process.env.VITE_USE_CLOUDFLARE_WALLET = prevWalletFlag;
     globalThis.fetch = origFetch;
     setPlatformApiSessionToken(null, null);
   }
@@ -253,7 +258,7 @@ async function runTests() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'joyearn-parity-'));
   let srv: http.Server | null = null;
   try {
-    const { app } = await createJoyEarnServer({ dataDir: tmpDir, attachVite: false });
+    const { app } = await createJoyEarnServer({ dataDir: tmpDir, attachVite: false, d1WalletEnabled: true });
     srv = await new Promise<http.Server>((resolve) => {
       const s = app.listen(0, '127.0.0.1', () => resolve(s));
     });

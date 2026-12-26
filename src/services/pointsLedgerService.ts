@@ -31,8 +31,7 @@ import {
 } from './googleAuth';
 import {
   apiFetch,
-  getPlatformApiSessionToken,
-  getPlatformApiSessionUid,
+  shouldUseCloudflareWalletForUid,
 } from './platformApiService';
 import { getLocalDateKey } from './learningStreakService';
 import {
@@ -841,10 +840,8 @@ async function executeCommitAtomicPointsTransaction(params: {
     };
   }
 
-  // Cloudflare-first atomic wallet transaction (eliminates Firestore permission-denied RPCs)
-  const cfToken = getPlatformApiSessionToken();
-  const cfUid = getPlatformApiSessionUid();
-  if (cfToken && (!cfUid || cfUid === uid)) {
+  // Cloudflare wallet transaction (opt-in only; defaults to Firebase Firestore)
+  if (shouldUseCloudflareWalletForUid(uid)) {
     const cfRes = await apiFetch<{
       status?: 'committed' | 'duplicate' | 'rejected';
       txId?: string;
@@ -1622,9 +1619,7 @@ export async function commitVerifiedRewardedAdPoint(params: {
     verifiedTxs: [auditEntry, ...vault.verifiedTxs.filter((t) => t.txId !== cleanTxId)].slice(0, 200),
   });
 
-  const activeCfToken = getPlatformApiSessionToken();
-  const activeCfUid = getPlatformApiSessionUid();
-  const hasMatchingCfSession = Boolean(activeCfToken && (!activeCfUid || activeCfUid === params.uid));
+  const hasMatchingCfSession = shouldUseCloudflareWalletForUid(params.uid);
   if (!hasMatchingCfSession && isAuthenticatedUid(params.uid) && !isFirestoreServiceUnavailableBlocked()) {
     const adSession = await verifyFirebaseSessionForUid(params.uid);
     const db = adSession.ok ? getFirestoreDB() : null;
@@ -1824,10 +1819,8 @@ async function executeLoadVerifiedUserBalance(uid: string): Promise<VerifiedBala
   const vault = readLocalPointsVault(uid);
   const todayKey = getLocalDateKey();
 
-  // Cloudflare-first wallet balance & ledger load (zero Firestore RPC errors)
-  const cfToken = getPlatformApiSessionToken();
-  const cfUid = getPlatformApiSessionUid();
-  if (cfToken && (!cfUid || cfUid === uid)) {
+  // Cloudflare wallet balance & ledger load (opt-in only; defaults to Firebase Firestore)
+  if (shouldUseCloudflareWalletForUid(uid)) {
     const cfRes = await apiFetch<{
       ok?: boolean;
       exists?: boolean;
@@ -1857,10 +1850,19 @@ async function executeLoadVerifiedUserBalance(uid: string): Promise<VerifiedBala
       const serverTxIds = new Set(serverLedger.map((t) => t.txId));
       const stillPending = vault.pendingTxs.filter((t) => !serverTxIds.has(t.txId));
 
-      // Preserve existing local/migrated balance when server account has not been initialized yet
-      const confirmedPoints = d.exists ? Math.max(0, Number(d.points ?? 0)) : vault.points;
-      const confirmedTotal = d.exists ? Math.max(confirmedPoints, Number(d.totalEarned ?? 0)) : Math.max(vault.totalEarned, confirmedPoints);
-      const confirmedToday = d.exists
+      // Preserve existing balance when server account is uninitialized or looks like an empty zero-balance stub
+      const serverPointsRaw = Math.max(0, Number(d.points ?? 0));
+      const serverLooksEmptyZero =
+        Boolean(d.exists) &&
+        serverPointsRaw === 0 &&
+        serverLedger.length === 0 &&
+        vault.points > 0;
+      const treatAsServerVerified = Boolean(d.exists) && !serverLooksEmptyZero;
+      const confirmedPoints = treatAsServerVerified ? serverPointsRaw : vault.points;
+      const confirmedTotal = treatAsServerVerified
+        ? Math.max(confirmedPoints, Number(d.totalEarned ?? 0))
+        : Math.max(vault.totalEarned, confirmedPoints);
+      const confirmedToday = treatAsServerVerified
         ? Math.max(Number(d.todayPoints ?? 0), vault.todayDateKey === todayKey ? vault.todayPoints : 0)
         : vault.todayPoints;
       const confirmedStreak = Math.max(vault.streakDays, Number(d.streakDays ?? 0));
@@ -1883,13 +1885,13 @@ async function executeLoadVerifiedUserBalance(uid: string): Promise<VerifiedBala
         activityXp: Math.max(vault.activityXp, Number(d.activityXp ?? 0)),
         dailyRewardPoints: Math.max(vault.dailyRewardPoints, Number(d.dailyRewardPoints ?? 0)),
         referralPoints: Math.max(vault.referralPoints, Number(d.referralPoints ?? 0)),
-        lastVerifiedAt: new Date().toISOString(),
+        lastVerifiedAt: treatAsServerVerified ? new Date().toISOString() : vault.lastVerifiedAt,
         pendingTxs: stillPending,
         verifiedTxs: mergedLedger,
       });
 
       return {
-        syncStatus: d.exists ? 'verified' : 'new_account',
+        syncStatus: treatAsServerVerified ? 'verified' : d.exists ? 'cached_unverified' : 'new_account',
         points: confirmedPoints,
         todayPoints: confirmedToday,
         totalEarned: confirmedTotal,

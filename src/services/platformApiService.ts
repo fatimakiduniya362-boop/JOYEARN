@@ -67,6 +67,30 @@ export function getPlatformApiSessionUid(): string | null {
   return null;
 }
 
+/**
+ * Firebase Firestore remains the default wallet & withdrawal data source until
+ * Cloudflare D1 migration and reconciliation are verified.
+ * Cloudflare wallet routing is strictly opt-in via VITE_USE_CLOUDFLARE_WALLET=true.
+ */
+export function isCloudflareWalletEnabled(): boolean {
+  try {
+    const raw =
+      (import.meta.env && import.meta.env.VITE_USE_CLOUDFLARE_WALLET) ??
+      (globalThis as any)?.process?.env?.VITE_USE_CLOUDFLARE_WALLET;
+    return String(raw ?? '').trim().toLowerCase() === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function shouldUseCloudflareWalletForUid(uid?: string): boolean {
+  if (!isCloudflareWalletEnabled()) return false;
+  const cfToken = getPlatformApiSessionToken();
+  if (!cfToken) return false;
+  const cfUid = getPlatformApiSessionUid();
+  return !uid || !cfUid || cfUid === uid;
+}
+
 export function isStaticOrWorkerOrigin(): boolean {
   if (typeof window === 'undefined' || !window.location) return false;
   const host = (window.location.hostname || '').toLowerCase();

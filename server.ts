@@ -781,6 +781,7 @@ export async function createJoyEarnServer(options?: {
   firestoreSsvConfig?: Partial<FirestoreSsvConfig>;
   disableGcpMetadata?: boolean;
   taskCallbackSecret?: string;
+  d1WalletEnabled?: boolean;
 }): Promise<{ app: express.Express; store: JoyEarnDiskStore }> {
   const app = express();
   const dataDir =
@@ -3644,6 +3645,11 @@ export async function createJoyEarnServer(options?: {
           env: {
             JOYEARN_DB: localD1,
             SESSION_HMAC_SECRET: SESSION_SIGNING_SECRET,
+            D1_WALLET_ENABLED:
+              (options?.d1WalletEnabled ??
+                String(process.env.D1_WALLET_ENABLED ?? '').trim().toLowerCase() === 'true')
+                ? 'true'
+                : 'false',
           },
           corsHeaders: {},
           verifiedCallerOverride,

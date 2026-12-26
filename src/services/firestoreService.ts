@@ -37,8 +37,7 @@ import { getLocalDateKey, getLocalMonthKey } from './learningStreakService';
 import { redactSensitiveText, safeLog } from '../utils/safeLogger';
 import {
   apiFetch,
-  getPlatformApiSessionToken,
-  getPlatformApiSessionUid,
+  shouldUseCloudflareWalletForUid,
 } from './platformApiService';
 
 export enum OperationType {
@@ -1733,9 +1732,7 @@ export async function submitWithdrawalRequestToCloud(
     ],
   };
 
-  const cfToken = getPlatformApiSessionToken();
-  const cfUid = getPlatformApiSessionUid();
-  const useCloudflareWithdrawals = Boolean(cfToken && (!cfUid || cfUid === userUid));
+  const useCloudflareWithdrawals = shouldUseCloudflareWalletForUid(userUid);
   if (useCloudflareWithdrawals) {
     const idempotencyKey = `wd_${userUid.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 20)}_${now.toISOString().slice(0, 10)}_${normalizedCashAmount}_${Math.random().toString(36).slice(2, 8)}`;
     const cfRes = await apiFetch<{
@@ -1970,16 +1967,36 @@ export async function loadUserWithdrawals(userUid: string, forceRefresh = false)
     } catch {}
   }
 
-  // Cloudflare-first withdrawal history load (never silently falls back to Firestore on error)
-  const cfToken = getPlatformApiSessionToken();
-  const cfUid = getPlatformApiSessionUid();
-  if (cfToken && (!cfUid || cfUid === userUid)) {
+  // Cloudflare withdrawal history load (opt-in only; defaults to Firebase Firestore)
+  if (shouldUseCloudflareWalletForUid(userUid)) {
     const cfRes = await apiFetch<{ ok?: boolean; requests?: WithdrawalRequest[] }>(
       '/api/v1/wallet/withdrawals',
       { method: 'GET', requireAuth: true, timeoutMs: 12_000 }
     );
     if (cfRes.ok && Array.isArray(cfRes.data?.requests)) {
       const list = cfRes.data!.requests!;
+      if (list.length === 0) {
+        // Never overwrite existing cached withdrawal history with an empty D1 response
+        try {
+          const cachedRaw = localStorage.getItem(cacheKey);
+          if (cachedRaw) {
+            const cachedList = JSON.parse(cachedRaw);
+            if (Array.isArray(cachedList) && cachedList.length > 0) {
+              return cachedList;
+            }
+          }
+          const allRaw = localStorage.getItem('joyearn_all_withdrawals');
+          if (allRaw) {
+            const allList: WithdrawalRequest[] = JSON.parse(allRaw);
+            const matching = Array.isArray(allList)
+              ? allList.filter((r) => !userUid || r.userUid === userUid || !r.userUid)
+              : [];
+            if (matching.length > 0) {
+              return matching;
+            }
+          }
+        } catch {}
+      }
       try {
         localStorage.setItem(cacheKey, JSON.stringify(list));
         localStorage.setItem(timeKey, String(now));
@@ -2043,8 +2060,7 @@ export async function loadPaginatedWithdrawalsForAdmin(
   pageSize: number = 50,
   lastVisibleCreatedAt?: string
 ): Promise<{ requests: WithdrawalRequest[]; hasMore: boolean; lastCreatedAt?: string }> {
-  const cfToken = getPlatformApiSessionToken();
-  if (cfToken) {
+  if (shouldUseCloudflareWalletForUid()) {
     const qs = new URLSearchParams({ limit: String(pageSize) });
     if (lastVisibleCreatedAt) qs.set('beforeCreatedAt', lastVisibleCreatedAt);
     const cfRes = await apiFetch<{
@@ -2083,10 +2099,11 @@ export async function loadPaginatedWithdrawalsForAdmin(
         list.push(d.data() as WithdrawalRequest);
       });
 
-      const hasMore = list.length === pageSize;
-      const lastCreatedAt = list.length > 0 ? list[list.length - 1].createdAt : undefined;
-
-      return { requests: list, hasMore, lastCreatedAt };
+      if (list.length > 0) {
+        const hasMore = list.length === pageSize;
+        const lastCreatedAt = list[list.length - 1].createdAt;
+        return { requests: list, hasMore, lastCreatedAt };
+      }
     } catch (err) {
       if (isQuotaOrResourceExhausted(err)) {
         notifyServerBusy();
@@ -2144,8 +2161,7 @@ export async function updateWithdrawalStatus(
     throw new Error('A Rejection Reason is required when rejecting a withdrawal.');
   }
 
-  const cfToken = getPlatformApiSessionToken();
-  if (cfToken) {
+  if (shouldUseCloudflareWalletForUid()) {
     const cfRes = await apiFetch<{ ok?: boolean; request?: WithdrawalRequest; error?: string }>(
       `/api/v1/admin/withdrawals/${encodeURIComponent(requestId)}`,
       {

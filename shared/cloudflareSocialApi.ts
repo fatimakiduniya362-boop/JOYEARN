@@ -75,6 +75,8 @@ export interface CloudflareSocialEnv {
   PUSH_WEBHOOK_URL?: string;
   PUSH_WEBHOOK_SECRET?: string;
   NTFY_TOPIC_URL?: string;
+  // Keeps Firebase as wallet/withdrawal source of truth unless explicitly set to 'true'
+  D1_WALLET_ENABLED?: string;
 }
 
 export interface CfVerifiedCaller {
@@ -754,6 +756,8 @@ export async function dispatchCloudflareSocialApi(params: {
     });
   }
 
+  const d1WalletEnabled = String(env.D1_WALLET_ENABLED ?? '').trim().toLowerCase() === 'true';
+
   // Honest health probe showing which Cloudflare bindings are active
   if (pathname === '/api/v1/health/cloudflare' && method === 'GET') {
     const pushInfo = getPushProviderStatus(env);
@@ -766,8 +770,25 @@ export async function dispatchCloudflareSocialApi(params: {
         hmacSecretConfigured: Boolean(env.SESSION_HMAC_SECRET && env.SESSION_HMAC_SECRET.length >= 16),
         pushProvider: pushInfo.provider,
         pushConfigured: pushInfo.configured,
+        walletBackend: d1WalletEnabled ? 'cloudflare_d1' : 'firebase_default',
       },
       200,
+      corsHeaders
+    );
+  }
+
+  // Keep Firebase as the wallet & withdrawal source of truth until D1 migration and reconciliation are verified.
+  // Blocks older cached bundles from initializing zero-balance D1 rows or returning empty withdrawal lists.
+  if (
+    (pathname.startsWith('/api/v1/wallet') || pathname.startsWith('/api/v1/admin/withdrawals')) &&
+    !d1WalletEnabled
+  ) {
+    return json(
+      {
+        error: 'Wallet and withdrawals remain on Firebase until D1 migration and reconciliation are verified.',
+        code: 'wallet_on_firebase',
+      },
+      503,
       corsHeaders
     );
   }

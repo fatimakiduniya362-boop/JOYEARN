@@ -135,6 +135,7 @@ async function runTests() {
   const env: WorkerEnv = {
     JOYEARN_DB: createSqliteD1Adapter(sqlDb),
     SESSION_HMAC_SECRET: TEST_SECRET,
+    D1_WALLET_ENABLED: 'true',
   };
 
   // Issue 2 signed guest sessions via real Worker endpoint
@@ -254,7 +255,9 @@ async function runTests() {
     return callWorker(pathOnly, init);
   }) as typeof fetch;
 
+  const prevWalletFlag = process.env.VITE_USE_CLOUDFLARE_WALLET;
   try {
+    process.env.VITE_USE_CLOUDFLARE_WALLET = 'true';
     setPlatformApiSessionToken(user1.token, user1.uid);
     const loaded = await loadVerifiedUserBalance(user1.uid, { forceRefresh: true });
     assert.equal(loaded.syncStatus, 'verified');
@@ -293,6 +296,8 @@ async function runTests() {
     assert.equal(isFirestoreServiceUnavailableBlocked(), false);
     console.log('✓ 5: Client ledger routes via Cloudflare D1, survives offline outage & replays idempotently');
   } finally {
+    if (prevWalletFlag === undefined) delete process.env.VITE_USE_CLOUDFLARE_WALLET;
+    else process.env.VITE_USE_CLOUDFLARE_WALLET = prevWalletFlag;
     globalThis.fetch = origFetch;
     setPlatformApiSessionToken(null, null);
   }
