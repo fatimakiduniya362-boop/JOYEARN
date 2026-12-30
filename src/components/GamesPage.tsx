@@ -15,7 +15,8 @@ export type StandaloneGameTarget =
   | 'wheel'
   | 'garden'
   | 'kids'
-  | 'car_racing';
+  | 'car_racing'
+  | 'candy_ball_rush';
 
 export type MiniGameTarget = 'match' | 'puzzle' | 'memory';
 
@@ -88,6 +89,13 @@ export const GamesPage: React.FC<GamesPageProps> = ({
   };
   const games: ArcadeGameCard[] = useMemo(
     () => [
+      {
+        id: 'candy_ball_rush',
+        title: 'Candy Ball Rush 3D',
+        urduTitle: 'کینڈی بال رش 3D',
+        isTreasureHighlight: true,
+        action: () => onLaunchStandaloneGame('candy_ball_rush'),
+      },
       {
         id: 'car_racing',
         title: 'JoyEarn Car Racing',

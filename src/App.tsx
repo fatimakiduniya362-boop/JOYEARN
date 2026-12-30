@@ -150,6 +150,9 @@ const MessyRoomGameModal = lazy(() => import('./components/MessyRoomGameModal').
 const CannonBlastGameModal = lazy(() => import('./components/CannonBlastGameModal').then((m) => ({ default: m.CannonBlastGameModal })));
 const TreasureMazeGameModal = lazy(() => import('./components/TreasureMazeGameModal').then((m) => ({ default: m.TreasureMazeGameModal })));
 const CarRacingGameModal = lazy(() => import('./components/CarRacingGameModal').then((m) => ({ default: m.CarRacingGameModal })));
+const CandyBallRushGameModal = lazy(() => import('./components/CandyBallRushGameModal').then((m) => ({ default: m.CandyBallRushGameModal })));
+const PastPapersScreen = lazy(() => import('./components/PastPapersScreen').then((m) => ({ default: m.PastPapersScreen })));
+const SavedPapersScreen = lazy(() => import('./components/SavedPapersScreen').then((m) => ({ default: m.SavedPapersScreen })));
 import { useMotionPreferences } from './utils/motionPreferences';
 import { RewardCelebrationOverlay, RewardCelebrationPayload } from './components/RewardCelebrationOverlay';
 const EarningDashboardsSection = lazy(() => import('./components/EarningDashboardsSection').then((m) => ({ default: m.EarningDashboardsSection })));
@@ -174,7 +177,7 @@ import {
   GameTaskItem,
 } from './services/gameTasksService';
 
-export type NavTab = 'home' | 'watch' | 'vlogs' | 'games' | 'tasks' | 'wallet' | 'profile';
+export type NavTab = 'home' | 'past_papers' | 'watch' | 'vlogs' | 'games' | 'tasks' | 'wallet' | 'saved_papers' | 'profile';
 
 export type ActiveModalType =
   | null
@@ -187,6 +190,7 @@ export type ActiveModalType =
   | 'cannon_blast'
   | 'treasure_maze'
   | 'car_racing'
+  | 'candy_ball_rush'
   | 'tasks'
   | 'invite'
   | 'wallet'
@@ -1366,7 +1370,7 @@ export default function App() {
   }, []);
 
   // Active primary bottom navigation tab & navigation history
-  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [activeTab, setActiveTab] = useState<NavTab>('past_papers');
   const [vlogsInitialTab, setVlogsInitialTab] = useState<'videos' | 'vlogs'>('videos');
   const [learnNavTarget, setLearnNavTarget] = useState<{
     section: 'alphabet' | 'numbers' | 'bioscience' | 'offline' | 'daily_quiz' | 'quizzes';
@@ -1577,8 +1581,8 @@ export default function App() {
   }, []);
 
   const tabScrollPositions = useRef<Record<string, number>>({});
-  const tabHistoryRef = useRef<NavTab[]>(['home']);
-  const activeTabRef = useRef<NavTab>('home');
+  const tabHistoryRef = useRef<NavTab[]>(['past_papers']);
+  const activeTabRef = useRef<NavTab>('past_papers');
   const activeModalRef = useRef<ActiveModalType | null>(null);
 
   useEffect(() => {
@@ -1610,7 +1614,7 @@ export default function App() {
       // 2. If tab history has depth, return to the previous tab
       if (tabHistoryRef.current.length > 1) {
         tabHistoryRef.current.pop();
-        const prevTab = tabHistoryRef.current[tabHistoryRef.current.length - 1] || 'home';
+        const prevTab = tabHistoryRef.current[tabHistoryRef.current.length - 1] || 'past_papers';
         setActiveTab(prevTab);
         // Scroll restoration
         requestAnimationFrame(() => {
@@ -1621,8 +1625,8 @@ export default function App() {
             window.scrollTo({ top: 0, behavior: 'instant' });
           }
         });
-      } else if (activeTabRef.current !== 'home') {
-        setActiveTab('home');
+      } else if (activeTabRef.current !== 'past_papers') {
+        setActiveTab('past_papers');
         window.scrollTo({ top: 0, behavior: 'instant' });
       }
     };
@@ -2825,6 +2829,19 @@ export default function App() {
 
         {/* DEDICATED VIDEOS & COMMUNITY VLOGS PAGE (Two Tabs: "Videos" & "Vlogs") */}
         <Suspense fallback={lazyScreenFallback}>
+        {activeTab === 'past_papers' && (
+          <PastPapersScreen
+            userUid={currentUser?.uid}
+            seniorMode={effectiveUrdu}
+          />
+        )}
+        {activeTab === 'saved_papers' && (
+          <SavedPapersScreen
+            userUid={currentUser?.uid}
+            seniorMode={effectiveUrdu}
+            onBrowsePapers={() => handleSelectTab('past_papers')}
+          />
+        )}
         {activeTab === 'vlogs' && (
           <div className="pb-24">
             <VlogsSection
@@ -3199,6 +3216,16 @@ export default function App() {
         {/* JoyEarn Car Racing Modal */}
         {activeModal === 'car_racing' && (
           <CarRacingGameModal
+            isOpen={true}
+            onClose={() => setActiveModal(null)}
+            userUid={currentUser?.uid}
+            reducedMotion={reducedMotion}
+          />
+        )}
+
+        {/* Candy Ball Rush 3D Modal */}
+        {activeModal === 'candy_ball_rush' && (
+          <CandyBallRushGameModal
             isOpen={true}
             onClose={() => setActiveModal(null)}
             userUid={currentUser?.uid}

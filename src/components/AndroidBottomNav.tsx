@@ -1,9 +1,9 @@
 import React from 'react';
-import { Gamepad2, CheckSquare, User } from 'lucide-react';
+import { Gamepad2, CheckSquare, Bookmark } from 'lucide-react';
 import { motion } from 'motion/react';
 import { hapticService } from '../services/haptics';
 
-export type BottomNavTab = 'home' | 'watch' | 'vlogs' | 'games' | 'tasks' | 'wallet' | 'profile' | 'badges';
+export type BottomNavTab = 'home' | 'past_papers' | 'watch' | 'vlogs' | 'games' | 'tasks' | 'wallet' | 'saved_papers' | 'profile' | 'badges';
 
 interface AndroidBottomNavProps {
   activeTab: BottomNavTab;
@@ -151,44 +151,44 @@ export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
   darkMode = false,
 }) => {
   const tabs: Array<{
-    id: 'home' | 'games' | 'tasks' | 'wallet' | 'profile';
+    id: 'past_papers' | 'games' | 'tasks' | 'wallet' | 'saved_papers';
     label: string;
     urduLabel: string;
-    iconType: 'reels' | 'games' | 'tasks' | 'violet' | 'profile';
+    iconType: 'past_papers' | 'games' | 'tasks' | 'violet' | 'save';
   }> = [
     {
-      id: 'home',
-      label: 'Reels',
-      urduLabel: 'ریلز',
-      iconType: 'reels',
+      id: 'past_papers',
+      label: 'PAST PAPERS',
+      urduLabel: 'ماضی کے پرچے',
+      iconType: 'past_papers',
     },
     {
       id: 'games',
-      label: 'Games',
+      label: 'GAMES',
       urduLabel: 'گیمز',
       iconType: 'games',
     },
     {
       id: 'tasks',
-      label: 'Tasks',
+      label: 'TASKS',
       urduLabel: 'ٹاسک',
       iconType: 'tasks',
     },
     {
       id: 'wallet',
-      label: 'Violet',
+      label: 'VIOLET',
       urduLabel: 'وائلیٹ',
       iconType: 'violet',
     },
     {
-      id: 'profile',
-      label: 'Profile',
-      urduLabel: 'پروفائل',
-      iconType: 'profile',
+      id: 'saved_papers',
+      label: 'SAVE',
+      urduLabel: 'محفوظ',
+      iconType: 'save',
     },
   ];
 
-  const handleTabClick = (tabId: 'home' | 'games' | 'tasks' | 'wallet' | 'profile') => {
+  const handleTabClick = (tabId: 'past_papers' | 'games' | 'tasks' | 'wallet' | 'saved_papers') => {
     hapticService.selection();
     onSelectTab(tabId);
   };
@@ -256,8 +256,47 @@ export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
                   : 'text-slate-600 dark:text-slate-300 group-hover:text-pink-500'
               }`}
             >
-              {tab.iconType === 'reels' ? (
-                <ReelsNavIcon active={isActive} className="w-[22px] h-[22px]" />
+              {tab.iconType === 'past_papers' ? (
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  xmlns="http://www.w3.org/2000/svg"
+                  className="w-[22px] h-[22px]"
+                  aria-hidden="true"
+                >
+                  <rect
+                    x="6.5"
+                    y="2.5"
+                    width="13"
+                    height="16"
+                    rx="2"
+                    transform="rotate(6 6.5 2.5)"
+                    fill={activeTab === 'past_papers' ? '#f472b6' : 'currentColor'}
+                    fillOpacity={activeTab === 'past_papers' ? '0.35' : '0.16'}
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                  />
+                  <path
+                    d="M4 6.5C4 5.39543 4.89543 4.5 6 4.5H15C16.1046 4.5 17 5.39543 17 6.5V19.5C17 20.6046 16.1046 21.5 15 21.5H6C4.89543 21.5 4 20.6046 4 19.5V6.5Z"
+                    fill={activeTab === 'past_papers' ? 'currentColor' : 'none'}
+                    fillOpacity={activeTab === 'past_papers' ? '0.18' : '0'}
+                    stroke="currentColor"
+                    strokeWidth={activeTab === 'past_papers' ? '1.9' : '1.7'}
+                  />
+                  <path
+                    d="M7.2 9H13.8M7.2 12.2H13.8M7.2 15.4H11.2"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d="M11.6 17.8L12.9 19.1L15.1 16.6"
+                    stroke="#34d399"
+                    strokeWidth="1.9"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
               ) : tab.iconType === 'violet' ? (
                 <VioletDiamondIcon active={isActive} className="w-[23px] h-[23px]" />
               ) : tab.iconType === 'games' ? (
@@ -265,7 +304,11 @@ export const AndroidBottomNav: React.FC<AndroidBottomNavProps> = ({
               ) : tab.iconType === 'tasks' ? (
                 <CheckSquare className="w-[21px] h-[21px]" strokeWidth={isActive ? 2.25 : 1.75} />
               ) : (
-                <User className="w-[21px] h-[21px]" strokeWidth={isActive ? 2.25 : 1.75} />
+                <Bookmark
+                  className="w-[21px] h-[21px]"
+                  strokeWidth={isActive ? 2.2 : 1.75}
+                  fill={isActive ? 'currentColor' : 'none'}
+                />
               )}
             </motion.span>
 

@@ -12,7 +12,8 @@ export type ArcadeArtworkId =
   | 'lucky_wheel'
   | 'virtual_garden'
   | 'kids'
-  | 'car_racing';
+  | 'car_racing'
+  | 'candy_ball_rush';
 
 interface GameArcadeArtworkProps {
   gameId: ArcadeArtworkId;
@@ -49,6 +50,19 @@ export const GameArcadeArtwork: React.FC<GameArcadeArtworkProps> = ({
           />
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-transparent via-[#1b0848]/30 to-[#16063d]/88" />
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-[#120434]/95 to-transparent" />
+        </div>
+      );
+
+    case 'candy_ball_rush':
+      return (
+        <div className="relative w-full h-full overflow-hidden bg-[#2b0f6e]">
+          <img
+            src="/assets/aistudio/Joy_Earn__Candy_Ball_Rush_14523846.png"
+            alt="Candy Ball Rush 3D"
+            className={`w-full h-full object-cover object-center scale-[1.06] ${floatCls}`}
+          />
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-transparent via-[#1b0848]/25 to-[#16063d]/82" />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-[#120434]/92 to-transparent" />
         </div>
       );
 
