@@ -7,6 +7,12 @@ export type AssessmentType =
   | 'practice_paper'
   | 'unavailable';
 
+export type PaperCategoryBucket =
+  | 'official_annual'
+  | 'official_model'
+  | 'sba_assessment'
+  | 'practice_paper';
+
 export type PaperAvailabilityStatus =
   | 'verified_complete'
   | 'partial_verified'
@@ -17,16 +23,35 @@ export type VerificationStatus =
   | 'needs_review'
   | 'unverified';
 
+export type VerificationDetailLabel =
+  | 'Verified Against Official Key'
+  | 'Independently Solved and Checked'
+  | 'Requires Expert Review'
+  | 'Source Question Unclear';
+
+export type HsscGroupId =
+  | 'all'
+  | 'pre_medical'
+  | 'pre_engineering'
+  | 'ics'
+  | 'humanities'
+  | 'commerce';
+
 export type PaperSectionType =
   | 'mcq'
   | 'fill_in_blanks'
   | 'true_false'
+  | 'matching'
+  | 'definition'
   | 'short_question'
   | 'long_question'
+  | 'numerical'
   | 'calculation'
   | 'word_problem'
   | 'geometry'
   | 'diagram_table'
+  | 'comprehension'
+  | 'practical'
   | 'other';
 
 export type ExplanationLanguage = 'en' | 'ur' | 'both';
@@ -59,7 +84,9 @@ export interface PastPaperQuestion {
   englishExplanation: string;
   urduExplanation: string;
   marks?: number;
+  subQuestionCount?: number;
   verificationStatus: VerificationStatus;
+  verificationDetail?: VerificationDetailLabel;
   answerKeyDiscrepancyNote?: string;
   sourcePageRef?: string;
 }
@@ -92,6 +119,10 @@ export type SubjectCurriculumStatus =
 export interface PastPaperRecord {
   id: string;
   year: number;
+  academicYear?: string;
+  examinationType?: string;
+  paperType?: string;
+  categoryBucket?: PaperCategoryBucket;
   paperTitle: string;
   subject: string;
   grade: 'Class 5';
@@ -127,16 +158,32 @@ export interface PastPaperProgress {
   updatedAt: number;
 }
 
+export type PaperCompletenessBadge =
+  | 'COMPLETE & SOLVED'
+  | 'SOLVED (REVIEW PENDING)'
+  | 'PARTIAL'
+  | 'KEY ONLY'
+  | 'UNAVAILABLE';
+
 export interface PastPaperIntegritySummary {
   paperId: string;
   year: number;
   totalOriginalQuestions: number | null;
   extractedCount: number;
+  transcribedCount: number;
+  totalMcqs: number;
+  totalShortQuestions: number;
+  totalLongQuestions: number;
+  totalNumericalQuestions: number;
+  totalSubQuestions: number;
   answeredCount: number;
   verifiedCount: number;
   unverifiedOrReviewCount: number;
+  pendingReviewCount: number;
+  missingOrUnreadableCount: number;
   duplicateQuestionIds: string[];
   isComplete: boolean;
+  statusLabel: PaperCompletenessBadge;
 }
 
 export interface SavedPaperEntry {
@@ -154,4 +201,3 @@ export interface SavedPapersState {
   entries: SavedPaperEntry[];
   updatedAt: string;
 }
-

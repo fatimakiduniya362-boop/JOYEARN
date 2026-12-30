@@ -46,6 +46,10 @@ export function buildPracticePaperRecord(params: {
   return {
     id,
     year: 2025,
+    academicYear: '2024–2025',
+    examinationType: 'Practice Material (Not an Official Past Paper)',
+    paperType: 'Practice Q&A Bank',
+    categoryBucket: 'practice_paper',
     paperTitle: `${titleUpper} – Practice Questions & Answers`,
     subject: params.subjectTitle,
     grade: 'Class 5', // legacy literal compatibility; true class shown in BoardPaperItem.classLabel

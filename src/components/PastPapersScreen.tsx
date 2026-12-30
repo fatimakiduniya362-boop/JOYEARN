@@ -15,6 +15,12 @@ import {
 } from 'lucide-react';
 import {
   BOARD_CLASSES_CATALOG,
+  BOARD_EXAM_CLASSES_CATALOG,
+  BOARD_EXAM_CLASS_NUMBERS,
+  HSSC_GROUPS,
+  PAPER_CATEGORY_BUCKET_LABELS,
+  PRACTICE_ONLY_CLASSES_CATALOG,
+  doesSubjectBelongToHsscGroup,
   getAllPracticeBanksForClass,
   getClassEntryByNumber,
   getPapersForClass,
@@ -40,6 +46,8 @@ import {
 import { soundService } from '../services/soundService';
 import type {
   ExplanationLanguage,
+  HsscGroupId,
+  PaperCategoryBucket,
   PastPaperProgress,
   PastPaperQuestion,
   PastPaperRecord,
@@ -88,13 +96,35 @@ export function formatPaperCardTitle(paper: Pick<PastPaperRecord, 'year' | 'subj
   return `${paper.year} ${paper.subject}`;
 }
 
-const STAGE_FILTERS: Array<{ id: ClassStageFilter; label: string }> = [
-  { id: 'all', label: 'All Classes' },
-  { id: 'primary', label: 'Primary (1–5)' },
-  { id: 'middle', label: 'Middle (6–8)' },
-  { id: 'matric', label: 'Matric (9–10)' },
-  { id: 'inter', label: 'Inter (11–12)' },
+const BOARD_STAGE_FILTERS: Array<{ id: ClassStageFilter; label: string }> = [
+  { id: 'all', label: 'All Exam Classes (6)' },
+  { id: 'exam_assessment', label: 'Assessment (5, 8)' },
+  { id: 'ssc', label: 'SSC (9–10)' },
+  { id: 'hssc', label: 'HSSC (11–12)' },
 ];
+
+const CATEGORY_FILTER_OPTIONS: Array<{
+  id: 'all' | Exclude<PaperCategoryBucket, 'practice_paper'>;
+  label: string;
+}> = [
+  { id: 'all', label: 'All Papers' },
+  { id: 'official_annual', label: 'Official Annual' },
+  { id: 'official_model', label: 'Official Model' },
+  { id: 'sba_assessment', label: 'SBA Assessment' },
+];
+
+function isBoardExamClass(classNumber: number): boolean {
+  return (BOARD_EXAM_CLASS_NUMBERS as readonly number[]).includes(classNumber);
+}
+
+function parseMcqCorrectOption(correctAnswer: string): { letter: string; text: string } | null {
+  const m = /^\(([a-dA-D])\)\s*(.*)$/.exec(correctAnswer.trim());
+  if (!m) return null;
+  return {
+    letter: m[1].toUpperCase(),
+    text: m[2].trim() || correctAnswer.trim(),
+  };
+}
 
 type PaperViewMode = 'complete' | 'qa' | 'practice';
 
@@ -109,8 +139,13 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
   seniorMode = false,
   onBack,
 }) => {
+  const [homeMode, setHomeMode] = useState<'board' | 'practice'>('board');
   const [selectedClassNumber, setSelectedClassNumber] = useState<number | null>(null);
-  const [classSectionTab, setClassSectionTab] = useState<'practice' | 'official'>('practice');
+  const [classSectionTab, setClassSectionTab] = useState<'official' | 'practice'>('official');
+  const [selectedCategoryBucket, setSelectedCategoryBucket] = useState<
+    'all' | Exclude<PaperCategoryBucket, 'practice_paper'>
+  >('all');
+  const [selectedHsscGroup, setSelectedHsscGroup] = useState<HsscGroupId>('all');
   const [selectedBoardId, setSelectedBoardId] = useState<BoardId | null>(null);
   const [selectedSubjectSlug, setSelectedSubjectSlug] = useState<string>('all');
   const [selectedPracticeSubjectSlug, setSelectedPracticeSubjectSlug] = useState<string>('');
@@ -174,6 +209,15 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
   const filteredClassPapers = useMemo(() => {
     const q = classSearch.trim().toLowerCase();
     return classPapers.filter((item) => {
+      if (selectedCategoryBucket !== 'all' && item.categoryBucket !== selectedCategoryBucket) {
+        return false;
+      }
+      if (
+        selectedClass &&
+        !doesSubjectBelongToHsscGroup(selectedClass.classNumber, selectedHsscGroup, item.subjectSlug)
+      ) {
+        return false;
+      }
       if (selectedSubjectSlug !== 'all' && item.subjectSlug !== selectedSubjectSlug) {
         return false;
       }
@@ -187,15 +231,33 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
         item.subjectUrduTitle.toLowerCase().includes(q) ||
         item.boardName.toLowerCase().includes(q) ||
         item.classLabel.toLowerCase().includes(q) ||
+        item.examinationType.toLowerCase().includes(q) ||
+        item.academicYear.toLowerCase().includes(q) ||
         String(item.year).includes(q)
       );
     });
-  }, [classPapers, selectedSubjectSlug, selectedYear, classSearch]);
+  }, [
+    classPapers,
+    selectedCategoryBucket,
+    selectedClass,
+    selectedHsscGroup,
+    selectedSubjectSlug,
+    selectedYear,
+    classSearch,
+  ]);
 
-  const filteredClasses = useMemo(() => {
+  const filteredBoardClasses = useMemo(() => {
     const q = globalSearch.trim().toLowerCase();
-    return BOARD_CLASSES_CATALOG.filter((cls) => {
-      if (stageFilter !== 'all' && cls.stage !== stageFilter) return false;
+    return BOARD_EXAM_CLASSES_CATALOG.filter((cls) => {
+      if (stageFilter === 'exam_assessment' && cls.classNumber !== 5 && cls.classNumber !== 8) {
+        return false;
+      }
+      if (stageFilter === 'ssc' && cls.classNumber !== 9 && cls.classNumber !== 10) {
+        return false;
+      }
+      if (stageFilter === 'hssc' && cls.classNumber !== 11 && cls.classNumber !== 12) {
+        return false;
+      }
       if (!q) return true;
       return (
         cls.label.toLowerCase().includes(q) ||
@@ -207,18 +269,45 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
     });
   }, [stageFilter, globalSearch]);
 
+  const filteredPracticeOnlyClasses = useMemo(() => {
+    const q = globalSearch.trim().toLowerCase();
+    return PRACTICE_ONLY_CLASSES_CATALOG.filter((cls) => {
+      if (!q) return true;
+      return (
+        cls.label.toLowerCase().includes(q) ||
+        cls.levelLabel.toLowerCase().includes(q) ||
+        cls.subjects.some((s) => s.title.toLowerCase().includes(q))
+      );
+    });
+  }, [globalSearch]);
+
+  const filteredAllPracticeClasses = useMemo(() => {
+    const q = globalSearch.trim().toLowerCase();
+    return BOARD_CLASSES_CATALOG.filter((cls) => {
+      if (!isBoardExamClass(cls.classNumber)) return false;
+      if (!q) return true;
+      return (
+        cls.label.toLowerCase().includes(q) ||
+        cls.subjects.some((s) => s.title.toLowerCase().includes(q))
+      );
+    });
+  }, [globalSearch]);
+
   const globalPaperMatches = useMemo(() => {
     const q = globalSearch.trim();
     if (q.length < 2) return [];
     return searchBoardPapers(q);
   }, [globalSearch]);
 
-  const openClass = (classNumber: number) => {
+  const openClass = (classNumber: number, preferredTab?: 'official' | 'practice') => {
     const cls = getClassEntryByNumber(classNumber);
     if (!cls) return;
     soundService.playClick();
+    const isExam = isBoardExamClass(classNumber);
     setSelectedClassNumber(classNumber);
-    setClassSectionTab('practice');
+    setClassSectionTab(isExam ? (preferredTab ?? 'official') : 'practice');
+    setSelectedCategoryBucket('all');
+    setSelectedHsscGroup('all');
     setSelectedBoardId(cls.boards[0]?.id ?? null);
     setSelectedSubjectSlug('all');
     setSelectedPracticeSubjectSlug(cls.subjects[0]?.slug ?? '');
@@ -250,6 +339,12 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
           categoryLabel: openedItem.categoryLabel,
           availabilityLabel: openedItem.availabilityLabel,
           displayTitle: openedItem.title,
+          academicYear: openedItem.academicYear,
+          examinationType: openedItem.examinationType,
+          paperType: openedItem.paperType,
+          categoryBucket: openedItem.categoryBucket,
+          questionCount: openedItem.questionCount,
+          answerVerificationStatus: openedItem.answerVerificationStatus,
           isPracticeBank: Boolean(openedItem.isPracticeBank),
         }}
         userUid={userUid}
@@ -273,12 +368,27 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
     );
   }
 
-  // LEVEL 2: INSIDE A SELECTED CLASS (Practice Q&A Tab + Official Past Papers Tab — Strictly Separate)
+  // LEVEL 2: INSIDE A SELECTED CLASS (Official / Exam Papers vs Practice Q&A — Strictly Separate)
   if (selectedClass && activeBoard) {
-    const availableSubjectsForBoard =
+    const isExamClass = isBoardExamClass(selectedClass.classNumber);
+    const isHsscClass = selectedClass.classNumber === 11 || selectedClass.classNumber === 12;
+    const baseSubjectsForBoard =
       activeBoard.id === 'pectaa_model'
         ? selectedClass.subjects.filter((s) => Boolean(s.hasPectaaGrade8ModelPaper))
         : selectedClass.subjects;
+    const availableSubjectsForBoard = baseSubjectsForBoard.filter((s) =>
+      doesSubjectBelongToHsscGroup(selectedClass.classNumber, selectedHsscGroup, s.slug)
+    );
+    const activeHsscGroupDef = isHsscClass
+      ? HSSC_GROUPS.find((g) => g.id === selectedHsscGroup) ?? null
+      : null;
+
+    const categoryCounts = {
+      all: classPapers.length,
+      official_annual: classPapers.filter((p) => p.categoryBucket === 'official_annual').length,
+      official_model: classPapers.filter((p) => p.categoryBucket === 'official_model').length,
+      sba_assessment: classPapers.filter((p) => p.categoryBucket === 'sba_assessment').length,
+    };
 
     const classPracticeBanks = getAllPracticeBanksForClass(selectedClass.classNumber);
     const activePracticeBank =
@@ -297,8 +407,9 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
       );
     });
 
+    const effectiveTab: 'official' | 'practice' = isExamClass ? classSectionTab : 'practice';
     const classHeading =
-      classSectionTab === 'practice' && activePracticeBank
+      effectiveTab === 'practice' && activePracticeBank
         ? `${selectedClass.label.toUpperCase()} – ${activePracticeBank.subjectTitle.toUpperCase()}`
         : `${selectedClass.label.toUpperCase()} – PAST PAPERS`;
 
@@ -319,7 +430,11 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
               <span>{seniorMode ? 'تمام کلاسیں' : 'All Classes'}</span>
             </button>
             <span className="px-2.5 py-1 rounded-full bg-pink-50 dark:bg-slate-800 border border-pink-100 dark:border-slate-700 text-[10px] font-extrabold text-pink-600 dark:text-pink-300">
-              {classSectionTab === 'practice' ? 'Practice Material' : activeBoard.categoryLabel}
+              {effectiveTab === 'practice'
+                ? isExamClass
+                  ? 'Practice Material'
+                  : 'Non-Board Practice Q&A'
+                : activeBoard.shortName}
             </span>
           </div>
 
@@ -329,7 +444,7 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
                 {classHeading}
               </h1>
               <p className="text-xs font-semibold text-pink-600 dark:text-pink-400 mt-0.5">
-                {classSectionTab === 'practice'
+                {effectiveTab === 'practice'
                   ? 'PRACTICE QUESTIONS & ANSWERS (Not an Official Paper)'
                   : `${selectedClass.levelLabel} • ${activeBoard.shortName}`}
               </p>
@@ -339,40 +454,45 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
             </div>
           </div>
 
-          {/* Strictly Separate Sections: Practice Q&A vs Official Past Papers */}
-          <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-pink-50/70 dark:bg-slate-950 border border-pink-100 dark:border-slate-800 p-1">
-            <button
-              type="button"
-              onClick={() => {
-                soundService.playClick();
-                setClassSectionTab('practice');
-              }}
-              className={`py-2 px-3 rounded-xl text-xs font-extrabold transition-all ${
-                classSectionTab === 'practice'
-                  ? 'bg-pink-500 text-white shadow-sm'
-                  : 'text-slate-700 dark:text-slate-300'
-              }`}
-            >
-              Practice Q&A
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                soundService.playClick();
-                setClassSectionTab('official');
-              }}
-              className={`py-2 px-3 rounded-xl text-xs font-extrabold transition-all ${
-                classSectionTab === 'official'
-                  ? 'bg-pink-500 text-white shadow-sm'
-                  : 'text-slate-700 dark:text-slate-300'
-              }`}
-            >
-              Official Past Papers
-            </button>
-          </div>
+          {isExamClass ? (
+            <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-pink-50/70 dark:bg-slate-950 border border-pink-100 dark:border-slate-800 p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  soundService.playClick();
+                  setClassSectionTab('official');
+                }}
+                className={`py-2 px-3 rounded-xl text-xs font-extrabold transition-all ${
+                  effectiveTab === 'official'
+                    ? 'bg-pink-500 text-white shadow-sm'
+                    : 'text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                Official Past Papers
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundService.playClick();
+                  setClassSectionTab('practice');
+                }}
+                className={`py-2 px-3 rounded-xl text-xs font-extrabold transition-all ${
+                  effectiveTab === 'practice'
+                    ? 'bg-pink-500 text-white shadow-sm'
+                    : 'text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                Practice Q&amp;A
+              </button>
+            </div>
+          ) : (
+            <div className="rounded-xl bg-pink-50/70 dark:bg-slate-950 border border-pink-100 dark:border-slate-800 px-3 py-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              {selectedClass.label} is not an official board examination class. Showing curriculum Practice Q&amp;A only.
+            </div>
+          )}
         </div>
 
-        {classSectionTab === 'practice' ? (
+        {effectiveTab === 'practice' ? (
           <div className="space-y-3">
             {/* Subject Selector Chips */}
             <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
@@ -494,8 +614,35 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
         ) : (
           <>
 
-        {/* Search + Board / Subject / Year Filters */}
+        {/* Search + Category / Board / Group / Subject / Year Filters */}
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-pink-100 dark:border-slate-800 p-3 shadow-sm space-y-2.5">
+          {/* Category Buckets (Never Mix Annual / Model / SBA) */}
+          <div className="flex gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+            {CATEGORY_FILTER_OPTIONS.filter((opt) =>
+              opt.id === 'all' ? true : categoryCounts[opt.id] > 0 || selectedCategoryBucket === opt.id
+            ).map((opt) => {
+              const active = selectedCategoryBucket === opt.id;
+              const count = opt.id === 'all' ? categoryCounts.all : categoryCounts[opt.id];
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    soundService.playClick();
+                    setSelectedCategoryBucket(opt.id);
+                  }}
+                  className={`shrink-0 px-2.5 py-1 rounded-full text-[10px] font-extrabold border transition-all tabular-nums ${
+                    active
+                      ? 'bg-pink-500 border-pink-500 text-white shadow-sm'
+                      : 'bg-pink-50/70 dark:bg-slate-800 border-pink-100 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {opt.label} ({count})
+                </button>
+              );
+            })}
+          </div>
+
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -532,6 +679,7 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
                     soundService.playClick();
                     setSelectedBoardId(e.target.value as BoardId);
                     setSelectedSubjectSlug('all');
+                    setSelectedCategoryBucket('all');
                   }}
                   className="w-full rounded-xl bg-pink-50/60 dark:bg-slate-950 border border-pink-200/80 dark:border-slate-700 px-2.5 py-2 text-xs font-bold text-slate-800 dark:text-white focus:outline-none focus:border-pink-500"
                 >
@@ -545,10 +693,10 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
             ) : (
               <div>
                 <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wide block mb-1">
-                  Assessment
+                  Authority
                 </span>
                 <div className="rounded-xl bg-pink-50/60 dark:bg-slate-950 border border-pink-100 dark:border-slate-800 px-2.5 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
-                  {activeBoard.shortName}
+                  {selectedClass.authoritySummary}
                 </div>
               </div>
             )}
@@ -578,6 +726,55 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
               </select>
             </label>
           </div>
+
+          {/* HSSC Group Selector for Classes 11–12 */}
+          {isHsscClass && (
+            <div className="space-y-1.5">
+              <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wide block">
+                Study Group (HSSC)
+              </span>
+              <div className="flex gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundService.playClick();
+                    setSelectedHsscGroup('all');
+                    setSelectedSubjectSlug('all');
+                  }}
+                  className={`shrink-0 px-2.5 py-1 rounded-full text-[10px] font-extrabold border transition-all ${
+                    selectedHsscGroup === 'all'
+                      ? 'bg-pink-500 border-pink-500 text-white'
+                      : 'bg-pink-50 dark:bg-slate-800 border-pink-100 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  All Groups
+                </button>
+                {HSSC_GROUPS.map((grp) => (
+                  <button
+                    key={grp.id}
+                    type="button"
+                    onClick={() => {
+                      soundService.playClick();
+                      setSelectedHsscGroup(grp.id);
+                      setSelectedSubjectSlug('all');
+                    }}
+                    className={`shrink-0 px-2.5 py-1 rounded-full text-[10px] font-extrabold border transition-all ${
+                      selectedHsscGroup === grp.id
+                        ? 'bg-pink-500 border-pink-500 text-white'
+                        : 'bg-white dark:bg-slate-800 border-pink-100 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {grp.shortLabel}
+                  </button>
+                ))}
+              </div>
+              {activeHsscGroupDef && (
+                <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                  {activeHsscGroupDef.note}
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Subject Pills */}
           <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
@@ -623,11 +820,17 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
           <span className="tabular-nums">
             {filteredClassPapers.length} {filteredClassPapers.length === 1 ? 'paper' : 'papers'}
           </span>
-          {(selectedSubjectSlug !== 'all' || selectedYear !== 'all' || classSearch.trim()) && (
+          {(selectedCategoryBucket !== 'all' ||
+            selectedHsscGroup !== 'all' ||
+            selectedSubjectSlug !== 'all' ||
+            selectedYear !== 'all' ||
+            classSearch.trim()) && (
             <button
               type="button"
               onClick={() => {
                 soundService.playClick();
+                setSelectedCategoryBucket('all');
+                setSelectedHsscGroup('all');
                 setSelectedSubjectSlug('all');
                 setSelectedYear('all');
                 setClassSearch('');
@@ -705,7 +908,40 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
         </div>
       </div>
 
-      {/* Search + Simple Stage Filters */}
+      {/* Top-level Mode Switcher: Board Exam Classes (6) vs Practice Q&A (Classes 1–12) */}
+      <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-pink-100 dark:border-slate-800 p-1 shadow-sm">
+        <button
+          type="button"
+          onClick={() => {
+            soundService.playClick();
+            setHomeMode('board');
+            setStageFilter('all');
+          }}
+          className={`py-2 px-3 rounded-xl text-xs font-extrabold transition-all ${
+            homeMode === 'board'
+              ? 'bg-pink-500 text-white shadow-sm'
+              : 'text-slate-700 dark:text-slate-300'
+          }`}
+        >
+          Board Exam Classes (6)
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            soundService.playClick();
+            setHomeMode('practice');
+          }}
+          className={`py-2 px-3 rounded-xl text-xs font-extrabold transition-all ${
+            homeMode === 'practice'
+              ? 'bg-pink-500 text-white shadow-sm'
+              : 'text-slate-700 dark:text-slate-300'
+          }`}
+        >
+          Practice Q&amp;A (1–12)
+        </button>
+      </div>
+
+      {/* Search + Stage Filters */}
       <div className="space-y-2.5">
         <div className="relative">
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -729,54 +965,55 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
           )}
         </div>
 
-        <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-          {STAGE_FILTERS.map((filter) => {
-            const active = stageFilter === filter.id;
-            return (
-              <button
-                key={filter.id}
-                type="button"
-                onClick={() => {
-                  soundService.playClick();
-                  setStageFilter(filter.id);
-                }}
-                className={`shrink-0 px-3 py-1.5 rounded-full text-[11px] font-extrabold border transition-all ${
-                  active
-                    ? 'bg-pink-500 border-pink-500 text-white shadow-sm'
-                    : 'bg-white dark:bg-slate-900 border-pink-100 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-pink-300'
-                }`}
-              >
-                {filter.label}
-              </button>
-            );
-          })}
-        </div>
+        {homeMode === 'board' && (
+          <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+            {BOARD_STAGE_FILTERS.map((filter) => {
+              const active = stageFilter === filter.id;
+              return (
+                <button
+                  key={filter.id}
+                  type="button"
+                  onClick={() => {
+                    soundService.playClick();
+                    setStageFilter(filter.id);
+                  }}
+                  className={`shrink-0 px-3 py-1.5 rounded-full text-[11px] font-extrabold border transition-all ${
+                    active
+                      ? 'bg-pink-500 border-pink-500 text-white shadow-sm'
+                      : 'bg-white dark:bg-slate-900 border-pink-100 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-pink-300'
+                  }`}
+                >
+                  {filter.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {/* Matching Classes (Ascending Order: Class 1 -> Class 12) */}
-      {(filteredClasses.length > 0 || globalPaperMatches.length === 0) && (
+      {homeMode === 'board' ? (
         <section className="space-y-2.5">
           <div className="flex items-center justify-between px-1">
             <h2 className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Select Class
+              Punjab Examination Classes
             </h2>
             <span className="text-[11px] font-bold text-pink-600 dark:text-pink-400 tabular-nums">
-              {filteredClasses.length} {filteredClasses.length === 1 ? 'class' : 'classes'}
+              {filteredBoardClasses.length} {filteredBoardClasses.length === 1 ? 'class' : 'classes'}
             </span>
           </div>
 
-          {filteredClasses.length === 0 ? (
+          {filteredBoardClasses.length === 0 ? (
             <div className="rounded-2xl bg-white dark:bg-slate-900 border border-pink-100 dark:border-slate-800 p-6 text-center text-xs font-bold text-slate-500 dark:text-slate-300">
-              No classes or papers match your search.
+              No exam classes match your search.
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-2.5">
-              {filteredClasses.map((cls) => (
+              {filteredBoardClasses.map((cls) => (
                 <button
                   key={cls.id}
                   type="button"
-                  onClick={() => openClass(cls.classNumber)}
-                  className="text-left rounded-2xl bg-white dark:bg-slate-900 border border-pink-100 dark:border-slate-800 hover:border-pink-300 dark:hover:border-pink-500/60 p-3.5 shadow-sm transition-all active:scale-[0.98] flex flex-col justify-between gap-2.5 min-h-[104px]"
+                  onClick={() => openClass(cls.classNumber, 'official')}
+                  className="text-left rounded-2xl bg-white dark:bg-slate-900 border border-pink-100 dark:border-slate-800 hover:border-pink-300 dark:hover:border-pink-500/60 p-3.5 shadow-sm transition-all active:scale-[0.98] flex flex-col justify-between gap-2.5 min-h-[108px]"
                 >
                   <div className="flex items-center justify-between gap-2 w-full">
                     <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-pink-50 to-rose-100 dark:from-pink-950/70 dark:to-rose-900/40 border border-pink-200/80 dark:border-pink-500/30 flex items-center justify-center shrink-0">
@@ -794,15 +1031,120 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
                     <p className="text-[11px] font-semibold text-pink-600 dark:text-pink-400 mt-0.5 truncate">
                       {cls.authoritySummary}
                     </p>
-                    <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums">
-                      {cls.subjects.length} subjects
+                    <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 mt-0.5 truncate">
+                      {cls.levelLabel}
                     </p>
                   </div>
                 </button>
               ))}
             </div>
           )}
+
+          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1 pt-1">
+            Classes 1–4, 6 &amp; 7 are not official board exam classes. Switch to{' '}
+            <button
+              type="button"
+              onClick={() => {
+                soundService.playClick();
+                setHomeMode('practice');
+              }}
+              className="text-pink-600 dark:text-pink-400 font-extrabold underline"
+            >
+              Practice Q&amp;A (1–12)
+            </button>{' '}
+            to study their complete question banks.
+          </p>
         </section>
+      ) : (
+        <div className="space-y-4">
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between px-1">
+              <h2 className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Non-Board Practice Q&amp;A (Classes 1–4, 6–7)
+              </h2>
+              <span className="text-[11px] font-bold text-pink-600 dark:text-pink-400 tabular-nums">
+                {filteredPracticeOnlyClasses.length} classes
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              {filteredPracticeOnlyClasses.map((cls) => {
+                const count = getAllPracticeBanksForClass(cls.classNumber).reduce(
+                  (sum, b) => sum + b.questionCount,
+                  0
+                );
+                return (
+                  <button
+                    key={cls.id}
+                    type="button"
+                    onClick={() => openClass(cls.classNumber, 'practice')}
+                    className="text-left rounded-2xl bg-white dark:bg-slate-900 border border-pink-100 dark:border-slate-800 hover:border-pink-300 p-3.5 shadow-sm transition-all active:scale-[0.98] flex flex-col justify-between gap-2 min-h-[100px]"
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <div className="w-9 h-9 rounded-xl bg-pink-50 dark:bg-slate-800 border border-pink-200/80 dark:border-pink-500/30 flex items-center justify-center">
+                        <span className="text-sm font-black text-pink-600 dark:text-pink-300 tabular-nums">
+                          {cls.classNumber}
+                        </span>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-pink-400" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-black text-slate-900 dark:text-white truncate">
+                        {seniorMode ? cls.urduLabel : cls.label}
+                      </h3>
+                      <p className="text-[10px] font-bold text-pink-600 dark:text-pink-400 mt-0.5 tabular-nums">
+                        {cls.subjects.length} subjects • {count} Q&amp;A
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between px-1">
+              <h2 className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Exam Classes Practice Q&amp;A (5, 8–12)
+              </h2>
+              <span className="text-[11px] font-bold text-pink-600 dark:text-pink-400 tabular-nums">
+                {filteredAllPracticeClasses.length} classes
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              {filteredAllPracticeClasses.map((cls) => {
+                const count = getAllPracticeBanksForClass(cls.classNumber).reduce(
+                  (sum, b) => sum + b.questionCount,
+                  0
+                );
+                return (
+                  <button
+                    key={cls.id}
+                    type="button"
+                    onClick={() => openClass(cls.classNumber, 'practice')}
+                    className="text-left rounded-2xl bg-white dark:bg-slate-900 border border-pink-100 dark:border-slate-800 hover:border-pink-300 p-3.5 shadow-sm transition-all active:scale-[0.98] flex flex-col justify-between gap-2 min-h-[100px]"
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <div className="w-9 h-9 rounded-xl bg-pink-50 dark:bg-slate-800 border border-pink-200/80 dark:border-pink-500/30 flex items-center justify-center">
+                        <span className="text-sm font-black text-pink-600 dark:text-pink-300 tabular-nums">
+                          {cls.classNumber}
+                        </span>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-pink-400" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-black text-slate-900 dark:text-white truncate">
+                        {seniorMode ? cls.urduLabel : cls.label}
+                      </h3>
+                      <p className="text-[10px] font-bold text-pink-600 dark:text-pink-400 mt-0.5 tabular-nums">
+                        {cls.subjects.length} subjects • {count} Q&amp;A
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        </div>
       )}
 
       {/* Direct Paper Search Results when searching across classes */}
@@ -861,9 +1203,13 @@ const BoardPaperCard: React.FC<BoardPaperCardProps> = ({
       ? 'bg-pink-50 text-pink-700 border-pink-200 dark:bg-pink-950/60 dark:text-pink-300 dark:border-pink-700/50'
       : item.availabilityLabel === 'Solved (Review)' || item.availabilityLabel === 'Partial'
       ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-700/50'
+      : item.availabilityLabel === 'Key Only'
+      ? 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-700/50'
       : item.availabilityLabel === 'Official Portal'
       ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-700/50'
       : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
+
+  const bucketLabel = PAPER_CATEGORY_BUCKET_LABELS[item.categoryBucket];
 
   return (
     <article
@@ -894,10 +1240,12 @@ const BoardPaperCard: React.FC<BoardPaperCardProps> = ({
             <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${statusStyles}`}>
               {item.availabilityLabel}
             </span>
-            <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-              {item.isPracticeBank
-                ? `${item.record.questions.length} Q&A`
-                : item.categoryLabel}
+            <span className="text-[10px] font-extrabold text-pink-600 dark:text-pink-400">
+              {bucketLabel}
+            </span>
+            <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+              • {item.academicYear}
+              {item.questionCount > 0 ? ` • ${item.questionCount} Qs` : ''}
             </span>
           </div>
         </div>
@@ -1036,6 +1384,12 @@ export interface PastPaperDetailMeta {
   categoryLabel: string;
   availabilityLabel: string;
   displayTitle: string;
+  academicYear?: string;
+  examinationType?: string;
+  paperType?: string;
+  categoryBucket?: PaperCategoryBucket;
+  questionCount?: number;
+  answerVerificationStatus?: string;
   isPracticeBank?: boolean;
 }
 
@@ -1071,6 +1425,7 @@ export const PastPaperDetailView: React.FC<PastPaperDetailViewProps> = ({
     isPracticeBank ? 'complete' : 'qa'
   );
   const [showExplanations, setShowExplanations] = useState(true);
+  const [showAnswers, setShowAnswers] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [revisionOnly, setRevisionOnly] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -1291,6 +1646,39 @@ export const PastPaperDetailView: React.FC<PastPaperDetailViewProps> = ({
         </div>
       ) : (
         <div className="space-y-3">
+          {/* 11-Field Paper Metadata Info (Collapsible) */}
+          <details className="rounded-2xl bg-white dark:bg-slate-900 border border-pink-100 dark:border-slate-800 px-4 py-3 shadow-sm">
+            <summary className="cursor-pointer text-xs font-extrabold text-slate-700 dark:text-slate-200 flex items-center gap-2 list-none">
+              <FileText className="w-3.5 h-3.5 text-pink-500" />
+              <span>Paper Information &amp; Source Record</span>
+            </summary>
+            <div className="pt-3 mt-2 border-t border-pink-50 dark:border-slate-800 grid grid-cols-2 gap-2 text-[11px]">
+              {[
+                { k: 'Class', v: classLabel },
+                { k: 'Board / Authority', v: boardName },
+                { k: 'Subject', v: paper.subject },
+                { k: 'Academic Year', v: meta?.academicYear ?? paper.academicYear ?? `${paper.year - 1}–${paper.year}` },
+                { k: 'Exam Year', v: String(paper.year) },
+                { k: 'Examination Type', v: meta?.examinationType ?? paper.examinationType ?? categoryLabel },
+                { k: 'Paper Type', v: meta?.paperType ?? paper.paperType ?? 'Combined Objective & Subjective' },
+                { k: 'Question Count', v: String(paper.questions.length) },
+                { k: 'Availability', v: availabilityLabel },
+                { k: 'Verification', v: meta?.answerVerificationStatus ?? paper.answerKeyStatus },
+              ].map((row) => (
+                <div key={row.k} className="rounded-xl bg-pink-50/40 dark:bg-slate-950 px-2.5 py-1.5">
+                  <div className="text-[9px] font-bold uppercase text-slate-400">{row.k}</div>
+                  <div className="font-bold text-slate-800 dark:text-slate-100 leading-snug">{row.v}</div>
+                </div>
+              ))}
+              <div className="col-span-2 rounded-xl bg-pink-50/40 dark:bg-slate-950 px-2.5 py-1.5">
+                <div className="text-[9px] font-bold uppercase text-slate-400">Original Source</div>
+                <div className="font-semibold text-slate-700 dark:text-slate-200 leading-snug">
+                  {paper.originalSource}
+                </div>
+              </div>
+            </div>
+          </details>
+
           {isPracticeBank ? (
             <div className="rounded-2xl bg-pink-50/70 dark:bg-slate-900 border border-pink-200/80 dark:border-pink-500/30 px-3.5 py-2.5 flex items-center justify-between gap-2">
               <span className="text-[11px] font-extrabold text-pink-700 dark:text-pink-300">
@@ -1306,26 +1694,29 @@ export const PastPaperDetailView: React.FC<PastPaperDetailViewProps> = ({
                 <h2 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
                   Completeness Report
                 </h2>
-                <span className="text-[10px] font-extrabold text-pink-600 dark:text-pink-300">
-                  {paper.availabilityStatus === 'verified_complete'
-                    ? 'Verified Complete'
-                    : 'Needs Source Review'}
+                <span
+                  className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${
+                    summary.statusLabel === 'COMPLETE & SOLVED'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300'
+                  }`}
+                >
+                  {summary.statusLabel}
                 </span>
               </div>
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-center">
+              <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5 text-center">
                 {[
                   { label: 'Original', value: summary.totalOriginalQuestions ?? '—' },
-                  { label: 'Added', value: summary.extractedCount },
+                  { label: 'Transcribed', value: summary.transcribedCount },
+                  { label: 'MCQs', value: summary.totalMcqs },
+                  { label: 'Short', value: summary.totalShortQuestions },
+                  { label: 'Long', value: summary.totalLongQuestions },
+                  { label: 'Numerical', value: summary.totalNumericalQuestions },
+                  { label: 'Sub-Qs', value: summary.totalSubQuestions },
                   { label: 'Answered', value: summary.answeredCount },
                   { label: 'Verified', value: summary.verifiedCount },
-                  {
-                    label: 'Missing',
-                    value:
-                      summary.totalOriginalQuestions !== null
-                        ? Math.max(0, summary.totalOriginalQuestions - summary.extractedCount)
-                        : '—',
-                  },
-                  { label: 'Needs Review', value: summary.unverifiedOrReviewCount },
+                  { label: 'Review', value: summary.pendingReviewCount },
+                  { label: 'Missing', value: summary.missingOrUnreadableCount },
                 ].map((tile) => (
                   <div
                     key={tile.label}
@@ -1415,7 +1806,18 @@ export const PastPaperDetailView: React.FC<PastPaperDetailViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundService.playClick();
+                    setShowAnswers((prev) => !prev);
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl bg-pink-50 dark:bg-slate-800 text-pink-700 dark:text-slate-200 font-bold flex items-center gap-1.5"
+                >
+                  {showAnswers ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  <span>{showAnswers ? 'Hide Answers' : 'Show Answers'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -1481,6 +1883,7 @@ export const PastPaperDetailView: React.FC<PastPaperDetailViewProps> = ({
                   key={q.id}
                   question={q}
                   isPractice={false}
+                  showAnswers={showAnswers}
                   showExplanations={showExplanations}
                   language={progress.preferredLanguage}
                   isMarkedForRevision={progress.revisionQuestionIds.includes(q.id)}
@@ -1516,6 +1919,7 @@ export const PastPaperDetailView: React.FC<PastPaperDetailViewProps> = ({
                 <QuestionCard
                   question={activeQuestion}
                   isPractice={viewMode === 'practice'}
+                  showAnswers={showAnswers}
                   showExplanations={showExplanations}
                   language={progress.preferredLanguage}
                   isMarkedForRevision={progress.revisionQuestionIds.includes(activeQuestion.id)}
@@ -1590,6 +1994,7 @@ export const PastPaperDetailView: React.FC<PastPaperDetailViewProps> = ({
 interface QuestionCardProps {
   question: PastPaperQuestion;
   isPractice: boolean;
+  showAnswers: boolean;
   showExplanations: boolean;
   language: ExplanationLanguage;
   isMarkedForRevision: boolean;
@@ -1603,6 +2008,7 @@ interface QuestionCardProps {
 const QuestionCard: React.FC<QuestionCardProps> = ({
   question,
   isPractice,
+  showAnswers,
   showExplanations,
   language,
   isMarkedForRevision,
@@ -1612,8 +2018,15 @@ const QuestionCard: React.FC<QuestionCardProps> = ({
   onToggleComplete,
   onSelectPracticeAnswer,
 }) => {
-  const showAnswerNow = !isPractice || Boolean(selectedPracticeAnswer);
+  const showAnswerNow = showAnswers && (!isPractice || Boolean(selectedPracticeAnswer));
   const isVerified = question.verificationStatus === 'verified';
+  const verificationBadgeText =
+    question.verificationDetail ??
+    (isVerified ? 'Independently Solved and Checked' : 'Requires Expert Review');
+  const mcqParsed =
+    question.section === 'mcq' && question.options?.length
+      ? parseMcqCorrectOption(question.correctAnswer)
+      : null;
 
   return (
     <article className="rounded-2xl bg-white dark:bg-slate-900 border border-pink-100 dark:border-slate-800 p-4 space-y-3 shadow-sm">
@@ -1622,11 +2035,15 @@ const QuestionCard: React.FC<QuestionCardProps> = ({
           <span className="px-2 py-0.5 rounded-lg bg-pink-50 dark:bg-slate-800 text-[10px] font-black text-pink-600 dark:text-pink-300 uppercase">
             {question.sectionLabel}
           </span>
-          {!isVerified && (
-            <span className="px-2 py-0.5 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-700/50 text-[10px] font-black text-amber-800 dark:text-amber-300 uppercase">
-              Needs Review
-            </span>
-          )}
+          <span
+            className={`px-2 py-0.5 rounded-lg border text-[10px] font-extrabold ${
+              isVerified
+                ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-700/50 text-emerald-700 dark:text-emerald-300'
+                : 'bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-700/50 text-amber-800 dark:text-amber-300'
+            }`}
+          >
+            {verificationBadgeText}
+          </span>
           {typeof question.marks === 'number' && (
             <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
               {question.marks} mark{question.marks === 1 ? '' : 's'}
@@ -1771,19 +2188,37 @@ const QuestionCard: React.FC<QuestionCardProps> = ({
 
       {showAnswerNow && (
         <div className="space-y-2.5 pt-2 border-t border-pink-100 dark:border-slate-800">
-          <div className="text-xs leading-relaxed">
-            <strong
-              className={
-                isVerified
-                  ? 'text-emerald-700 dark:text-emerald-300'
-                  : 'text-amber-700 dark:text-amber-300'
-              }
-            >
-              Correct Answer:{' '}
-            </strong>
-            <span className="font-bold text-slate-900 dark:text-white">
-              {question.correctAnswer}
-            </span>
+          <div className="text-xs leading-relaxed space-y-0.5">
+            {mcqParsed && (
+              <div>
+                <strong
+                  className={
+                    isVerified
+                      ? 'text-emerald-700 dark:text-emerald-300'
+                      : 'text-amber-700 dark:text-amber-300'
+                  }
+                >
+                  Correct Option:{' '}
+                </strong>
+                <span className="font-black text-slate-900 dark:text-white">
+                  {mcqParsed.letter}
+                </span>
+              </div>
+            )}
+            <div>
+              <strong
+                className={
+                  isVerified
+                    ? 'text-emerald-700 dark:text-emerald-300'
+                    : 'text-amber-700 dark:text-amber-300'
+                }
+              >
+                Correct Answer:{' '}
+              </strong>
+              <span className="font-bold text-slate-900 dark:text-white">
+                {mcqParsed ? mcqParsed.text : question.correctAnswer}
+              </span>
+            </div>
           </div>
 
           {question.answerKeyDiscrepancyNote && (

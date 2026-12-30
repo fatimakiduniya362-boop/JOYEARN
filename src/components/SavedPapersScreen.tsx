@@ -74,6 +74,13 @@ export const SavedPapersScreen: React.FC<SavedPapersScreenProps> = ({
           categoryLabel: openedItem.categoryLabel,
           availabilityLabel: openedItem.availabilityLabel,
           displayTitle: openedItem.title,
+          academicYear: openedItem.academicYear,
+          examinationType: openedItem.examinationType,
+          paperType: openedItem.paperType,
+          categoryBucket: openedItem.categoryBucket,
+          questionCount: openedItem.questionCount,
+          answerVerificationStatus: openedItem.answerVerificationStatus,
+          isPracticeBank: Boolean(openedItem.isPracticeBank),
         }}
         userUid={userUid}
         seniorMode={seniorMode}
@@ -158,6 +165,8 @@ export const SavedPapersScreen: React.FC<SavedPapersScreenProps> = ({
                 ? 'bg-pink-50 text-pink-700 border-pink-200 dark:bg-pink-950/60 dark:text-pink-300'
                 : item.availabilityLabel === 'Solved (Review)' || item.availabilityLabel === 'Partial'
                 ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300'
+                : item.availabilityLabel === 'Key Only'
+                ? 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300'
                 : item.availabilityLabel === 'Official Portal'
                 ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300'
                 : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';

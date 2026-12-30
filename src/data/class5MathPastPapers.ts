@@ -84,6 +84,10 @@ const RAW_CLASS_5_MATH_PAPERS: PastPaperRecord[] = [
   {
     id: 'class5-math-2025',
     year: 2025,
+    academicYear: '2024–2025',
+    examinationType: 'School-Based Assessment (SBA)',
+    paperType: 'Combined Objective & Subjective',
+    categoryBucket: 'sba_assessment',
     paperTitle: '2025 – Mathematics',
     subject: 'Mathematics',
     grade: 'Class 5',
@@ -103,6 +107,10 @@ const RAW_CLASS_5_MATH_PAPERS: PastPaperRecord[] = [
   {
     id: 'class5-math-2023',
     year: 2023,
+    academicYear: '2022–2023',
+    examinationType: 'School-Based Assessment (SBA)',
+    paperType: 'Answer Key Only (Question PDF Blocked)',
+    categoryBucket: 'sba_assessment',
     paperTitle: '2023 – Mathematics',
     subject: 'Mathematics',
     grade: 'Class 5',
@@ -139,6 +147,10 @@ const RAW_CLASS_5_MATH_PAPERS: PastPaperRecord[] = [
   {
     id: 'class5-math-2022',
     year: 2022,
+    academicYear: '2021–2022',
+    examinationType: 'School-Based Assessment (SBA)',
+    paperType: 'Combined Objective & Subjective',
+    categoryBucket: 'sba_assessment',
     paperTitle: '2022 – Mathematics',
     subject: 'Mathematics',
     grade: 'Class 5',
@@ -157,6 +169,10 @@ const RAW_CLASS_5_MATH_PAPERS: PastPaperRecord[] = [
   {
     id: 'class5-math-2021',
     year: 2021,
+    academicYear: '2020–2021',
+    examinationType: 'School-Based Assessment (SBA)',
+    paperType: 'Combined Objective & Subjective',
+    categoryBucket: 'sba_assessment',
     paperTitle: '2021 – Mathematics',
     subject: 'Mathematics',
     grade: 'Class 5',
@@ -213,6 +229,11 @@ export function getPastPaperIntegritySummary(paper: PastPaperRecord): PastPaperI
   let answeredCount = 0;
   let verifiedCount = 0;
   let unverifiedOrReviewCount = 0;
+  let totalMcqs = 0;
+  let totalShortQuestions = 0;
+  let totalLongQuestions = 0;
+  let totalNumericalQuestions = 0;
+  let totalSubQuestions = 0;
 
   for (const q of paper.questions) {
     if (seen.has(q.id)) {
@@ -228,26 +249,73 @@ export function getPastPaperIntegritySummary(paper: PastPaperRecord): PastPaperI
     } else {
       unverifiedOrReviewCount += 1;
     }
+
+    if (q.section === 'mcq') totalMcqs += 1;
+    if (
+      q.section === 'short_question' ||
+      q.section === 'definition' ||
+      q.section === 'fill_in_blanks' ||
+      q.section === 'true_false' ||
+      q.section === 'matching'
+    ) {
+      totalShortQuestions += 1;
+    }
+    if (q.section === 'long_question' || q.section === 'geometry' || q.section === 'diagram_table') {
+      totalLongQuestions += 1;
+    }
+    if (q.section === 'numerical' || q.section === 'calculation' || q.section === 'word_problem') {
+      totalNumericalQuestions += 1;
+    }
+    if (typeof q.subQuestionCount === 'number' && q.subQuestionCount > 0) {
+      totalSubQuestions += q.subQuestionCount;
+    } else if (/\([a-z]\)/i.test(q.originalQuestionNumber)) {
+      totalSubQuestions += 1;
+    }
   }
 
   const extractedCount = paper.questions.length;
+  const missingOrUnreadableCount =
+    paper.totalOriginalQuestions !== null
+      ? Math.max(0, paper.totalOriginalQuestions - extractedCount)
+      : 0;
+
   const isComplete =
     paper.totalOriginalQuestions !== null &&
     paper.totalOriginalQuestions > 0 &&
     extractedCount === paper.totalOriginalQuestions &&
     answeredCount === extractedCount &&
     verifiedCount === extractedCount &&
+    unverifiedOrReviewCount === 0 &&
     duplicateQuestionIds.length === 0;
+
+  const statusLabel: PastPaperIntegritySummary['statusLabel'] = isComplete
+    ? 'COMPLETE & SOLVED'
+    : extractedCount === 0
+    ? paper.paperType?.toLowerCase().includes('answer key only')
+      ? 'KEY ONLY'
+      : 'UNAVAILABLE'
+    : paper.totalOriginalQuestions !== null && extractedCount === paper.totalOriginalQuestions
+    ? 'SOLVED (REVIEW PENDING)'
+    : 'PARTIAL';
 
   return {
     paperId: paper.id,
     year: paper.year,
     totalOriginalQuestions: paper.totalOriginalQuestions,
     extractedCount,
+    transcribedCount: extractedCount,
+    totalMcqs,
+    totalShortQuestions,
+    totalLongQuestions,
+    totalNumericalQuestions,
+    totalSubQuestions,
     answeredCount,
     verifiedCount,
     unverifiedOrReviewCount,
+    pendingReviewCount: unverifiedOrReviewCount,
+    missingOrUnreadableCount,
     duplicateQuestionIds,
     isComplete,
+    statusLabel,
   };
 }

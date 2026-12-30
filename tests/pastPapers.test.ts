@@ -3,6 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   BOARD_CLASSES_CATALOG,
+  BOARD_EXAM_CLASSES_CATALOG,
+  BOARD_EXAM_CLASS_NUMBERS,
+  HSSC_GROUPS,
+  PAPER_CATEGORY_BUCKET_LABELS,
+  PRACTICE_ONLY_CLASSES_CATALOG,
+  PRACTICE_ONLY_CLASS_NUMBERS,
+  doesSubjectBelongToHsscGroup,
   findBoardPaperById,
   getAllPracticeBanksForClass,
   getPapersForClass,
@@ -90,6 +97,11 @@ function run() {
         assert.equal(p.categoryKind, 'model_paper');
         assert.equal(p.record.questions.length, 36);
         assert.equal(p.availabilityLabel, 'Solved (Review)');
+      } else if (p.id === 'class5-math-2023') {
+        assert.equal(p.categoryKind, 'sba');
+        assert.equal(p.categoryBucket, 'sba_assessment');
+        assert.equal(p.record.questions.length, 0);
+        assert.equal(p.availabilityLabel, 'Key Only');
       } else {
         assert.equal(p.categoryKind, 'sba', `${p.id} should be sba`);
         assert.equal(p.record.questions.length, 0, `${p.id} should have 0 questions`);
@@ -193,8 +205,11 @@ function run() {
 
   // 2023 keeps official key metadata honestly without fabricating question statements
   const p2023 = mathPapers.find((p) => p.id === 'class5-math-2023')!;
+  const s2023 = getPastPaperIntegritySummary(p2023);
   assert.equal(p2023.availabilityStatus, 'unavailable');
   assert.equal(p2023.questions.length, 0);
+  assert.equal(s2023.statusLabel, 'KEY ONLY');
+  assert.equal(s2023.missingOrUnreadableCount, 25);
   assert.ok(p2023.answerKeyStatus.includes('1:d'));
   assert.ok(p2023.answerKeyStatus.includes('25:d'));
 
@@ -499,8 +514,141 @@ function run() {
   assert.equal(searchBoardPapers('vowels')[0]?.id, 'practice-class-1-english');
   assert.ok(searchBoardPapers('Class 1').some((p) => p.id === 'practice-class-1-english'));
 
+  // 10. Master Spec: Strict 6 Board Exam Classes vs 6 Practice-Only Classes, 9 Punjab BISE Boards, HSSC Groups
+  assert.deepEqual([...BOARD_EXAM_CLASS_NUMBERS], [5, 8, 9, 10, 11, 12]);
+  assert.deepEqual([...PRACTICE_ONLY_CLASS_NUMBERS], [1, 2, 3, 4, 6, 7]);
+  assert.deepEqual(
+    BOARD_EXAM_CLASSES_CATALOG.map((c) => c.classNumber),
+    [5, 8, 9, 10, 11, 12]
+  );
+  assert.deepEqual(
+    PRACTICE_ONLY_CLASSES_CATALOG.map((c) => c.classNumber),
+    [1, 2, 3, 4, 6, 7]
+  );
+  for (const cls of PRACTICE_ONLY_CLASSES_CATALOG) {
+    assert.ok(cls.authoritySummary.includes('Non-Board'));
+  }
+
+  // All 9 real Punjab BISE boards present for Classes 9–12
+  const requiredPunjabBiseIds = [
+    'bise_lahore',
+    'bise_gujranwala',
+    'bise_faisalabad',
+    'bise_multan',
+    'bise_rawalpindi',
+    'bise_sargodha',
+    'bise_bahawalpur',
+    'bise_dgkhan',
+    'bise_sahiwal',
+  ];
+  for (const classNum of [9, 10, 11, 12]) {
+    const cls = BOARD_EXAM_CLASSES_CATALOG.find((c) => c.classNumber === classNum)!;
+    const boardIds = cls.boards.map((b) => b.id);
+    for (const reqId of requiredPunjabBiseIds) {
+      assert.ok(boardIds.includes(reqId as never), `Class ${classNum} missing ${reqId}`);
+    }
+  }
+
+  // HSSC Groups filtering for Classes 11–12
+  assert.deepEqual(
+    HSSC_GROUPS.map((g) => g.id),
+    ['pre_medical', 'pre_engineering', 'ics', 'humanities', 'commerce']
+  );
+  assert.equal(doesSubjectBelongToHsscGroup(11, 'pre_medical', 'biology'), true);
+  assert.equal(doesSubjectBelongToHsscGroup(11, 'pre_medical', 'mathematics'), false);
+  assert.equal(doesSubjectBelongToHsscGroup(11, 'pre_engineering', 'mathematics'), true);
+  assert.equal(doesSubjectBelongToHsscGroup(11, 'pre_engineering', 'biology'), false);
+  assert.equal(doesSubjectBelongToHsscGroup(12, 'ics', 'computer_science'), true);
+  assert.equal(doesSubjectBelongToHsscGroup(12, 'ics', 'chemistry'), false);
+  assert.equal(doesSubjectBelongToHsscGroup(12, 'ics', 'biology'), false);
+  assert.equal(doesSubjectBelongToHsscGroup(9, 'pre_medical', 'mathematics'), true);
+
+  // Strict 4-category buckets & 11 metadata fields on every BoardPaperItem
+  assert.deepEqual(Object.keys(PAPER_CATEGORY_BUCKET_LABELS).sort(), [
+    'official_annual',
+    'official_model',
+    'practice_paper',
+    'sba_assessment',
+  ]);
+  for (const sampleId of [
+    'class5-math-2024',
+    'class5-math-2019-model',
+    'class5-math-2023',
+    'class5-math-2025',
+    'class-9-bise_lahore-physics-2024',
+    'class-8-pectaa_model-mathematics-2024',
+    'practice-class-1-english',
+  ]) {
+    const item = findBoardPaperById(sampleId)!;
+    assert.ok(item, `Missing sample paper ${sampleId}`);
+    assert.ok(item.classLabel.length > 0);
+    assert.ok(item.boardName.length > 0);
+    assert.ok(item.subjectTitle.length > 0);
+    assert.ok(item.academicYear.length > 0);
+    assert.ok(item.year > 0);
+    assert.ok(item.examinationType.length > 0);
+    assert.ok(item.paperType.length > 0);
+    assert.ok(item.record.originalSource.length > 0);
+    assert.ok(item.availabilityLabel.length > 0);
+    assert.equal(typeof item.questionCount, 'number');
+    assert.ok(item.answerVerificationStatus.length > 0);
+  }
+  assert.equal(findBoardPaperById('class5-math-2024')!.categoryBucket, 'sba_assessment');
+  assert.equal(findBoardPaperById('class5-math-2019-model')!.categoryBucket, 'official_model');
+  assert.equal(findBoardPaperById('class-9-bise_lahore-physics-2024')!.categoryBucket, 'official_annual');
+  assert.equal(findBoardPaperById('practice-class-1-english')!.categoryBucket, 'practice_paper');
+
+  // 4-tier verificationDetail labels & expanded Completeness Tracker
+  assert.equal(s2024.statusLabel, 'SOLVED (REVIEW PENDING)');
+  assert.equal(s2024.transcribedCount, 35);
+  assert.equal(s2024.totalMcqs, 25);
+  assert.equal(s2024.totalLongQuestions, 2);
+  assert.equal(s2024.totalNumericalQuestions, 8);
+  assert.equal(s2024.totalSubQuestions, 10);
+  assert.equal(s2024.pendingReviewCount, 1);
+  assert.equal(s2024.missingOrUnreadableCount, 0);
+  assert.equal(
+    p2024.questions.filter((q) => q.verificationDetail === 'Independently Solved and Checked').length,
+    34
+  );
+  assert.equal(
+    p2024.questions.find((q) => q.originalQuestionNumber === '22')?.verificationDetail,
+    'Source Question Unclear'
+  );
+
+  assert.equal(s2019.statusLabel, 'SOLVED (REVIEW PENDING)');
+  assert.equal(s2019.transcribedCount, 36);
+  assert.equal(s2019.totalMcqs, 25);
+  assert.equal(s2019.totalLongQuestions, 2);
+  assert.equal(s2019.totalNumericalQuestions, 9);
+  assert.equal(s2019.totalSubQuestions, 11);
+  assert.equal(s2019.pendingReviewCount, 2);
+  assert.equal(s2019.missingOrUnreadableCount, 0);
+  assert.equal(
+    p2019.questions.filter((q) => q.verificationDetail === 'Independently Solved and Checked').length,
+    34
+  );
+  assert.equal(
+    p2019.questions.find((q) => q.originalQuestionNumber === '8')?.verificationDetail,
+    'Source Question Unclear'
+  );
+  assert.equal(
+    p2019.questions.find((q) => q.originalQuestionNumber === '10')?.verificationDetail,
+    'Source Question Unclear'
+  );
+
+  // Master Spec UI assertions
+  assert.ok(screenSrc.includes('Board Exam Classes (6)'));
+  assert.ok(screenSrc.includes('Practice Q&amp;A (1–12)'));
+  assert.ok(screenSrc.includes('Non-Board Practice Q&amp;A (Classes 1–4, 6–7)'));
+  assert.ok(screenSrc.includes('Paper Information &amp; Source Record'));
+  assert.ok(screenSrc.includes('Hide Answers'));
+  assert.ok(screenSrc.includes('Show Answers'));
+  assert.ok(screenSrc.includes('Correct Option:'));
+  assert.ok(savedSrc.includes('Key Only'));
+
   console.log(
-    `PASS: All 12 classes (${seenIds.size} unique official/model records, ${practiceStats.totalBanks} Practice Q&A banks with ${practiceStats.totalQuestions} unique Q&As), 27 Class 1 English topics, strict Official/Practice separation, 5-tab nav, and persistent Save/Saved verified.`
+    `PASS: 6 board exam classes + 6 practice-only classes (${seenIds.size} unique official/model records, ${practiceStats.totalBanks} Practice Q&A banks with ${practiceStats.totalQuestions} unique Q&As), 9 Punjab BISE boards, 5 HSSC groups, 4-tier verification, expanded tracker, 27 Class 1 English topics, 5-tab nav, and persistent Save/Saved verified.`
   );
 }
 

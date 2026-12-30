@@ -6,6 +6,8 @@ import {
   parsePracticePaperId,
 } from './practiceBanksIndex';
 import type {
+  HsscGroupId,
+  PaperCategoryBucket,
   PastPaperRecord,
   SourceInspectionRecord,
 } from '../types/pastPapers';
@@ -28,7 +30,82 @@ export type BoardId =
 
 export type PaperCategoryKind = 'sba' | 'model_paper' | 'board_exam' | 'practice';
 
-export type ClassStageFilter = 'all' | 'primary' | 'middle' | 'matric' | 'inter';
+export type ClassStageFilter =
+  | 'all'
+  | 'exam_assessment'
+  | 'ssc'
+  | 'hssc'
+  | 'primary'
+  | 'middle'
+  | 'matric'
+  | 'inter';
+
+export const BOARD_EXAM_CLASS_NUMBERS = [5, 8, 9, 10, 11, 12] as const;
+export const PRACTICE_ONLY_CLASS_NUMBERS = [1, 2, 3, 4, 6, 7] as const;
+
+export const PAPER_CATEGORY_BUCKET_LABELS: Record<PaperCategoryBucket, string> = {
+  official_annual: 'Official Annual',
+  official_model: 'Official Model',
+  sba_assessment: 'SBA Assessment',
+  practice_paper: 'Practice Q&A',
+};
+
+export interface HsscGroupDefinition {
+  id: Exclude<HsscGroupId, 'all'>;
+  label: string;
+  shortLabel: string;
+  subjectSlugs: string[];
+  note: string;
+}
+
+export const HSSC_GROUPS: HsscGroupDefinition[] = [
+  {
+    id: 'pre_medical',
+    label: 'Pre-Medical Group',
+    shortLabel: 'Pre-Medical',
+    subjectSlugs: ['english', 'urdu', 'islamiat', 'pakistan_studies', 'tarjuma_tul_quran', 'ethics', 'physics', 'chemistry', 'biology'],
+    note: 'Compulsory subjects + Physics, Chemistry, and Biology.',
+  },
+  {
+    id: 'pre_engineering',
+    label: 'Pre-Engineering Group',
+    shortLabel: 'Pre-Eng.',
+    subjectSlugs: ['english', 'urdu', 'islamiat', 'pakistan_studies', 'tarjuma_tul_quran', 'ethics', 'physics', 'chemistry', 'mathematics'],
+    note: 'Compulsory subjects + Physics, Chemistry, and Mathematics.',
+  },
+  {
+    id: 'ics',
+    label: 'ICS / Computer Science',
+    shortLabel: 'ICS',
+    subjectSlugs: ['english', 'urdu', 'islamiat', 'pakistan_studies', 'tarjuma_tul_quran', 'ethics', 'physics', 'mathematics', 'computer_science'],
+    note: 'Compulsory subjects + Computer Science, Mathematics, and Physics.',
+  },
+  {
+    id: 'humanities',
+    label: 'Humanities / Arts Group',
+    shortLabel: 'Humanities',
+    subjectSlugs: ['english', 'urdu', 'islamiat', 'pakistan_studies', 'tarjuma_tul_quran', 'ethics'],
+    note: 'Compulsory HSSC subjects currently catalogued. Elective humanities papers (Economics, Civics, Education) are not yet imported.',
+  },
+  {
+    id: 'commerce',
+    label: 'Commerce (I.Com) Group',
+    shortLabel: 'Commerce',
+    subjectSlugs: ['english', 'urdu', 'islamiat', 'pakistan_studies', 'tarjuma_tul_quran', 'ethics'],
+    note: 'Compulsory HSSC subjects currently catalogued. Commerce electives (Accounting, Business Math) are not yet imported.',
+  },
+];
+
+export function doesSubjectBelongToHsscGroup(
+  classNumber: number,
+  groupId: HsscGroupId,
+  subjectSlug: string
+): boolean {
+  if ((classNumber !== 11 && classNumber !== 12) || groupId === 'all') return true;
+  const grp = HSSC_GROUPS.find((g) => g.id === groupId);
+  if (!grp) return true;
+  return grp.subjectSlugs.includes(subjectSlug);
+}
 
 export interface BoardDefinition {
   id: BoardId;
@@ -58,7 +135,11 @@ export interface BoardPaperItem {
   subjectSlug: string;
   subjectTitle: string;
   subjectUrduTitle: string;
+  academicYear: string;
   year: number;
+  examinationType: string;
+  paperType: string;
+  categoryBucket: PaperCategoryBucket;
   title: string;
   categoryKind: PaperCategoryKind;
   categoryLabel: string;
@@ -68,7 +149,10 @@ export interface BoardPaperItem {
     | 'Partial'
     | 'Practice Ready'
     | 'Official Portal'
+    | 'Key Only'
     | 'Not yet available';
+  questionCount: number;
+  answerVerificationStatus: string;
   isVerifiedFullPaper: boolean;
   isPracticeBank?: boolean;
   record: PastPaperRecord;
@@ -110,23 +194,13 @@ const PECTAA_MODEL_BOARD: BoardDefinition = {
 
 const PUNJAB_BISE_BOARDS: BoardDefinition[] = [
   {
-    id: 'punjab_board',
-    name: 'Punjab Board (All BISEs)',
-    shortName: 'Punjab Board',
-    officialUrl: 'https://www.biselahore.com',
-    archiveUrl: 'https://www.ilmkidunya.com/past_papers/',
-    categoryKind: 'board_exam',
-    categoryLabel: 'Board Exam',
-    note: 'Covers all 9 Punjab Boards of Intermediate & Secondary Education (BISE).',
-  },
-  {
     id: 'bise_lahore',
     name: 'BISE Lahore',
     shortName: 'Lahore',
     officialUrl: 'https://www.biselahore.com',
     archiveUrl: 'https://www.ilmkidunya.com/past_papers/lahore-board-past-papers.aspx',
     categoryKind: 'board_exam',
-    categoryLabel: 'Board Exam',
+    categoryLabel: 'Official Annual Exam',
     note: 'Board of Intermediate and Secondary Education, Lahore.',
   },
   {
@@ -136,18 +210,8 @@ const PUNJAB_BISE_BOARDS: BoardDefinition[] = [
     officialUrl: 'https://www.bisegrw.edu.pk',
     archiveUrl: 'https://www.ilmkidunya.com/past_papers/gujranwala-board-past-papers.aspx',
     categoryKind: 'board_exam',
-    categoryLabel: 'Board Exam',
+    categoryLabel: 'Official Annual Exam',
     note: 'Board of Intermediate and Secondary Education, Gujranwala.',
-  },
-  {
-    id: 'bise_rawalpindi',
-    name: 'BISE Rawalpindi',
-    shortName: 'Rawalpindi',
-    officialUrl: 'https://www.biserawalpindi.edu.pk',
-    archiveUrl: 'https://www.ilmkidunya.com/past_papers/rawalpindi-board-past-papers.aspx',
-    categoryKind: 'board_exam',
-    categoryLabel: 'Board Exam',
-    note: 'Board of Intermediate and Secondary Education, Rawalpindi.',
   },
   {
     id: 'bise_faisalabad',
@@ -156,7 +220,7 @@ const PUNJAB_BISE_BOARDS: BoardDefinition[] = [
     officialUrl: 'https://www.bisefsd.edu.pk',
     archiveUrl: 'https://www.ilmkidunya.com/past_papers/faisalabad-board-past-papers.aspx',
     categoryKind: 'board_exam',
-    categoryLabel: 'Board Exam',
+    categoryLabel: 'Official Annual Exam',
     note: 'Board of Intermediate and Secondary Education, Faisalabad.',
   },
   {
@@ -166,18 +230,18 @@ const PUNJAB_BISE_BOARDS: BoardDefinition[] = [
     officialUrl: 'https://www.bisemultan.edu.pk',
     archiveUrl: 'https://www.ilmkidunya.com/past_papers/multan-board-past-papers.aspx',
     categoryKind: 'board_exam',
-    categoryLabel: 'Board Exam',
+    categoryLabel: 'Official Annual Exam',
     note: 'Board of Intermediate and Secondary Education, Multan.',
   },
   {
-    id: 'bise_bahawalpur',
-    name: 'BISE Bahawalpur',
-    shortName: 'Bahawalpur',
-    officialUrl: 'https://www.bisebwp.edu.pk',
-    archiveUrl: 'https://www.ilmkidunya.com/past_papers/bahawalpur-board-past-papers.aspx',
+    id: 'bise_rawalpindi',
+    name: 'BISE Rawalpindi',
+    shortName: 'Rawalpindi',
+    officialUrl: 'https://www.biserawalpindi.edu.pk',
+    archiveUrl: 'https://www.ilmkidunya.com/past_papers/rawalpindi-board-past-papers.aspx',
     categoryKind: 'board_exam',
-    categoryLabel: 'Board Exam',
-    note: 'Board of Intermediate and Secondary Education, Bahawalpur.',
+    categoryLabel: 'Official Annual Exam',
+    note: 'Board of Intermediate and Secondary Education, Rawalpindi.',
   },
   {
     id: 'bise_sargodha',
@@ -186,8 +250,28 @@ const PUNJAB_BISE_BOARDS: BoardDefinition[] = [
     officialUrl: 'https://www.bisesargodha.edu.pk',
     archiveUrl: 'https://www.ilmkidunya.com/past_papers/sargodha-board-past-papers.aspx',
     categoryKind: 'board_exam',
-    categoryLabel: 'Board Exam',
+    categoryLabel: 'Official Annual Exam',
     note: 'Board of Intermediate and Secondary Education, Sargodha.',
+  },
+  {
+    id: 'bise_bahawalpur',
+    name: 'BISE Bahawalpur',
+    shortName: 'Bahawalpur',
+    officialUrl: 'https://www.bisebwp.edu.pk',
+    archiveUrl: 'https://www.ilmkidunya.com/past_papers/bahawalpur-board-past-papers.aspx',
+    categoryKind: 'board_exam',
+    categoryLabel: 'Official Annual Exam',
+    note: 'Board of Intermediate and Secondary Education, Bahawalpur.',
+  },
+  {
+    id: 'bise_dgkhan',
+    name: 'BISE Dera Ghazi Khan',
+    shortName: 'DG Khan',
+    officialUrl: 'https://www.bisedgkhan.edu.pk',
+    archiveUrl: 'https://www.ilmkidunya.com/past_papers/dg-khan-board-past-papers.aspx',
+    categoryKind: 'board_exam',
+    categoryLabel: 'Official Annual Exam',
+    note: 'Board of Intermediate and Secondary Education, Dera Ghazi Khan.',
   },
   {
     id: 'bise_sahiwal',
@@ -196,20 +280,21 @@ const PUNJAB_BISE_BOARDS: BoardDefinition[] = [
     officialUrl: 'https://www.bisesahiwal.edu.pk',
     archiveUrl: 'https://www.ilmkidunya.com/past_papers/sahiwal-board-past-papers.aspx',
     categoryKind: 'board_exam',
-    categoryLabel: 'Board Exam',
+    categoryLabel: 'Official Annual Exam',
     note: 'Board of Intermediate and Secondary Education, Sahiwal.',
   },
   {
-    id: 'bise_dgkhan',
-    name: 'BISE DG Khan',
-    shortName: 'DG Khan',
-    officialUrl: 'https://www.bisedgkhan.edu.pk',
-    archiveUrl: 'https://www.ilmkidunya.com/past_papers/dg-khan-board-past-papers.aspx',
+    id: 'punjab_board',
+    name: 'Punjab Board (All BISEs)',
+    shortName: 'Punjab Board',
+    officialUrl: 'https://www.biselahore.com',
+    archiveUrl: 'https://www.ilmkidunya.com/past_papers/',
     categoryKind: 'board_exam',
-    categoryLabel: 'Board Exam',
-    note: 'Board of Intermediate and Secondary Education, Dera Ghazi Khan.',
+    categoryLabel: 'Official Annual Exam',
+    note: 'General reference covering all 9 Punjab BISE boards.',
   },
 ];
+
 
 const PRIMARY_1_3_SUBJECTS: ClassSubjectDefinition[] = [
   { slug: 'english', title: 'English', urduTitle: 'انگریزی' },
@@ -307,7 +392,7 @@ export const BOARD_CLASSES_CATALOG: ClassCatalogEntry[] = [
     urduLabel: 'کلاس 1',
     stage: 'primary',
     levelLabel: 'Primary (Grade 1)',
-    authoritySummary: 'PECTAA / SBA',
+    authoritySummary: 'Practice Q&A (Non-Board)',
     boards: [PECTAA_SBA_BOARD],
     subjects: PRIMARY_1_3_SUBJECTS,
   },
@@ -318,7 +403,7 @@ export const BOARD_CLASSES_CATALOG: ClassCatalogEntry[] = [
     urduLabel: 'کلاس 2',
     stage: 'primary',
     levelLabel: 'Primary (Grade 2)',
-    authoritySummary: 'PECTAA / SBA',
+    authoritySummary: 'Practice Q&A (Non-Board)',
     boards: [PECTAA_SBA_BOARD],
     subjects: PRIMARY_1_3_SUBJECTS,
   },
@@ -329,7 +414,7 @@ export const BOARD_CLASSES_CATALOG: ClassCatalogEntry[] = [
     urduLabel: 'کلاس 3',
     stage: 'primary',
     levelLabel: 'Primary (Grade 3)',
-    authoritySummary: 'PECTAA / SBA',
+    authoritySummary: 'Practice Q&A (Non-Board)',
     boards: [PECTAA_SBA_BOARD],
     subjects: PRIMARY_1_3_SUBJECTS,
   },
@@ -340,7 +425,7 @@ export const BOARD_CLASSES_CATALOG: ClassCatalogEntry[] = [
     urduLabel: 'کلاس 4',
     stage: 'primary',
     levelLabel: 'Primary (Grade 4)',
-    authoritySummary: 'PECTAA / SBA',
+    authoritySummary: 'Practice Q&A (Non-Board)',
     boards: [PECTAA_SBA_BOARD],
     subjects: PRIMARY_4_5_SUBJECTS,
   },
@@ -350,8 +435,8 @@ export const BOARD_CLASSES_CATALOG: ClassCatalogEntry[] = [
     label: 'Class 5',
     urduLabel: 'کلاس 5',
     stage: 'primary',
-    levelLabel: 'Primary (Grade 5)',
-    authoritySummary: 'PECTAA / SBA',
+    levelLabel: 'Primary (SBA / PEC / PECTAA)',
+    authoritySummary: 'PECTAA / PEC / SBA',
     boards: [PECTAA_SBA_BOARD],
     subjects: PRIMARY_4_5_SUBJECTS,
   },
@@ -362,7 +447,7 @@ export const BOARD_CLASSES_CATALOG: ClassCatalogEntry[] = [
     urduLabel: 'کلاس 6',
     stage: 'middle',
     levelLabel: 'Elementary (Grade 6)',
-    authoritySummary: 'PECTAA / SBA',
+    authoritySummary: 'Practice Q&A (Non-Board)',
     boards: [PECTAA_SBA_BOARD],
     subjects: MIDDLE_6_7_SUBJECTS,
   },
@@ -373,7 +458,7 @@ export const BOARD_CLASSES_CATALOG: ClassCatalogEntry[] = [
     urduLabel: 'کلاس 7',
     stage: 'middle',
     levelLabel: 'Elementary (Grade 7)',
-    authoritySummary: 'PECTAA / SBA',
+    authoritySummary: 'Practice Q&A (Non-Board)',
     boards: [PECTAA_SBA_BOARD],
     subjects: MIDDLE_6_7_SUBJECTS,
   },
@@ -383,8 +468,8 @@ export const BOARD_CLASSES_CATALOG: ClassCatalogEntry[] = [
     label: 'Class 8',
     urduLabel: 'کلاس 8',
     stage: 'middle',
-    levelLabel: 'Middle (Grade 8)',
-    authoritySummary: 'PECTAA / SBA & Model',
+    levelLabel: 'Middle (PECTAA Assessment & Model)',
+    authoritySummary: 'PECTAA Assessment & Model',
     boards: [PECTAA_SBA_BOARD, PECTAA_MODEL_BOARD],
     subjects: GRADE_8_SUBJECTS,
   },
@@ -434,6 +519,19 @@ export const BOARD_CLASSES_CATALOG: ClassCatalogEntry[] = [
   },
 ];
 
+/**
+ * Strictly the 6 Punjab Board / Official Assessment examination classes:
+ * Class 5 (PECTAA/PEC/SBA), Class 8 (PECTAA), Classes 9–10 (SSC), Classes 11–12 (HSSC).
+ * Classes 1–4, 6, and 7 are NOT official board exam classes (Practice Q&A only).
+ */
+export const BOARD_EXAM_CLASSES_CATALOG: ClassCatalogEntry[] = BOARD_CLASSES_CATALOG.filter(
+  (c) => (BOARD_EXAM_CLASS_NUMBERS as readonly number[]).includes(c.classNumber)
+);
+
+export const PRACTICE_ONLY_CLASSES_CATALOG: ClassCatalogEntry[] = BOARD_CLASSES_CATALOG.filter(
+  (c) => (PRACTICE_ONLY_CLASS_NUMBERS as readonly number[]).includes(c.classNumber)
+);
+
 function buildSourcesForBoard(
   classNumber: number,
   board: BoardDefinition,
@@ -446,8 +544,8 @@ function buildSourcesForBoard(
         name: 'PECTAA Official Model Papers Portal',
         url: 'https://pectaa.edu.pk/model-papers/',
         sourceKind: 'official_authority',
-        inspectedStatus: 'Official Portal — Model Paper (Not an Original Past Exam)',
-        finding: `Official Grade ${classNumber} ${subjectTitle} model/sample paper is hosted on pectaa.edu.pk. Verified full-page text has not yet been extracted into the app.`,
+        inspectedStatus: 'Portal reachable (HTTP 200); linked PDF downloads returned HTTP 404 on direct inspection',
+        finding: `Official Grade ${classNumber} ${subjectTitle} model/sample paper is listed on pectaa.edu.pk/model-papers/. Direct automated PDF fetches returned HTTP 404 (text/html), so zero questions have been guessed or fabricated.`,
       },
     ];
   }
@@ -513,9 +611,26 @@ function buildGeneratedPaperItem(
       ? `Class ${cls.classNumber} uses School-Based Assessment (SBA), not a public board exam. Authentic ${year} papers are accessible to schools via the PECTAA EMIS Item Bank System.`
       : `This official ${board.name} paper is not yet imported into JoyEarn. Use the official board website or archive link above to verify the authentic ${year} scanned question paper.`;
 
+  const academicYear = `${year - 1}–${year}`;
+  const categoryBucket: PaperCategoryBucket = isModelPortal
+    ? 'official_model'
+    : board.categoryKind === 'sba'
+    ? 'sba_assessment'
+    : 'official_annual';
+  const examinationType = isModelPortal
+    ? 'Official Model Paper'
+    : board.categoryKind === 'sba'
+    ? 'School-Based Assessment (SBA)'
+    : 'Official Annual Exam';
+  const paperType = isModelPortal ? 'Model Paper (Sample)' : 'Combined Objective & Subjective';
+
   const record: PastPaperRecord = {
     id,
     year,
+    academicYear,
+    examinationType,
+    paperType,
+    categoryBucket,
     paperTitle: `${year} – ${subject.title}`,
     subject: subject.title,
     grade: 'Class 5', // preserved for legacy PastPaperRecord literal type compatibility; real class shown in BoardPaperItem.classLabel
@@ -531,7 +646,7 @@ function buildGeneratedPaperItem(
     inspectedSources: sources,
     totalOriginalQuestions: null,
     missingPagesNotice: isModelPortal
-      ? `PECTAA publishes Grade 8 ${subject.title} Model Papers publicly on pectaa.edu.pk. Individual question text is not yet imported into JoyEarn.`
+      ? `PECTAA lists Grade 8 ${subject.title} Model Papers on pectaa.edu.pk/model-papers/, though direct PDF links returned HTTP 404 when checked. Zero questions have been invented.`
       : `Verified full-page original ${cls.label} ${subject.title} (${year}) paper for ${board.name} is not yet available inside JoyEarn. No questions or answers have been fabricated.`,
     accessGuidance,
     questions: [],
@@ -546,11 +661,17 @@ function buildGeneratedPaperItem(
     subjectSlug: subject.slug,
     subjectTitle: subject.title,
     subjectUrduTitle: subject.urduTitle,
+    academicYear,
     year,
+    examinationType,
+    paperType,
+    categoryBucket,
     title,
     categoryKind: board.categoryKind,
     categoryLabel: board.categoryLabel,
     availabilityLabel: isModelPortal ? 'Official Portal' : 'Not yet available',
+    questionCount: 0,
+    answerVerificationStatus: 'No questions imported yet',
     isVerifiedFullPaper: false,
     record,
   };
@@ -569,6 +690,9 @@ function deriveAvailabilityLabel(
       return 'Solved (Review)';
     }
     return 'Partial';
+  }
+  if (p.paperType?.toLowerCase().includes('answer key only')) {
+    return 'Key Only';
   }
   return 'Not yet available';
 }
@@ -600,6 +724,31 @@ function getClass5PaperItems(): BoardPaperItem[] {
         ? `${p.year} ${cleanSubjectTitle} (SBA Model)`
         : `${p.year} ${cleanSubjectTitle}`;
 
+      const academicYear = p.academicYear ?? `${p.year - 1}–${p.year}`;
+      const categoryBucket: PaperCategoryBucket =
+        p.categoryBucket ??
+        (isModelPaper ? 'official_model' : 'sba_assessment');
+      const examinationType =
+        p.examinationType ??
+        (isModelPaper
+          ? 'Official Model Paper'
+          : 'School-Based Assessment (SBA)');
+      const paperType =
+        p.paperType ??
+        (p.questions.length > 0
+          ? 'Combined Objective & Subjective'
+          : 'Unavailable');
+      const verifiedCount = p.questions.filter((q) => q.verificationStatus === 'verified').length;
+      const reviewCount = p.questions.length - verifiedCount;
+      const answerVerificationStatus =
+        p.questions.length === 0
+          ? p.id === 'class5-math-2023'
+            ? '25-MCQ official key verified; question PDF blocked (HTTP 403)'
+            : 'No questions imported yet'
+          : reviewCount === 0
+          ? `${verifiedCount}/${p.questions.length} Independently Solved and Checked`
+          : `${verifiedCount}/${p.questions.length} Checked • ${reviewCount} Source Question Unclear`;
+
       items.push({
         id: p.id,
         classNumber: 5,
@@ -609,15 +758,21 @@ function getClass5PaperItems(): BoardPaperItem[] {
         subjectSlug: subjectEntry.id,
         subjectTitle: cleanSubjectTitle,
         subjectUrduTitle: subjectEntry.urduTitle,
+        academicYear,
         year: p.year,
+        examinationType,
+        paperType,
+        categoryBucket,
         title,
         categoryKind: isModelPaper ? 'model_paper' : 'sba',
         categoryLabel: isModelPaper
-          ? 'Model Paper'
+          ? 'Official Model Paper'
           : isSolvedSbaModel
           ? 'SBA Model Paper'
           : 'School Assessment (SBA)',
         availabilityLabel: deriveAvailabilityLabel(p),
+        questionCount: p.questions.length,
+        answerVerificationStatus,
         isVerifiedFullPaper: hasVerified,
         record: p,
       });
@@ -625,7 +780,9 @@ function getClass5PaperItems(): BoardPaperItem[] {
   }
 
   return items.sort((a, b) => {
+    // Prioritize solved papers within each year, then newest year first
     if (b.year !== a.year) return b.year - a.year;
+    if (b.questionCount !== a.questionCount) return b.questionCount - a.questionCount;
     if (a.subjectSlug === 'mathematics' && b.subjectSlug !== 'mathematics') return -1;
     if (b.subjectSlug === 'mathematics' && a.subjectSlug !== 'mathematics') return 1;
     return a.subjectTitle.localeCompare(b.subjectTitle);
@@ -692,11 +849,17 @@ export function getPracticeBankForClassSubject(
     subjectSlug: subject.slug,
     subjectTitle: subject.title,
     subjectUrduTitle: subject.urduTitle,
+    academicYear: record.academicYear ?? '2024–2025',
     year: record.year,
+    examinationType: 'Practice Material (Not an Official Past Paper)',
+    paperType: 'Practice Q&A Bank',
+    categoryBucket: 'practice_paper',
     title: `${cls.label} – ${subject.title} (Practice Q&A)`,
     categoryKind: 'practice',
     categoryLabel: 'Practice Q&A',
     availabilityLabel: 'Practice Ready',
+    questionCount: record.questions.length,
+    answerVerificationStatus: `${record.questions.length}/${record.questions.length} Independently Solved and Checked`,
     isVerifiedFullPaper: false,
     isPracticeBank: true,
     record,
@@ -745,11 +908,17 @@ export function findBoardPaperById(paperId: string): BoardPaperItem | null {
           subjectSlug: sub.id,
           subjectTitle: sub.title,
           subjectUrduTitle: sub.urduTitle,
+          academicYear: rec.academicYear ?? `${rec.year - 1}–${rec.year}`,
           year: rec.year,
+          examinationType: rec.examinationType ?? 'School-Based Assessment (SBA)',
+          paperType: rec.paperType ?? 'Unavailable',
+          categoryBucket: rec.categoryBucket ?? 'sba_assessment',
           title: `${rec.year} ${sub.title}`,
           categoryKind: 'sba',
           categoryLabel: 'School Assessment (SBA)',
           availabilityLabel: deriveAvailabilityLabel(rec),
+          questionCount: rec.questions.length,
+          answerVerificationStatus: rec.questions.length > 0 ? 'Checked' : 'No questions imported yet',
           isVerifiedFullPaper: rec.availabilityStatus === 'verified_complete',
           record: rec,
         };

@@ -1238,10 +1238,25 @@ const MATH_2019_QUESTIONS: PastPaperQuestion[] = [
   },
 ];
 
+function attachVerificationDetail(questions: PastPaperQuestion[]): PastPaperQuestion[] {
+  return questions.map((q) => ({
+    ...q,
+    verificationDetail:
+      q.verificationDetail ??
+      (q.verificationStatus === 'verified'
+        ? 'Independently Solved and Checked'
+        : 'Source Question Unclear'),
+  }));
+}
+
 export function getVerified2024SbaMathPaper(): PastPaperRecord {
   return {
     id: 'class5-math-2024',
     year: 2024,
+    academicYear: '2023–2024',
+    examinationType: 'School-Based Assessment (SBA) Model Paper',
+    paperType: 'Combined Objective (Part A) & Subjective CRQ (Part B)',
+    categoryBucket: 'sba_assessment',
     paperTitle: '2024 – Mathematics (SBA 2023-24 Model Paper)',
     subject: 'Mathematics',
     grade: 'Class 5',
@@ -1251,7 +1266,7 @@ export function getVerified2024SbaMathPaper(): PastPaperRecord {
     originalSource:
       'Result.pk PDF — pec-sba-2024-model-paper-class-5-all-subjects.pdf (Pages 5–6)',
     answerKeyStatus:
-      'Solved & Python double-verified (34/35 verified; Q22 flagged for manual review — missing images in source PDF)',
+      'Independently solved & Python double-verified (34/35 checked; Q22 flagged Source Question Unclear — broken images in source PDF)',
     inspectedSources: [
       {
         name: 'Result.pk SBA 2024 All-Subjects PDF (Inspected Pages 5–6)',
@@ -1259,15 +1274,15 @@ export function getVerified2024SbaMathPaper(): PastPaperRecord {
         sourceKind: 'third_party',
         inspectedStatus: 'HTTP 200 — Downloaded & visually verified at 300 DPI',
         finding:
-          'Contains complete School Based Assessment 2023-24 Mathematics Grade 5 paper (25 MCQs + 10 CRQ sub-questions = 35 total, 100 marks). Options (a)–(c) of Q22 have broken images in the PDF and are honestly flagged for manual review.',
+          'Contains complete School Based Assessment 2023-24 Mathematics Grade 5 paper (25 MCQs + 10 CRQ sub-questions = 35 total, 100 marks). Options (a)–(c) of Q22 have broken images in the PDF and are honestly flagged Source Question Unclear.',
       },
     ],
     totalOriginalQuestions: 35,
     missingPagesNotice:
-      'All 35 questions and sub-questions (Q1–Q25 MCQs and Q26a–Q30b CRQs) have been extracted and answered with step-by-step working. One item (Q22) is flagged for manual review because options (a)–(c) have broken images in the source PDF.',
+      'All 35 questions and sub-questions (Q1–Q25 MCQs and Q26a–Q30b CRQs) are extracted and answered with step-by-step working. One item (Q22) is flagged Source Question Unclear because options (a)–(c) have broken images in the source PDF.',
     accessGuidance:
       'Every verified mathematical result was independently checked using Python exact arithmetic. Replace Q22 once a clean non-corrupted diagram page is supplied.',
-    questions: MATH_2024_QUESTIONS,
+    questions: attachVerificationDetail(MATH_2024_QUESTIONS),
   };
 }
 
@@ -1275,6 +1290,10 @@ export function getVerified2019PecModelMathPaper(): PastPaperRecord {
   return {
     id: 'class5-math-2019-model',
     year: 2019,
+    academicYear: '2018–2019',
+    examinationType: 'Official Model Paper (PEC)',
+    paperType: 'Combined Objective (Part A) & Subjective (Part B)',
+    categoryBucket: 'official_model',
     paperTitle: '2019 – Mathematics (PEC Model Paper)',
     subject: 'Mathematics',
     grade: 'Class 5',
@@ -1284,7 +1303,7 @@ export function getVerified2019PecModelMathPaper(): PastPaperRecord {
     originalSource:
       'AllMCQs Part A PDF & Result.pk Part B PDF (4 + 4 pages visually inspected)',
     answerKeyStatus:
-      'Solved & Python double-verified (34/36 verified; Q8 & Q10 flagged due to corrupted operator glyphs in source PDF)',
+      'Independently solved & Python double-verified (34/36 checked; Q8 & Q10 flagged Source Question Unclear — corrupted operator glyphs)',
     inspectedSources: [
       {
         name: 'AllMCQs PEC 2019 Math Part A (Objective PDF)',
@@ -1292,7 +1311,7 @@ export function getVerified2019PecModelMathPaper(): PastPaperRecord {
         sourceKind: 'third_party',
         inspectedStatus: 'HTTP 200 — All 4 pages visually inspected',
         finding:
-          'Contains all 25 MCQs (50 marks). Font-encoding glitch affected operator symbols in Q8 ("<") and Q10 ("Ó"); both are honestly flagged for manual review with both possible results explained.',
+          'Contains all 25 MCQs (50 marks). Font-encoding glitch affected operator symbols in Q8 ("<") and Q10 ("Ó"); both are honestly flagged Source Question Unclear with both possible results explained.',
       },
       {
         name: 'Result.pk PEC 2019 Math Part B (Subjective PDF)',
@@ -1305,9 +1324,9 @@ export function getVerified2019PecModelMathPaper(): PastPaperRecord {
     ],
     totalOriginalQuestions: 36,
     missingPagesNotice:
-      'All 36 questions and sub-questions (25 MCQs + 11 subjective sub-questions) have been extracted and answered with complete working. Q8 and Q10 are honestly flagged for manual review due to corrupted operator glyphs in the Part A PDF.',
+      'All 36 questions and sub-questions (25 MCQs + 11 subjective sub-questions) are extracted and answered with complete working. Q8 and Q10 are honestly flagged Source Question Unclear due to corrupted operator glyphs in the Part A PDF.',
     accessGuidance:
-      'This is an official-style PEC 2019 Model Paper (Part A + Part B), clearly labelled as a Model Paper rather than an original annual exam paper.',
-    questions: MATH_2019_QUESTIONS,
+      'This is a PEC 2019 Model Paper (Part A + Part B), clearly labelled as an Official Model Paper rather than an original annual exam paper.',
+    questions: attachVerificationDetail(MATH_2019_QUESTIONS),
   };
 }
