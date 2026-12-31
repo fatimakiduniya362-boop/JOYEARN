@@ -66,6 +66,7 @@ export interface QualityCoverageReport {
   totalUniqueSubjects: number;
   totalClassSubjectBanks: number;
   totalTopicTagsReviewed: number;
+  chaptersMappedCount: number;
   textbookChaptersFullyReviewed: number;
   textbookChaptersPendingAudit: number;
   textbookChaptersNote: string;
@@ -162,6 +163,7 @@ function hasCompleteNumericalStructure(sol: string): boolean {
 export function buildQualityCoverageReport(): QualityCoverageReport {
   const uniqueSubjects = new Set<string>();
   const globalTopics = new Set<string>();
+  const mappedChapters = new Set<string>();
   const seenPaperIds = new Set<string>();
   const seenQuestionIds = new Set<string>();
   const diagramIds = new Set<string>();
@@ -272,6 +274,10 @@ export function buildQualityCoverageReport(): QualityCoverageReport {
             diagramIds.add(q.diagramId);
           }
 
+          if (q.chapterName?.trim()) {
+            mappedChapters.add(`${cls.classNumber}:${subj.slug}:${q.chapterName.trim()}`);
+          }
+
           const tag = (q.topicTag || q.sectionLabel || '').trim();
           if (tag) {
             subjTopics.add(tag);
@@ -367,10 +373,11 @@ export function buildQualityCoverageReport(): QualityCoverageReport {
     totalUniqueSubjects: uniqueSubjects.size,
     totalClassSubjectBanks: practiceBanks,
     totalTopicTagsReviewed: globalTopics.size,
+    chaptersMappedCount: mappedChapters.size,
     textbookChaptersFullyReviewed: 0,
     textbookChaptersPendingAudit: practiceBanks,
     textbookChaptersNote:
-      '0 full textbooks are 100% exercise-by-exercise audited yet; all 143 class-subject banks hold sampled syllabus Q&As pending chapter-by-chapter digitization.',
+      `0 full textbooks are 100% exercise-by-exercise audited yet; ${mappedChapters.size} official PECTAA 2025–26 chapters (Class 9 Physics: all 9, Class 9 Chemistry: all 13) now have core verified chapter-tagged Q&As, while full unsolved exercise packs across all 143 class-subject banks remain pending.`,
     totalTextbookQuestionsIdentified: totalQuestionsCreated,
     officialSolvedPapers,
     officialPapersObtained: officialSolvedPapers,
@@ -398,7 +405,7 @@ export function buildQualityCoverageReport(): QualityCoverageReport {
       'Complete chapter-by-chapter official textbook exercises, solved examples, and in-text questions are not yet 100% digitized across Classes 1–12 (0 class-subject books fully completed).',
       '3 Class 5 Mathematics source questions (2024 Q22, 2019 Q8, 2019 Q10) remain flagged under Needs Review after checking public sources with no clear official replacement PDF available.',
       `${unavailableOfficialRecords} official board/SBA/model paper slots (Classes 5, 8, 9, 10, 11, 12 — including newly added elective subjects) remain honestly marked unavailable until publicly accessible verified papers and official answer keys are obtained.`,
-      'Added 32 elective banks (Commerce, Arts/Humanities, Punjabi, Statistics), 6 labelled inline SVG science diagrams, and sample English/Urdu essays, letters, applications & stories; remaining optional electives (e.g., History/Geography/Arabic/Persian/Fine Arts) and full chapter essay collections stay queued.',
+      'Added 32 elective banks (Commerce, Arts/Humanities, Punjabi, Statistics), 6 labelled inline SVG science diagrams, sample English/Urdu writing packs, and chapter-by-chapter verified Q&As for all 9 Class 9 Physics and all 13 Class 9 Chemistry PECTAA 2025–26 SNC chapters; remaining classes/subjects stay queued.',
     ],
     classes,
   };

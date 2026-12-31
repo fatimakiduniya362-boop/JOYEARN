@@ -5,6 +5,7 @@ import {
   ELECTIVE_PRACTICE_BANKS,
   SUPPLEMENTARY_WRITING_AND_DIAGRAMS,
 } from './practiceBankElectivesAndWriting';
+import { CLASS9_CHAPTER_SUPPLEMENTS } from './practiceBankClass9Chapters';
 import type { PastPaperQuestion, PastPaperRecord } from '../types/pastPapers';
 
 function buildMergedPracticeBanks(): Record<string, PastPaperQuestion[]> {
@@ -15,15 +16,17 @@ function buildMergedPracticeBanks(): Record<string, PastPaperQuestion[]> {
     ...ELECTIVE_PRACTICE_BANKS,
   };
 
-  for (const [key, extraItems] of Object.entries(SUPPLEMENTARY_WRITING_AND_DIAGRAMS)) {
-    const existing = merged[key] ?? [];
-    const offset = existing.length;
-    const appended = extraItems.map((q, idx) => ({
-      ...q,
-      originalQuestionNumber: String(offset + idx + 1),
-      order: offset + idx + 1,
-    }));
-    merged[key] = [...existing, ...appended];
+  for (const sourceMap of [SUPPLEMENTARY_WRITING_AND_DIAGRAMS, CLASS9_CHAPTER_SUPPLEMENTS]) {
+    for (const [key, extraItems] of Object.entries(sourceMap)) {
+      const existing = merged[key] ?? [];
+      const offset = existing.length;
+      const appended = extraItems.map((q, idx) => ({
+        ...q,
+        originalQuestionNumber: String(offset + idx + 1),
+        order: offset + idx + 1,
+      }));
+      merged[key] = [...existing, ...appended];
+    }
   }
 
   return merged;

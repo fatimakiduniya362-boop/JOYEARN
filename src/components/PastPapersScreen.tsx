@@ -1432,6 +1432,9 @@ export const PastPaperDetailView: React.FC<PastPaperDetailViewProps> = ({
   const [showExplanations, setShowExplanations] = useState(true);
   const [showAnswers, setShowAnswers] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [chapterFilter, setChapterFilter] = useState('all');
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [priorityFilter, setPriorityFilter] = useState('all');
   const [revisionOnly, setRevisionOnly] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(0);
 
@@ -1444,6 +1447,9 @@ export const PastPaperDetailView: React.FC<PastPaperDetailViewProps> = ({
     );
     setCurrentIndex(0);
     setSearchQuery('');
+    setChapterFilter('all');
+    setTypeFilter('all');
+    setPriorityFilter('all');
     setRevisionOnly(false);
   }, [paper.id, userUid, meta?.isPracticeBank, paper.assessmentType]);
 
@@ -1473,6 +1479,43 @@ export const PastPaperDetailView: React.FC<PastPaperDetailViewProps> = ({
     [paper.questions]
   );
 
+  const availableChapters = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const q of paper.questions) {
+      const ch = q.chapterName?.trim();
+      if (ch && !seen.has(ch)) {
+        seen.add(ch);
+        out.push(ch);
+      }
+    }
+    return out;
+  }, [paper.questions]);
+
+  const availableTypes = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const q of paper.questions) {
+      if (q.section && !seen.has(q.section)) {
+        seen.add(q.section);
+        out.push(q.section);
+      }
+    }
+    return out;
+  }, [paper.questions]);
+
+  const availablePriorities = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const q of paper.questions) {
+      if (q.priority && !seen.has(q.priority)) {
+        seen.add(q.priority);
+        out.push(q.priority);
+      }
+    }
+    return out;
+  }, [paper.questions]);
+
   const filteredQuestions = useMemo(() => {
     const base = viewMode === 'practice' ? verifiedQuestions : paper.questions;
     const trimmed = searchQuery.trim().toLowerCase();
@@ -1480,11 +1523,22 @@ export const PastPaperDetailView: React.FC<PastPaperDetailViewProps> = ({
       if (revisionOnly && !progress.revisionQuestionIds.includes(q.id)) {
         return false;
       }
+      if (chapterFilter !== 'all' && q.chapterName !== chapterFilter) {
+        return false;
+      }
+      if (typeFilter !== 'all' && q.section !== typeFilter) {
+        return false;
+      }
+      if (priorityFilter !== 'all' && q.priority !== priorityFilter) {
+        return false;
+      }
       if (!trimmed) return true;
       return (
         q.originalQuestionNumber.toLowerCase().includes(trimmed) ||
         q.questionText.toLowerCase().includes(trimmed) ||
         q.sectionLabel.toLowerCase().includes(trimmed) ||
+        (q.chapterName ?? '').toLowerCase().includes(trimmed) ||
+        (q.topicTag ?? '').toLowerCase().includes(trimmed) ||
         q.englishExplanation.toLowerCase().includes(trimmed) ||
         q.urduExplanation.toLowerCase().includes(trimmed)
       );
@@ -1494,6 +1548,9 @@ export const PastPaperDetailView: React.FC<PastPaperDetailViewProps> = ({
     verifiedQuestions,
     viewMode,
     searchQuery,
+    chapterFilter,
+    typeFilter,
+    priorityFilter,
     revisionOnly,
     progress.revisionQuestionIds,
   ]);
@@ -1804,11 +1861,70 @@ export const PastPaperDetailView: React.FC<PastPaperDetailViewProps> = ({
                   setSearchQuery(e.target.value);
                   setCurrentIndex(0);
                 }}
-                placeholder="Search question..."
+                placeholder="Search question, chapter or topic..."
                 aria-label="Search Question"
                 className="w-full rounded-xl bg-pink-50/50 dark:bg-slate-950 border border-pink-200/80 dark:border-slate-700 pl-9 pr-3 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-pink-500"
               />
             </div>
+
+            {(availableChapters.length > 0 || availableTypes.length > 1 || availablePriorities.length > 0) && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-[11px]">
+                {availableChapters.length > 0 && (
+                  <select
+                    aria-label="Filter by chapter"
+                    value={chapterFilter}
+                    onChange={(e) => {
+                      setChapterFilter(e.target.value);
+                      setCurrentIndex(0);
+                    }}
+                    className="rounded-xl bg-pink-50/60 dark:bg-slate-950 border border-pink-200/80 dark:border-slate-700 px-2.5 py-1.5 font-bold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-pink-500"
+                  >
+                    <option value="all">All Chapters ({availableChapters.length})</option>
+                    {availableChapters.map((ch) => (
+                      <option key={ch} value={ch}>
+                        {ch}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {availableTypes.length > 1 && (
+                  <select
+                    aria-label="Filter by question type"
+                    value={typeFilter}
+                    onChange={(e) => {
+                      setTypeFilter(e.target.value);
+                      setCurrentIndex(0);
+                    }}
+                    className="rounded-xl bg-pink-50/60 dark:bg-slate-950 border border-pink-200/80 dark:border-slate-700 px-2.5 py-1.5 font-bold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-pink-500"
+                  >
+                    <option value="all">All Question Types</option>
+                    {availableTypes.map((sec) => (
+                      <option key={sec} value={sec}>
+                        {sec.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase())}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {availablePriorities.length > 0 && (
+                  <select
+                    aria-label="Filter by priority"
+                    value={priorityFilter}
+                    onChange={(e) => {
+                      setPriorityFilter(e.target.value);
+                      setCurrentIndex(0);
+                    }}
+                    className="rounded-xl bg-pink-50/60 dark:bg-slate-950 border border-pink-200/80 dark:border-slate-700 px-2.5 py-1.5 font-bold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-pink-500"
+                  >
+                    <option value="all">All Priorities</option>
+                    {availablePriorities.map((pr) => (
+                      <option key={pr} value={pr}>
+                        {pr} Priority
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -2049,6 +2165,19 @@ const QuestionCard: React.FC<QuestionCardProps> = ({
           >
             {verificationBadgeText}
           </span>
+          {question.priority && (
+            <span
+              className={`px-2 py-0.5 rounded-lg border text-[10px] font-black uppercase ${
+                question.priority === 'High'
+                  ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-700/50 text-rose-700 dark:text-rose-300'
+                  : question.priority === 'Important'
+                  ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-700/50 text-indigo-700 dark:text-indigo-300'
+                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {question.priority}
+            </span>
+          )}
           {typeof question.marks === 'number' && (
             <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
               {question.marks} mark{question.marks === 1 ? '' : 's'}
@@ -2088,6 +2217,16 @@ const QuestionCard: React.FC<QuestionCardProps> = ({
           </button>
         </div>
       </div>
+
+      {(question.chapterName || question.topicTag) && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+          {question.chapterName && (
+            <span className="text-pink-700 dark:text-pink-300">{question.chapterName}</span>
+          )}
+          {question.chapterName && question.topicTag && <span>•</span>}
+          {question.topicTag && <span>Topic: {question.topicTag}</span>}
+        </div>
+      )}
 
       {question.passage && (
         <div className="rounded-xl bg-rose-50/70 dark:bg-slate-950 border border-pink-200/70 dark:border-slate-800 px-3 py-2 text-xs text-slate-700 dark:text-slate-200 leading-relaxed">

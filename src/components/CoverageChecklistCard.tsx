@@ -143,9 +143,9 @@ export const CoverageChecklistCard: React.FC<CoverageChecklistCardProps> = ({
                   Textbook Audit Status
                 </div>
                 <div className="text-[10px] font-black text-amber-900 dark:text-amber-100 tabular-nums">
-                  {report.textbookChaptersFullyReviewed} books fully completed •{' '}
-                  {report.textbookChaptersPendingAudit} pending full chapter audit •{' '}
-                  {report.totalTextbookQuestionsIdentified} Qs identified so far
+                  {report.chaptersMappedCount} chapters mapped •{' '}
+                  {report.textbookChaptersFullyReviewed} books 100% done •{' '}
+                  {report.textbookChaptersPendingAudit} pending full audit
                 </div>
               </div>
               <p className="text-[10px] font-semibold text-amber-900/90 dark:text-amber-100/90 mt-1 leading-snug">

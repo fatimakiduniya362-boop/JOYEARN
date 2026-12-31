@@ -74,6 +74,8 @@ export type ScienceDiagramId =
   | 'simple_circuit'
   | 'concave_lens';
 
+export type QuestionPriority = 'High' | 'Important' | 'Practice';
+
 export interface QuestionQualityChecks {
   syllabusCheck: 'passed' | 'needs_review';
   independentCheck: 'passed' | 'needs_review';
@@ -86,7 +88,9 @@ export interface PastPaperQuestion {
   order: number;
   section: PaperSectionType;
   sectionLabel: string;
+  chapterName?: string;
   topicTag?: string;
+  priority?: QuestionPriority;
   passage?: string;
   matchingPairs?: MatchingPair[];
   questionText: string;

@@ -351,7 +351,7 @@ function run() {
   // 9. Practice Q&A Library: Complete coverage across Classes 1–12 & strict separation from Official Papers
   const practiceStats = getPracticeBankStats();
   assert.equal(practiceStats.totalBanks, 143);
-  assert.equal(practiceStats.totalQuestions, 538);
+  assert.equal(practiceStats.totalQuestions, 595);
 
   const globalPracticeIds = new Set<string>();
   const globalPracticeTexts = new Map<string, string>();
@@ -649,6 +649,9 @@ function run() {
   assert.ok(savedSrc.includes('Key Only'));
   assert.ok(screenSrc.includes('CoverageChecklistCard'));
   assert.ok(screenSrc.includes('ScienceDiagram'));
+  assert.ok(screenSrc.includes('Filter by chapter'));
+  assert.ok(screenSrc.includes('Filter by question type'));
+  assert.ok(screenSrc.includes('Filter by priority'));
 
   // Coverage Checklist, Two-Step Quality Check & Rule 10.8 Numerical assertions
   const report = buildQualityCoverageReport();
@@ -657,22 +660,29 @@ function run() {
   assert.equal(report.practiceOnlyClasses, 6);
   assert.equal(report.totalUniqueSubjects, 31);
   assert.equal(report.fullTextbookCompletionClaimed, false);
+  assert.equal(report.chaptersMappedCount, 22);
   assert.equal(report.textbookChaptersFullyReviewed, 0);
   assert.equal(report.textbookChaptersPendingAudit, 143);
   assert.equal(report.totalClassSubjectBanks, 143);
-  assert.equal(report.totalTopicTagsReviewed, 478);
-  assert.equal(report.practiceQuestions, 538);
+  assert.equal(report.totalTopicTagsReviewed, 535);
+  assert.equal(report.practiceQuestions, 595);
   assert.equal(report.officialSolvedQuestions, 71);
   assert.equal(report.officialPapersObtained, 2);
   assert.equal(report.officialPapersStillUnavailable, 469);
-  assert.equal(report.totalQuestionsCreated, 609);
+  assert.equal(report.totalQuestionsCreated, 666);
   assert.equal(report.needsReviewQuestions, 3);
-  assert.equal(report.totalVerifiedQuestions, 606);
-  assert.equal(report.twoStepCheckSummary.passedBothChecks, 606);
+  assert.equal(report.totalVerifiedQuestions, 663);
+  assert.equal(report.twoStepCheckSummary.passedBothChecks, 663);
   assert.equal(report.twoStepCheckSummary.heldForReview, 3);
-  assert.equal(report.numericalQuestionsTotal, 23);
-  assert.equal(report.numericalWithFullSteps, 23);
+  assert.equal(report.numericalQuestionsTotal, 35);
+  assert.equal(report.numericalWithFullSteps, 35);
   assert.equal(report.labelledDiagramsCount, 6);
+
+  // Verify Class 9 Physics (9 chapters) & Chemistry (13 chapters) PECTAA 2025-26 SNC coverage
+  const phy9Ch = new Set(getPracticeQuestions(9, 'physics').map((q) => q.chapterName).filter(Boolean));
+  const chem9Ch = new Set(getPracticeQuestions(9, 'chemistry').map((q) => q.chapterName).filter(Boolean));
+  assert.equal(phy9Ch.size, 9, 'All 9 Class 9 Physics PECTAA 2025-26 chapters should be covered');
+  assert.equal(chem9Ch.size, 13, 'All 13 Class 9 Chemistry PECTAA 2025-26 chapters should be covered');
 
   // Verify Commerce, Arts/Humanities & Language elective groups are mapped and populated
   assert.equal(doesSubjectBelongToHsscGroup(11, 'commerce', 'accounting'), true);

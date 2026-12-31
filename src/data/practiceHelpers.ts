@@ -2,13 +2,17 @@ import type {
   MatchingPair,
   PaperSectionType,
   PastPaperQuestion,
+  QuestionPriority,
   ScienceDiagramId,
 } from '../types/pastPapers';
 
 export interface CompactQInput {
   section?: PaperSectionType;
   label: string;
+  chapter?: string;
   topic?: string;
+  priority?: QuestionPriority;
+  sourceRef?: string;
   q: string;
   options?: string[];
   passage?: string;
@@ -40,7 +44,9 @@ export function buildPracticeQuestions(
         ? 'diagram_table'
         : 'short_question'),
     sectionLabel: item.label,
+    chapterName: item.chapter,
     topicTag: item.topic ?? item.label,
+    priority: item.priority,
     passage: item.passage,
     matchingPairs: item.pairs,
     diagramId: item.diagramId,
@@ -52,6 +58,7 @@ export function buildPracticeQuestions(
     englishExplanation: item.en ?? item.sol,
     urduExplanation: item.ur ?? 'درست جواب اوپر دیا گیا ہے۔',
     marks: item.marks,
+    sourcePageRef: item.sourceRef,
     verificationStatus: 'verified',
     verificationDetail: 'Independently Solved and Checked',
     qualityChecks: {
