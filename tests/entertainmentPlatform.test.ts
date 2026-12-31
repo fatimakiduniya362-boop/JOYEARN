@@ -596,13 +596,13 @@ async function runEntertainmentPlatformTests() {
 
     const bottomNavSource = fs.readFileSync(path.join(root, 'src', 'components', 'AndroidBottomNav.tsx'), 'utf8');
     assert.ok(bottomNavSource.includes('grid-cols-5'), 'AndroidBottomNav must keep strictly 5 tabs');
-    assert.ok(bottomNavSource.includes("label: 'Reels'"));
+    assert.ok(bottomNavSource.includes("label: 'PAST PAPERS'"));
     assert.equal(bottomNavSource.includes("label: 'Home'"), false);
     assert.equal(bottomNavSource.includes("label: 'Vlogs'"), false);
-    assert.ok(bottomNavSource.includes("label: 'Games'"));
-    assert.ok(bottomNavSource.includes("label: 'Tasks'"));
-    assert.ok(bottomNavSource.includes("label: 'Violet'"));
-    assert.ok(bottomNavSource.includes("label: 'Profile'"));
+    assert.ok(bottomNavSource.includes("label: 'GAMES'"));
+    assert.ok(bottomNavSource.includes("label: 'TASKS'"));
+    assert.ok(bottomNavSource.includes("label: 'VIOLET'"));
+    assert.ok(bottomNavSource.includes("label: 'SAVE'"));
     assert.equal(bottomNavSource.includes("label: 'Learn'"), false);
     console.log('PASS: 5 Static source invariants verified (zero Unsplash, valid hook order, genuine Live UI, 5-tab nav)');
   }

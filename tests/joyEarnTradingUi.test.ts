@@ -264,7 +264,7 @@ async function runTests() {
     );
     assert.ok(!reducedHtml.includes('animate-trade-aura'));
 
-    // Ensure global AndroidBottomNav matches exact 5-tab spec (Reels, Games, Tasks, Violet, Profile)
+    // Ensure global AndroidBottomNav matches exact 5-tab spec (PAST PAPERS, GAMES, TASKS, VIOLET, SAVE)
     const navHtml = renderToStaticMarkup(
       React.createElement(AndroidBottomNav, {
         activeTab: 'home',
@@ -272,7 +272,7 @@ async function runTests() {
         seniorMode: false,
       })
     );
-    for (const t of ['Reels', 'Games', 'Tasks', 'Violet', 'Profile']) {
+    for (const t of ['PAST PAPERS', 'GAMES', 'TASKS', 'VIOLET', 'SAVE']) {
       assert.ok(navHtml.includes(t), `AndroidBottomNav missing required tab: ${t}`);
     }
     assert.ok(!navHtml.includes('>Vlogs<'), 'Vlogs must not appear in bottom navigation');

@@ -341,6 +341,10 @@ class AppSettingsService {
       return true;
     }
 
+    if (isFirestoreServiceUnavailableBlocked()) {
+      return true;
+    }
+
     try {
       const db = getFirestoreDB();
       if (!db) return true;
@@ -351,6 +355,10 @@ class AppSettingsService {
       ]);
       return true;
     } catch (err) {
+      if (isServiceLevelFirestoreUnavailable(err)) {
+        markFirestoreServiceUnavailable(err, 'appSettingsService:save');
+        return true;
+      }
       console.warn('Could not save settings to cloud Firestore, cached locally:', err);
       return true;
     }

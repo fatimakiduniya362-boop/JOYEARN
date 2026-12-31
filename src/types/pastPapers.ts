@@ -66,6 +66,12 @@ export interface MatchingPair {
   right: string;
 }
 
+export interface QuestionQualityChecks {
+  syllabusCheck: 'passed' | 'needs_review';
+  independentCheck: 'passed' | 'needs_review';
+  notes?: string;
+}
+
 export interface PastPaperQuestion {
   id: string;
   originalQuestionNumber: string;
@@ -87,6 +93,7 @@ export interface PastPaperQuestion {
   subQuestionCount?: number;
   verificationStatus: VerificationStatus;
   verificationDetail?: VerificationDetailLabel;
+  qualityChecks?: QuestionQualityChecks;
   answerKeyDiscrepancyNote?: string;
   sourcePageRef?: string;
 }

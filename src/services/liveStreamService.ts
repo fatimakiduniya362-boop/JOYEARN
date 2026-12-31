@@ -14,7 +14,12 @@ import {
   where,
 } from 'firebase/firestore';
 import { ensureAuthenticatedFirebaseUser } from './googleAuth';
-import { getFirestoreDB } from './firestoreService';
+import {
+  getFirestoreDB,
+  isFirestoreServiceUnavailableBlocked,
+  isServiceLevelFirestoreUnavailable,
+  markFirestoreServiceUnavailable,
+} from './firestoreService';
 import {
   apiFetch,
   getAuthBearerHeader,
@@ -72,6 +77,7 @@ export type LiveConnectionState =
   | 'closed';
 
 async function fetchActiveLiveRoomsFromFirestore(): Promise<LiveRoomInfo[]> {
+  if (isFirestoreServiceUnavailableBlocked()) return [];
   const db = getFirestoreDB();
   if (!db) return [];
   try {
@@ -102,6 +108,10 @@ async function fetchActiveLiveRoomsFromFirestore(): Promise<LiveRoomInfo[]> {
     rooms.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
     return rooms;
   } catch (err) {
+    if (isServiceLevelFirestoreUnavailable(err)) {
+      markFirestoreServiceUnavailable(err, 'fetchActiveLiveRoomsFromFirestore');
+      return [];
+    }
     console.warn('Firestore live rooms fetch failed:', err);
     return [];
   }
@@ -147,7 +157,7 @@ export async function startLiveStreamRoom(
   }
 
   const db = getFirestoreDB();
-  if (!db) {
+  if (!db || isFirestoreServiceUnavailableBlocked()) {
     return { ok: false, error: 'Live room service unavailable while offline.' };
   }
 
@@ -198,6 +208,9 @@ export async function startLiveStreamRoom(
     await setDoc(doc(db, 'live_rooms', roomId), payload);
     return { ok: true, room };
   } catch (err: any) {
+    if (isServiceLevelFirestoreUnavailable(err)) {
+      markFirestoreServiceUnavailable(err, 'startLiveStreamRoom');
+    }
     return {
       ok: false,
       error: err?.message || 'Could not start live room. Please check your connection.',
@@ -217,7 +230,7 @@ export async function endLiveStreamRoom(roomId: string): Promise<boolean> {
   }
 
   const db = getFirestoreDB();
-  if (db) {
+  if (db && !isFirestoreServiceUnavailableBlocked()) {
     try {
       const authCheck = await ensureAuthenticatedFirebaseUser(undefined, 'end live room');
       if (authCheck.ok && authCheck.user) {
@@ -232,7 +245,11 @@ export async function endLiveStreamRoom(roomId: string): Promise<boolean> {
         }
       }
     } catch (err) {
-      console.warn('Firestore endLiveStreamRoom notice:', err);
+      if (isServiceLevelFirestoreUnavailable(err)) {
+        markFirestoreServiceUnavailable(err, 'endLiveStreamRoom');
+      } else {
+        console.warn('Firestore endLiveStreamRoom notice:', err);
+      }
     }
   }
   return serverEnded;
@@ -254,7 +271,7 @@ async function connectToFirestoreLiveRoom(params: {
   disconnect: () => void;
 }> {
   const db = getFirestoreDB();
-  if (!db) {
+  if (!db || isFirestoreServiceUnavailableBlocked()) {
     params.onStateChange('offline_unavailable');
     return {
       sendChat: () => false,
@@ -323,6 +340,16 @@ async function connectToFirestoreLiveRoom(params: {
       }
     },
     (err) => {
+      if (isServiceLevelFirestoreUnavailable(err)) {
+        markFirestoreServiceUnavailable(err, 'liveStreamService:room');
+      }
+      const code = String((err as any)?.code || '').toLowerCase();
+      if (code === 'permission-denied' || isServiceLevelFirestoreUnavailable(err)) {
+        try { unsubRoom?.(); } catch {}
+        try { unsubMessages?.(); } catch {}
+        unsubRoom = null;
+        unsubMessages = null;
+      }
       if (!disconnected) {
         params.onError(err?.message || 'Live room sync interrupted.');
         params.onStateChange('offline_unavailable');
@@ -363,6 +390,14 @@ async function connectToFirestoreLiveRoom(params: {
       }
     },
     (err) => {
+      if (isServiceLevelFirestoreUnavailable(err)) {
+        markFirestoreServiceUnavailable(err, 'liveStreamService:messages');
+      }
+      const code = String((err as any)?.code || '').toLowerCase();
+      if (code === 'permission-denied' || isServiceLevelFirestoreUnavailable(err)) {
+        try { unsubMessages?.(); } catch {}
+        unsubMessages = null;
+      }
       if (!disconnected) {
         params.onError(err?.message || 'Unable to sync live chat messages.');
       }

@@ -1,5 +1,10 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { getFirestoreDB } from './firestoreService';
+import {
+  getFirestoreDB,
+  isFirestoreServiceUnavailableBlocked,
+  isServiceLevelFirestoreUnavailable,
+  markFirestoreServiceUnavailable,
+} from './firestoreService';
 import { auth } from './googleAuth';
 import type {
   PastPaperRecord,
@@ -27,6 +32,7 @@ function canSyncToFirestore(userUid?: string | null): userUid is string {
   if (!trimmed || trimmed === 'guest' || trimmed === 'local' || trimmed.startsWith('local_')) {
     return false;
   }
+  if (isFirestoreServiceUnavailableBlocked()) return false;
   try {
     return Boolean(auth?.currentUser?.uid && auth.currentUser.uid === trimmed);
   } catch {
@@ -227,7 +233,10 @@ async function pushStateToFirestore(uid: string, state: SavedPapersState): Promi
         { merge: true }
       )
     );
-  } catch {
+  } catch (err) {
+    if (isServiceLevelFirestoreUnavailable(err)) {
+      markFirestoreServiceUnavailable(err, 'savedPapersService:push');
+    }
     // Local persistence already succeeded; avoid blocking UI or throwing when offline/restricted
   }
 }
@@ -312,7 +321,10 @@ export async function syncSavedPapersFromCloud(
     }
 
     return local.entries;
-  } catch {
+  } catch (err) {
+    if (isServiceLevelFirestoreUnavailable(err)) {
+      markFirestoreServiceUnavailable(err, 'savedPapersService:sync');
+    }
     return local.entries;
   }
 }

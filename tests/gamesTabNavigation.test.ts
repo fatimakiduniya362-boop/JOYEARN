@@ -56,7 +56,7 @@ async function runTests() {
   memoryStorage.clear();
   const root = process.cwd();
 
-  // 1. AndroidBottomNav has exact 5 tabs: Reels, Games, Tasks, Violet, Profile
+  // 1. AndroidBottomNav has exact 5 tabs: PAST PAPERS, GAMES, TASKS, VIOLET, SAVE
   {
     const navHtml = renderToStaticMarkup(
       React.createElement(AndroidBottomNav, {
@@ -67,16 +67,16 @@ async function runTests() {
         reducedMotion: true,
       })
     );
-    assert.ok(navHtml.includes('Reels'));
-    assert.ok(!navHtml.includes('>Home<'), 'Bottom nav must replace Home label with Reels');
+    assert.ok(navHtml.includes('PAST PAPERS'));
+    assert.ok(!navHtml.includes('>Home<'), 'Bottom nav must not render Home tab');
     assert.ok(!navHtml.includes('>Vlogs<'), 'Vlogs must not appear in bottom navigation');
-    assert.ok(navHtml.includes('Games'));
-    assert.ok(navHtml.includes('Tasks'));
-    assert.ok(navHtml.includes('Violet'));
-    assert.ok(navHtml.includes('Profile'));
+    assert.ok(navHtml.includes('GAMES'));
+    assert.ok(navHtml.includes('TASKS'));
+    assert.ok(navHtml.includes('VIOLET'));
+    assert.ok(navHtml.includes('SAVE'));
     assert.ok(!navHtml.includes('>Learn<'), 'Bottom nav must NOT render Learn tab');
     assert.ok(!navHtml.includes('>4<'), 'Tasks nav icon must NOT render badge "4"');
-    console.log('✓ 1: AndroidBottomNav renders exact 5 tabs (Reels, Games, Tasks, Violet, Profile)');
+    console.log('✓ 1: AndroidBottomNav renders exact 5 tabs (PAST PAPERS, GAMES, TASKS, VIOLET, SAVE)');
   }
 
   // 2. GamesPage matches reference header + displays all 11 existing games exactly once with live points & saved stats
@@ -123,6 +123,7 @@ async function runTests() {
     assert.ok(gamesHtml.includes('Play Now'), 'GamesPage cards must render glossy gold Play Now buttons');
 
     const expectedGames = [
+      'Candy Ball Rush 3D',
       'JoyEarn Car Racing',
       'Treasure Maze Escape',
       'Block Blast 8×8',

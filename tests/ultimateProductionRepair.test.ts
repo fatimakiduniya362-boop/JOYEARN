@@ -269,7 +269,7 @@ async function runUltimateProductionRepairTests() {
     );
 
     const navSrc = read('src/components/AndroidBottomNav.tsx');
-    assert.ok(navSrc.includes("label: 'Reels'") && navSrc.includes("urduLabel: 'ریلز'"));
+    assert.ok(navSrc.includes("label: 'PAST PAPERS'") && navSrc.includes("urduLabel: 'ماضی کے پرچے'"));
     assert.equal(navSrc.includes("label: 'Home'"), false);
 
     const homeFeedSrc = read('src/components/EntertainmentHomeFeed.tsx');

@@ -20,7 +20,7 @@ async function runMasterRedesignTests() {
         seniorMode: false,
       })
     );
-    const orderedLabels = ['Reels', 'Games', 'Tasks', 'Violet', 'Profile'];
+    const orderedLabels = ['PAST PAPERS', 'GAMES', 'TASKS', 'VIOLET', 'SAVE'];
     let lastIdx = -1;
     for (const label of orderedLabels) {
       const idx = html.indexOf(`>${label}<`);

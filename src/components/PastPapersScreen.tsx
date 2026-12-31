@@ -31,6 +31,7 @@ import {
   type ClassStageFilter,
 } from '../data/boardPastPapersCatalog';
 import { getPastPaperIntegritySummary } from '../data/class5MathPastPapers';
+import { CoverageChecklistCard } from './CoverageChecklistCard';
 import {
   loadPastPaperProgress,
   savePastPaperProgress,
@@ -1175,6 +1176,9 @@ export const PastPapersScreen: React.FC<PastPapersScreenProps> = ({
           </div>
         </section>
       )}
+
+      {/* Honest Coverage Checklist, Two-Step Quality Check & Completion Report */}
+      <CoverageChecklistCard seniorMode={seniorMode} />
     </div>
   );
 };

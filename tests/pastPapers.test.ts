@@ -20,6 +20,7 @@ import {
   getPracticeBankStats,
   getPracticeQuestions,
 } from '../src/data/practiceBanksIndex';
+import { buildQualityCoverageReport } from '../src/data/coverageChecklist';
 import {
   deduplicatePapers,
   deduplicateQuestions,
@@ -646,9 +647,45 @@ function run() {
   assert.ok(screenSrc.includes('Show Answers'));
   assert.ok(screenSrc.includes('Correct Option:'));
   assert.ok(savedSrc.includes('Key Only'));
+  assert.ok(screenSrc.includes('CoverageChecklistCard'));
+
+  // Coverage Checklist, Two-Step Quality Check & Rule 10.8 Numerical assertions
+  const report = buildQualityCoverageReport();
+  assert.equal(report.totalClassesCovered, 12);
+  assert.equal(report.officialBoardClasses, 6);
+  assert.equal(report.practiceOnlyClasses, 6);
+  assert.equal(report.fullTextbookCompletionClaimed, false);
+  assert.equal(report.totalClassSubjectBanks, 111);
+  assert.equal(report.practiceQuestions, 466);
+  assert.equal(report.officialSolvedQuestions, 71);
+  assert.equal(report.totalQuestionsCreated, 537);
+  assert.equal(report.needsReviewQuestions, 3);
+  assert.equal(report.totalVerifiedQuestions, 534);
+  assert.equal(report.twoStepCheckSummary.passedBothChecks, 534);
+  assert.equal(report.twoStepCheckSummary.heldForReview, 3);
+
+  const seniorPhysicsIds = ['9:physics', '10:physics', '11:physics', '12:physics'];
+  for (const key of seniorPhysicsIds) {
+    const [cls, slug] = key.split(':');
+    const qs = getPracticeQuestions(Number(cls), slug);
+    const numericals = qs.filter((q) => q.section === 'numerical');
+    assert.ok(numericals.length > 0, `${key} should tag numerical questions`);
+    for (const q of numericals) {
+      for (const req of ['Given:', 'Required:', 'Formula:', 'Substitution:', 'Calculation:', 'Final Answer:']) {
+        assert.ok(
+          q.completeSolution.includes(req),
+          `${q.id} must include "${req}" in completeSolution`
+        );
+      }
+      assert.equal(q.qualityChecks?.syllabusCheck, 'passed');
+      assert.equal(q.qualityChecks?.independentCheck, 'passed');
+    }
+  }
+  const chem9 = getPracticeQuestions(9, 'chemistry').find((q) => q.id === 'p-c9-chem-q01');
+  assert.ok(chem9 && chem9.section === 'numerical' && chem9.completeSolution.includes('Given:') && chem9.completeSolution.includes('Final Answer:'));
 
   console.log(
-    `PASS: 6 board exam classes + 6 practice-only classes (${seenIds.size} unique official/model records, ${practiceStats.totalBanks} Practice Q&A banks with ${practiceStats.totalQuestions} unique Q&As), 9 Punjab BISE boards, 5 HSSC groups, 4-tier verification, expanded tracker, 27 Class 1 English topics, 5-tab nav, and persistent Save/Saved verified.`
+    `PASS: 6 board exam classes + 6 practice-only classes (${seenIds.size} unique official/model records, ${practiceStats.totalBanks} Practice Q&A banks with ${practiceStats.totalQuestions} unique Q&As), 9 Punjab BISE boards, 5 HSSC groups, 4-tier verification, Coverage Checklist (${report.totalVerifiedQuestions}/${report.totalQuestionsCreated} verified, ${report.needsReviewQuestions} review pending), 6-part numericals, expanded tracker, 27 Class 1 English topics, 5-tab nav, and persistent Save/Saved verified.`
   );
 }
 

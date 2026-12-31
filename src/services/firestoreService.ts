@@ -306,7 +306,8 @@ export function isServiceLevelFirestoreUnavailable(err: any): boolean {
         msg.includes('not activated') ||
         msg.includes('service_disabled') ||
         msg.includes('api_not_activated'))) ||
-    (code === 'not-found' && (msg.includes('database') || msg.includes('does not exist')));
+    (/\bdatabase\b(?!s\/)/i.test(msg) &&
+      (msg.includes('not found') || msg.includes('does not exist') || code === 'not-found'));
   return hasExplicitServiceOutageMsg;
 }
 
@@ -2456,11 +2457,15 @@ export async function submitContentReport(
     localStorage.setItem('joyearn_safety_reports', JSON.stringify(existing));
   } catch {}
 
-  if (db) {
+  if (db && !isFirestoreServiceUnavailableBlocked()) {
     try {
       await addDoc(collection(db, 'reports'), reportData);
       return true;
     } catch (err) {
+      if (isServiceLevelFirestoreUnavailable(err)) {
+        markFirestoreServiceUnavailable(err, 'submitContentReport');
+        return true;
+      }
       if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
       console.warn('Failed saving report to Firestore, saved locally:', err);
     }
