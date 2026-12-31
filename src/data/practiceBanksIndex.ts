@@ -1,13 +1,35 @@
 import { PRIMARY_PRACTICE_BANKS } from './practiceBankPrimary1to5';
 import { MIDDLE_PRACTICE_BANKS } from './practiceBankMiddle6to8';
 import { SENIOR_PRACTICE_BANKS } from './practiceBankSenior9to12';
+import {
+  ELECTIVE_PRACTICE_BANKS,
+  SUPPLEMENTARY_WRITING_AND_DIAGRAMS,
+} from './practiceBankElectivesAndWriting';
 import type { PastPaperQuestion, PastPaperRecord } from '../types/pastPapers';
 
-const ALL_PRACTICE_BANK_QUESTIONS: Record<string, PastPaperQuestion[]> = {
-  ...PRIMARY_PRACTICE_BANKS,
-  ...MIDDLE_PRACTICE_BANKS,
-  ...SENIOR_PRACTICE_BANKS,
-};
+function buildMergedPracticeBanks(): Record<string, PastPaperQuestion[]> {
+  const merged: Record<string, PastPaperQuestion[]> = {
+    ...PRIMARY_PRACTICE_BANKS,
+    ...MIDDLE_PRACTICE_BANKS,
+    ...SENIOR_PRACTICE_BANKS,
+    ...ELECTIVE_PRACTICE_BANKS,
+  };
+
+  for (const [key, extraItems] of Object.entries(SUPPLEMENTARY_WRITING_AND_DIAGRAMS)) {
+    const existing = merged[key] ?? [];
+    const offset = existing.length;
+    const appended = extraItems.map((q, idx) => ({
+      ...q,
+      originalQuestionNumber: String(offset + idx + 1),
+      order: offset + idx + 1,
+    }));
+    merged[key] = [...existing, ...appended];
+  }
+
+  return merged;
+}
+
+const ALL_PRACTICE_BANK_QUESTIONS: Record<string, PastPaperQuestion[]> = buildMergedPracticeBanks();
 
 export function getPracticeQuestions(
   classNumber: number,

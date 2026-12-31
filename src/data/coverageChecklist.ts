@@ -5,12 +5,21 @@ import {
   getPapersForClass,
 } from './boardPastPapersCatalog';
 
+export type SubjectGroupKind =
+  | 'compulsory'
+  | 'science'
+  | 'humanities'
+  | 'commerce'
+  | 'language'
+  | 'elective'
+  | 'alternative';
+
 export interface SubjectCoverageRow {
   classNumber: number;
   classLabel: string;
   subjectSlug: string;
   subjectTitle: string;
-  subjectKind: 'compulsory' | 'elective' | 'alternative';
+  subjectKind: SubjectGroupKind;
   topicTagsReviewed: string[];
   practiceQuestionCount: number;
   officialSolvedQuestionCount: number;
@@ -43,6 +52,13 @@ export interface ClassCoverageRow {
   subjects: SubjectCoverageRow[];
 }
 
+export interface SubjectGroupCoverageItem {
+  kind: SubjectGroupKind;
+  label: string;
+  subjectSlugs: string[];
+  uniqueCount: number;
+}
+
 export interface QualityCoverageReport {
   totalClassesCovered: number;
   officialBoardClasses: number;
@@ -50,7 +66,13 @@ export interface QualityCoverageReport {
   totalUniqueSubjects: number;
   totalClassSubjectBanks: number;
   totalTopicTagsReviewed: number;
+  textbookChaptersFullyReviewed: number;
+  textbookChaptersPendingAudit: number;
+  textbookChaptersNote: string;
+  totalTextbookQuestionsIdentified: number;
   officialSolvedPapers: number;
+  officialPapersObtained: number;
+  officialPapersStillUnavailable: number;
   practiceBanks: number;
   totalQuestionsCreated: number;
   officialSolvedQuestions: number;
@@ -61,7 +83,9 @@ export interface QualityCoverageReport {
   unavailableOfficialRecords: number;
   numericalQuestionsTotal: number;
   numericalWithFullSteps: number;
+  labelledDiagramsCount: number;
   fullTextbookCompletionClaimed: false;
+  subjectGroupCoverage: SubjectGroupCoverageItem[];
   twoStepCheckSummary: {
     check1Label: string;
     check2Label: string;
@@ -72,10 +96,40 @@ export interface QualityCoverageReport {
   classes: ClassCoverageRow[];
 }
 
-function classifySubjectKind(
-  slug: string
-): 'compulsory' | 'elective' | 'alternative' {
+const SUBJECT_GROUP_LABELS: Record<SubjectGroupKind, string> = {
+  compulsory: 'Compulsory',
+  science: 'Science & Tech',
+  humanities: 'Arts & Humanities',
+  commerce: 'Commerce (I.Com)',
+  language: 'Languages',
+  elective: 'Other Electives',
+  alternative: 'Alternative Ethics',
+};
+
+function classifySubjectKind(slug: string): SubjectGroupKind {
   if (slug === 'ethics') return 'alternative';
+  if (
+    slug === 'accounting' ||
+    slug === 'business_math' ||
+    slug === 'principles_of_commerce' ||
+    slug === 'commercial_geography' ||
+    slug === 'banking'
+  ) {
+    return 'commerce';
+  }
+  if (
+    slug === 'civics' ||
+    slug === 'economics' ||
+    slug === 'education' ||
+    slug === 'sociology' ||
+    slug === 'home_economics' ||
+    slug === 'islamiat_elective' ||
+    slug === 'general_math'
+  ) {
+    return 'humanities';
+  }
+  if (slug === 'punjabi') return 'language';
+  if (slug === 'statistics') return 'elective';
   if (
     slug === 'physics' ||
     slug === 'chemistry' ||
@@ -83,7 +137,7 @@ function classifySubjectKind(
     slug === 'computer_science' ||
     slug === 'general_science'
   ) {
-    return 'elective';
+    return 'science';
   }
   return 'compulsory';
 }
@@ -110,6 +164,16 @@ export function buildQualityCoverageReport(): QualityCoverageReport {
   const globalTopics = new Set<string>();
   const seenPaperIds = new Set<string>();
   const seenQuestionIds = new Set<string>();
+  const diagramIds = new Set<string>();
+  const groupSlugSets: Record<SubjectGroupKind, Set<string>> = {
+    compulsory: new Set(),
+    science: new Set(),
+    humanities: new Set(),
+    commerce: new Set(),
+    language: new Set(),
+    elective: new Set(),
+    alternative: new Set(),
+  };
 
   let officialSolvedPapers = 0;
   let practiceBanks = 0;
@@ -142,6 +206,8 @@ export function buildQualityCoverageReport(): QualityCoverageReport {
 
     for (const subj of cls.subjects) {
       uniqueSubjects.add(subj.slug);
+      const subjKind = classifySubjectKind(subj.slug);
+      groupSlugSets[subjKind].add(subj.slug);
       const subjTopics = new Set<string>();
       let sPracticeQ = 0;
       let sOfficialQ = 0;
@@ -202,6 +268,10 @@ export function buildQualityCoverageReport(): QualityCoverageReport {
             unverifiedQuestions += 1;
           }
 
+          if (q.diagramId) {
+            diagramIds.add(q.diagramId);
+          }
+
           const tag = (q.topicTag || q.sectionLabel || '').trim();
           if (tag) {
             subjTopics.add(tag);
@@ -247,7 +317,7 @@ export function buildQualityCoverageReport(): QualityCoverageReport {
         classLabel: cls.label,
         subjectSlug: subj.slug,
         subjectTitle: subj.title,
-        subjectKind: classifySubjectKind(subj.slug),
+        subjectKind: subjKind,
         topicTagsReviewed: Array.from(subjTopics),
         practiceQuestionCount: sPracticeQ,
         officialSolvedQuestionCount: sOfficialQ,
@@ -281,6 +351,15 @@ export function buildQualityCoverageReport(): QualityCoverageReport {
     };
   });
 
+  const subjectGroupCoverage: SubjectGroupCoverageItem[] = (
+    Object.keys(SUBJECT_GROUP_LABELS) as SubjectGroupKind[]
+  ).map((kind) => ({
+    kind,
+    label: SUBJECT_GROUP_LABELS[kind],
+    subjectSlugs: Array.from(groupSlugSets[kind]).sort(),
+    uniqueCount: groupSlugSets[kind].size,
+  }));
+
   return {
     totalClassesCovered: classes.length,
     officialBoardClasses: BOARD_EXAM_CLASS_NUMBERS.length,
@@ -288,7 +367,14 @@ export function buildQualityCoverageReport(): QualityCoverageReport {
     totalUniqueSubjects: uniqueSubjects.size,
     totalClassSubjectBanks: practiceBanks,
     totalTopicTagsReviewed: globalTopics.size,
+    textbookChaptersFullyReviewed: 0,
+    textbookChaptersPendingAudit: practiceBanks,
+    textbookChaptersNote:
+      '0 full textbooks are 100% exercise-by-exercise audited yet; all 143 class-subject banks hold sampled syllabus Q&As pending chapter-by-chapter digitization.',
+    totalTextbookQuestionsIdentified: totalQuestionsCreated,
     officialSolvedPapers,
+    officialPapersObtained: officialSolvedPapers,
+    officialPapersStillUnavailable: unavailableOfficialRecords,
     practiceBanks,
     totalQuestionsCreated,
     officialSolvedQuestions,
@@ -299,7 +385,9 @@ export function buildQualityCoverageReport(): QualityCoverageReport {
     unavailableOfficialRecords,
     numericalQuestionsTotal,
     numericalWithFullSteps,
+    labelledDiagramsCount: diagramIds.size,
     fullTextbookCompletionClaimed: false,
+    subjectGroupCoverage,
     twoStepCheckSummary: {
       check1Label: 'Syllabus, textbook concept & paper-pattern alignment',
       check2Label: 'Independent calculation, formatting, spelling & unit check',
@@ -307,10 +395,10 @@ export function buildQualityCoverageReport(): QualityCoverageReport {
       heldForReview: needsReviewQuestions + unverifiedQuestions,
     },
     remainingTopicsSummary: [
-      'Complete chapter-by-chapter textbook exercise and in-text questions are not yet 100% digitized across Classes 1–12; current banks cover sampled syllabus topics.',
-      '3 Class 5 Mathematics source questions (2024 Q22, 2019 Q8, 2019 Q10) remain flagged as needs_review due to unclear/corrupted glyphs in the original PDFs.',
-      '309 official board/SBA/model paper slots (Classes 5, 8, 9, 10, 11, 12) remain honestly marked unavailable until publicly accessible verified papers and official answer keys are obtained.',
-      'Detailed labelled science diagrams, full-length Urdu/English essay collections, and elective humanities/commerce subjects remain queued for future verified batches.',
+      'Complete chapter-by-chapter official textbook exercises, solved examples, and in-text questions are not yet 100% digitized across Classes 1–12 (0 class-subject books fully completed).',
+      '3 Class 5 Mathematics source questions (2024 Q22, 2019 Q8, 2019 Q10) remain flagged under Needs Review after checking public sources with no clear official replacement PDF available.',
+      `${unavailableOfficialRecords} official board/SBA/model paper slots (Classes 5, 8, 9, 10, 11, 12 — including newly added elective subjects) remain honestly marked unavailable until publicly accessible verified papers and official answer keys are obtained.`,
+      'Added 32 elective banks (Commerce, Arts/Humanities, Punjabi, Statistics), 6 labelled inline SVG science diagrams, and sample English/Urdu essays, letters, applications & stories; remaining optional electives (e.g., History/Geography/Arabic/Persian/Fine Arts) and full chapter essay collections stay queued.',
     ],
     classes,
   };

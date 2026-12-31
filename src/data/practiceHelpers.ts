@@ -2,6 +2,7 @@ import type {
   MatchingPair,
   PaperSectionType,
   PastPaperQuestion,
+  ScienceDiagramId,
 } from '../types/pastPapers';
 
 export interface CompactQInput {
@@ -12,6 +13,8 @@ export interface CompactQInput {
   options?: string[];
   passage?: string;
   pairs?: MatchingPair[];
+  diagramId?: ScienceDiagramId;
+  diagramNote?: string;
   ans: string;
   sol: string;
   en?: string;
@@ -33,11 +36,15 @@ export function buildPracticeQuestions(
         ? 'mcq'
         : item.pairs && item.pairs.length > 0
         ? 'diagram_table'
+        : item.diagramId
+        ? 'diagram_table'
         : 'short_question'),
     sectionLabel: item.label,
     topicTag: item.topic ?? item.label,
     passage: item.passage,
     matchingPairs: item.pairs,
+    diagramId: item.diagramId,
+    diagramNote: item.diagramNote,
     questionText: item.q,
     options: item.options,
     correctAnswer: item.ans,

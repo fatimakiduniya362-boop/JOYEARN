@@ -32,6 +32,7 @@ import {
 } from '../data/boardPastPapersCatalog';
 import { getPastPaperIntegritySummary } from '../data/class5MathPastPapers';
 import { CoverageChecklistCard } from './CoverageChecklistCard';
+import { ScienceDiagram } from './ScienceDiagram';
 import {
   loadPastPaperProgress,
   savePastPaperProgress,
@@ -2125,6 +2126,10 @@ const QuestionCard: React.FC<QuestionCardProps> = ({
             </tbody>
           </table>
         </div>
+      )}
+
+      {question.diagramId && (
+        <ScienceDiagram diagramId={question.diagramId} />
       )}
 
       {question.diagramNote && (

@@ -66,6 +66,14 @@ export interface MatchingPair {
   right: string;
 }
 
+export type ScienceDiagramId =
+  | 'plant_cell'
+  | 'animal_cell'
+  | 'flower_parts'
+  | 'water_cycle'
+  | 'simple_circuit'
+  | 'concave_lens';
+
 export interface QuestionQualityChecks {
   syllabusCheck: 'passed' | 'needs_review';
   independentCheck: 'passed' | 'needs_review';
@@ -84,6 +92,7 @@ export interface PastPaperQuestion {
   questionText: string;
   options?: string[];
   diagramNote?: string;
+  diagramId?: ScienceDiagramId;
   tableData?: QuestionTableData;
   correctAnswer: string;
   completeSolution: string;

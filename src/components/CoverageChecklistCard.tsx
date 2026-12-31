@@ -123,19 +123,56 @@ export const CoverageChecklistCard: React.FC<CoverageChecklistCardProps> = ({
                 {report.numericalWithFullSteps}/{report.numericalQuestionsTotal}
               </div>
               <div className="text-[10px] font-semibold text-slate-600 dark:text-slate-300">
-                Given → Final unit
+                {report.labelledDiagramsCount} SVG diagrams live
               </div>
             </div>
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-2.5 border border-slate-200 dark:border-slate-700">
               <div className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
-                Official Slots Open
+                Official Papers
               </div>
               <div className="text-base font-black text-slate-900 dark:text-white tabular-nums">
-                {report.unavailableOfficialRecords}
+                {report.officialPapersObtained} / {report.officialPapersStillUnavailable}
               </div>
               <div className="text-[10px] font-semibold text-slate-600 dark:text-slate-300">
-                {report.officialSolvedPapers} solved papers live
+                obtained / unavailable
               </div>
+            </div>
+            <div className="rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 p-2.5 border border-amber-200/70 dark:border-amber-700/40 col-span-2 sm:col-span-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="text-[10px] font-bold uppercase text-amber-800 dark:text-amber-200">
+                  Textbook Audit Status
+                </div>
+                <div className="text-[10px] font-black text-amber-900 dark:text-amber-100 tabular-nums">
+                  {report.textbookChaptersFullyReviewed} books fully completed •{' '}
+                  {report.textbookChaptersPendingAudit} pending full chapter audit •{' '}
+                  {report.totalTextbookQuestionsIdentified} Qs identified so far
+                </div>
+              </div>
+              <p className="text-[10px] font-semibold text-amber-900/90 dark:text-amber-100/90 mt-1 leading-snug">
+                {report.textbookChaptersNote}
+              </p>
+            </div>
+          </div>
+
+          {/* Subject & Elective Group Coverage */}
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-pink-100 dark:border-slate-700 p-3 space-y-2">
+            <h3 className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Subject &amp; Elective Coverage ({report.totalUniqueSubjects} unique)
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              {report.subjectGroupCoverage.map((grp) => (
+                <div
+                  key={grp.kind}
+                  className="rounded-xl bg-pink-50/50 dark:bg-slate-800/60 border border-pink-100/80 dark:border-slate-700 px-2.5 py-1.5"
+                >
+                  <div className="text-[9px] font-bold uppercase text-slate-500 dark:text-slate-400 truncate">
+                    {grp.label}
+                  </div>
+                  <div className="text-sm font-black text-slate-900 dark:text-white tabular-nums">
+                    {grp.uniqueCount}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
 

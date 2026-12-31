@@ -350,8 +350,8 @@ function run() {
 
   // 9. Practice Q&A Library: Complete coverage across Classes 1–12 & strict separation from Official Papers
   const practiceStats = getPracticeBankStats();
-  assert.equal(practiceStats.totalBanks, 111);
-  assert.equal(practiceStats.totalQuestions, 466);
+  assert.equal(practiceStats.totalBanks, 143);
+  assert.equal(practiceStats.totalQuestions, 538);
 
   const globalPracticeIds = new Set<string>();
   const globalPracticeTexts = new Map<string, string>();
@@ -648,44 +648,75 @@ function run() {
   assert.ok(screenSrc.includes('Correct Option:'));
   assert.ok(savedSrc.includes('Key Only'));
   assert.ok(screenSrc.includes('CoverageChecklistCard'));
+  assert.ok(screenSrc.includes('ScienceDiagram'));
 
   // Coverage Checklist, Two-Step Quality Check & Rule 10.8 Numerical assertions
   const report = buildQualityCoverageReport();
   assert.equal(report.totalClassesCovered, 12);
   assert.equal(report.officialBoardClasses, 6);
   assert.equal(report.practiceOnlyClasses, 6);
+  assert.equal(report.totalUniqueSubjects, 31);
   assert.equal(report.fullTextbookCompletionClaimed, false);
-  assert.equal(report.totalClassSubjectBanks, 111);
-  assert.equal(report.practiceQuestions, 466);
+  assert.equal(report.textbookChaptersFullyReviewed, 0);
+  assert.equal(report.textbookChaptersPendingAudit, 143);
+  assert.equal(report.totalClassSubjectBanks, 143);
+  assert.equal(report.totalTopicTagsReviewed, 478);
+  assert.equal(report.practiceQuestions, 538);
   assert.equal(report.officialSolvedQuestions, 71);
-  assert.equal(report.totalQuestionsCreated, 537);
+  assert.equal(report.officialPapersObtained, 2);
+  assert.equal(report.officialPapersStillUnavailable, 469);
+  assert.equal(report.totalQuestionsCreated, 609);
   assert.equal(report.needsReviewQuestions, 3);
-  assert.equal(report.totalVerifiedQuestions, 534);
-  assert.equal(report.twoStepCheckSummary.passedBothChecks, 534);
+  assert.equal(report.totalVerifiedQuestions, 606);
+  assert.equal(report.twoStepCheckSummary.passedBothChecks, 606);
   assert.equal(report.twoStepCheckSummary.heldForReview, 3);
+  assert.equal(report.numericalQuestionsTotal, 23);
+  assert.equal(report.numericalWithFullSteps, 23);
+  assert.equal(report.labelledDiagramsCount, 6);
 
-  const seniorPhysicsIds = ['9:physics', '10:physics', '11:physics', '12:physics'];
-  for (const key of seniorPhysicsIds) {
-    const [cls, slug] = key.split(':');
-    const qs = getPracticeQuestions(Number(cls), slug);
-    const numericals = qs.filter((q) => q.section === 'numerical');
-    assert.ok(numericals.length > 0, `${key} should tag numerical questions`);
-    for (const q of numericals) {
-      for (const req of ['Given:', 'Required:', 'Formula:', 'Substitution:', 'Calculation:', 'Final Answer:']) {
-        assert.ok(
-          q.completeSolution.includes(req),
-          `${q.id} must include "${req}" in completeSolution`
-        );
+  // Verify Commerce, Arts/Humanities & Language elective groups are mapped and populated
+  assert.equal(doesSubjectBelongToHsscGroup(11, 'commerce', 'accounting'), true);
+  assert.equal(doesSubjectBelongToHsscGroup(11, 'commerce', 'business_math'), true);
+  assert.equal(doesSubjectBelongToHsscGroup(12, 'commerce', 'banking'), true);
+  assert.equal(doesSubjectBelongToHsscGroup(12, 'commerce', 'commercial_geography'), true);
+  assert.equal(doesSubjectBelongToHsscGroup(11, 'humanities', 'civics'), true);
+  assert.equal(doesSubjectBelongToHsscGroup(11, 'humanities', 'sociology'), true);
+  assert.equal(doesSubjectBelongToHsscGroup(11, 'humanities', 'punjabi'), true);
+  assert.equal(doesSubjectBelongToHsscGroup(12, 'ics', 'statistics'), true);
+
+  // Verify all 6 labelled inline SVG science diagrams exist in question banks
+  const foundDiagramIds = new Set<string>();
+  for (const cls of BOARD_CLASSES_CATALOG) {
+    for (const bank of getAllPracticeBanksForClass(cls.classNumber)) {
+      for (const q of bank.record.questions) {
+        if (q.diagramId) foundDiagramIds.add(q.diagramId);
+        if (q.section === 'numerical') {
+          for (const req of ['Given:', 'Required:', 'Formula:', 'Substitution:', 'Calculation:', 'Final Answer:']) {
+            assert.ok(
+              q.completeSolution.includes(req),
+              `${q.id} must include "${req}" in completeSolution`
+            );
+          }
+          assert.equal(q.qualityChecks?.syllabusCheck, 'passed');
+          assert.equal(q.qualityChecks?.independentCheck, 'passed');
+        }
       }
-      assert.equal(q.qualityChecks?.syllabusCheck, 'passed');
-      assert.equal(q.qualityChecks?.independentCheck, 'passed');
     }
   }
+  assert.deepEqual([...foundDiagramIds].sort(), [
+    'animal_cell',
+    'concave_lens',
+    'flower_parts',
+    'plant_cell',
+    'simple_circuit',
+    'water_cycle',
+  ]);
+
   const chem9 = getPracticeQuestions(9, 'chemistry').find((q) => q.id === 'p-c9-chem-q01');
   assert.ok(chem9 && chem9.section === 'numerical' && chem9.completeSolution.includes('Given:') && chem9.completeSolution.includes('Final Answer:'));
 
   console.log(
-    `PASS: 6 board exam classes + 6 practice-only classes (${seenIds.size} unique official/model records, ${practiceStats.totalBanks} Practice Q&A banks with ${practiceStats.totalQuestions} unique Q&As), 9 Punjab BISE boards, 5 HSSC groups, 4-tier verification, Coverage Checklist (${report.totalVerifiedQuestions}/${report.totalQuestionsCreated} verified, ${report.needsReviewQuestions} review pending), 6-part numericals, expanded tracker, 27 Class 1 English topics, 5-tab nav, and persistent Save/Saved verified.`
+    `PASS: 6 board exam classes + 6 practice-only classes (${seenIds.size} unique official/model records, ${practiceStats.totalBanks} Practice Q&A banks with ${practiceStats.totalQuestions} unique Q&As, ${report.totalUniqueSubjects} unique subjects), 9 Punjab BISE boards, 5 HSSC groups, 4-tier verification, Coverage Checklist (${report.totalVerifiedQuestions}/${report.totalQuestionsCreated} verified, ${report.needsReviewQuestions} review pending), ${report.numericalWithFullSteps}/${report.numericalQuestionsTotal} 6-part numericals, ${report.labelledDiagramsCount} SVG diagrams, expanded tracker, 27 Class 1 English topics, 5-tab nav, and persistent Save/Saved verified.`
   );
 }
 
