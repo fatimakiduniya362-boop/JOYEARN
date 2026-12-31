@@ -1,5 +1,10 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { getFirestoreDB } from './firestoreService';
+import {
+  getFirestoreDB,
+  isFirestoreServiceUnavailableBlocked,
+  isServiceLevelFirestoreUnavailable,
+  markFirestoreServiceUnavailable,
+} from './firestoreService';
 import { getLocalDateKey } from './learningStreakService';
 import { getLocalDateKeyFromIso, getLocalWeekKey, getLocalWeekKeyFromIso } from './smartTasksAndStatsService';
 import {
@@ -773,7 +778,7 @@ export function saveGameTaskProgress(uid: string | null | undefined, state: Stor
 }
 
 async function persistGameTaskProgressToCloud(uid: string, state: StoredGameTasksProgress): Promise<void> {
-  if (!uid || uid === 'local' || uid === 'guest') return;
+  if (!uid || uid === 'local' || uid === 'guest' || isFirestoreServiceUnavailableBlocked()) return;
   const db = getFirestoreDB();
   if (!db) return;
   try {
@@ -792,14 +797,20 @@ async function persistGameTaskProgressToCloud(uid: string, state: StoredGameTask
       },
       { merge: true }
     );
-  } catch {
+  } catch (err) {
+    if (isServiceLevelFirestoreUnavailable(err)) {
+      markFirestoreServiceUnavailable(err, 'persistGameTaskProgressToCloud', {
+        targetUid: uid,
+        path: `users/${uid}/game_task_progress/summary`,
+      });
+    }
     // Non-fatal if offline or rules not yet deployed
   }
 }
 
 export async function syncGameTaskProgressFromCloud(uid?: string | null): Promise<StoredGameTasksProgress> {
   const local = loadGameTaskProgress(uid);
-  if (!uid || uid === 'local' || uid === 'guest') return local;
+  if (!uid || uid === 'local' || uid === 'guest' || isFirestoreServiceUnavailableBlocked()) return local;
   const db = getFirestoreDB();
   if (!db) return local;
 

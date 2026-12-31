@@ -2,7 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { Flame, Share2, ShieldCheck, X } from 'lucide-react';
 import { soundService } from '../services/soundService';
 import { shareMilestoneBadge } from '../services/shareImageService';
-import { getFirestoreDB } from '../services/firestoreService';
+import {
+  getFirestoreDB,
+  isFirestoreServiceUnavailableBlocked,
+  isServiceLevelFirestoreUnavailable,
+  markFirestoreServiceUnavailable,
+} from '../services/firestoreService';
 import { auth } from '../services/googleAuth';
 import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
 
@@ -66,6 +71,7 @@ export const StreakLeaderboardModal: React.FC<StreakLeaderboardModalProps> = ({
         Boolean(currentUser?.emailVerified) &&
         currentUser?.email?.toLowerCase() === 'joyearnlearner@gmail.com';
       if (!isVerifiedAdmin) return;
+      if (isFirestoreServiceUnavailableBlocked()) return;
       const db = getFirestoreDB();
       if (!db) return;
 
@@ -99,7 +105,10 @@ export const StreakLeaderboardModal: React.FC<StreakLeaderboardModalProps> = ({
             localStorage.setItem(timeKey, String(now));
           } catch {}
         }
-      } catch (e) {
+      } catch (err) {
+        if (isServiceLevelFirestoreUnavailable(err)) {
+          markFirestoreServiceUnavailable(err, 'StreakLeaderboardModal', { path: 'users' });
+        }
         // Handle read permissions or offline mode gracefully
       } finally {
         if (isMounted) setLoading(false);

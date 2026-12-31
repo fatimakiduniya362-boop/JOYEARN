@@ -10,7 +10,12 @@ import {
   where,
 } from 'firebase/firestore';
 import { AppUser } from '../types';
-import { getFirestoreDB } from './firestoreService';
+import {
+  getFirestoreDB,
+  isFirestoreServiceUnavailableBlocked,
+  isServiceLevelFirestoreUnavailable,
+  markFirestoreServiceUnavailable,
+} from './firestoreService';
 import { commitAtomicPointsTransaction } from './pointsLedgerService';
 
 export const REFERRAL_REWARD_POINTS = 50;
@@ -207,7 +212,7 @@ export async function ensureUserReferralCodeRegistered(user: AppUser): Promise<s
   writeLocalReferralStore(localStore);
 
   // Persist to Firestore `/referral_codes/{code}` when online
-  if (!isBrowserOffline()) {
+  if (!isBrowserOffline() && !isFirestoreServiceUnavailableBlocked()) {
     try {
       const db = getFirestoreDB();
       if (db) {
@@ -224,7 +229,13 @@ export async function ensureUserReferralCodeRegistered(user: AppUser): Promise<s
           )
         );
       }
-    } catch {
+    } catch (err) {
+      if (isServiceLevelFirestoreUnavailable(err)) {
+        markFirestoreServiceUnavailable(err, 'registerReferralCode', {
+          targetUid: user.uid,
+          path: `referral_codes/${code}`,
+        });
+      }
       // Local referral registry remains immediately authoritative; cloud sync retries on next session
     }
   }
@@ -241,7 +252,7 @@ async function resolveReferralCodeOwner(
   const normalized = code.trim().toUpperCase();
   if (!isValidReferralCode(normalized)) return null;
 
-  if (!isBrowserOffline()) {
+  if (!isBrowserOffline() && !isFirestoreServiceUnavailableBlocked()) {
     try {
       const db = getFirestoreDB();
       if (db) {
@@ -256,7 +267,13 @@ async function resolveReferralCodeOwner(
           }
         }
       }
-    } catch {}
+    } catch (err) {
+      if (isServiceLevelFirestoreUnavailable(err)) {
+        markFirestoreServiceUnavailable(err, 'resolveReferralCodeOwner', {
+          path: `referral_codes/${normalized}`,
+        });
+      }
+    }
   }
 
   const localStore = readLocalReferralStore();
@@ -356,24 +373,33 @@ export async function processVerifiedReferralSignup(
   };
 
   // Persist to Firestore `/referrals/{newUser.uid}` (immutable 1-per-new-user document)
-  try {
-    const db = getFirestoreDB();
-    if (db) {
-      const refDocRef = doc(db, 'referrals', newUser.uid);
-      const existing = await withCloudTimeout(getDoc(refDocRef));
-      if (existing.exists()) {
-        clearPendingReferralCode();
-        return { status: 'duplicate_blocked', message: 'This account already has a recorded referral.' };
+  if (!isFirestoreServiceUnavailableBlocked()) {
+    try {
+      const db = getFirestoreDB();
+      if (db) {
+        const refDocRef = doc(db, 'referrals', newUser.uid);
+        const existing = await withCloudTimeout(getDoc(refDocRef));
+        if (existing.exists()) {
+          clearPendingReferralCode();
+          return { status: 'duplicate_blocked', message: 'This account already has a recorded referral.' };
+        }
+        await withCloudTimeout(
+          setDoc(refDocRef, {
+            ...record,
+            createdAtServer: serverTimestamp(),
+          })
+        );
       }
-      await withCloudTimeout(
-        setDoc(refDocRef, {
-          ...record,
-          createdAtServer: serverTimestamp(),
-        })
-      );
+    } catch (err) {
+      if (isServiceLevelFirestoreUnavailable(err)) {
+        markFirestoreServiceUnavailable(err, 'processVerifiedReferralSignup', {
+          targetUid: newUser.uid,
+          path: `referrals/${newUser.uid}`,
+        });
+      } else {
+        console.warn('Referral cloud write deferred to local ledger:', err);
+      }
     }
-  } catch (err) {
-    console.warn('Referral cloud write deferred to local ledger:', err);
   }
 
   // Save in local ledger & mark device as claimed
@@ -405,7 +431,7 @@ export async function loadUserReferrals(referrerUid: string): Promise<VerifiedRe
     }
   }
 
-  if (!isBrowserOffline()) {
+  if (!isBrowserOffline() && !isFirestoreServiceUnavailableBlocked()) {
     try {
       const db = getFirestoreDB();
       if (db) {
@@ -430,7 +456,13 @@ export async function loadUserReferrals(referrerUid: string): Promise<VerifiedRe
           }
         });
       }
-    } catch {
+    } catch (err) {
+      if (isServiceLevelFirestoreUnavailable(err)) {
+        markFirestoreServiceUnavailable(err, 'loadUserReferrals', {
+          targetUid: referrerUid,
+          path: 'referrals',
+        });
+      }
       // Offline / restricted environment: safely fall back to cached local referrals
     }
   }
@@ -495,7 +527,7 @@ export async function reconcileAndCreditPendingReferrals(
       }
 
       // Mark credited in Firestore
-      if (db) {
+      if (db && !isFirestoreServiceUnavailableBlocked()) {
         try {
           await withCloudTimeout(
             updateDoc(doc(db, 'referrals', ref.referredUid), {
@@ -503,7 +535,14 @@ export async function reconcileAndCreditPendingReferrals(
               creditedAt: serverTimestamp(),
             })
           );
-        } catch {}
+        } catch (err) {
+          if (isServiceLevelFirestoreUnavailable(err)) {
+            markFirestoreServiceUnavailable(err, 'reconcileAndCreditPendingReferrals', {
+              targetUid: ref.referredUid,
+              path: `referrals/${ref.referredUid}`,
+            });
+          }
+        }
       }
     } else if (outcome.status === 'duplicate') {
       // Already credited in permanent ledger — ensure local flag matches without re-crediting

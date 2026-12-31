@@ -1,6 +1,9 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import {
   getFirestoreDB,
+  isFirestoreServiceUnavailableBlocked,
+  isServiceLevelFirestoreUnavailable,
+  markFirestoreServiceUnavailable,
   queueWriteLocally,
   recordPermanentRewardTransaction,
   isQuotaOrResourceExhausted,
@@ -203,6 +206,10 @@ export async function loadLearningStreak(uid: string): Promise<LearningStreakSta
     return local;
   }
 
+  if (isFirestoreServiceUnavailableBlocked()) {
+    return local;
+  }
+
   const db = getFirestoreDB();
   if (!db) {
     return local;
@@ -275,7 +282,14 @@ export async function loadLearningStreak(uid: string): Promise<LearningStreakSta
 
     return mergedState;
   } catch (err) {
-    if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
+    if (isServiceLevelFirestoreUnavailable(err)) {
+      markFirestoreServiceUnavailable(err, 'loadLearningStreak', {
+        targetUid: uid,
+        path: `users/${uid}/learning_streak/state`,
+      });
+    } else if (isQuotaOrResourceExhausted(err)) {
+      notifyServerBusy();
+    }
     return local;
   }
 }
@@ -338,7 +352,7 @@ export async function recordDailyLearningActivity(
   saveLocalLearningStreak(uid, nextState);
 
   if (isAuthenticatedUid(uid)) {
-    const db = getFirestoreDB();
+    const db = isFirestoreServiceUnavailableBlocked() ? null : getFirestoreDB();
     if (db) {
       try {
         const streakRef = doc(db, 'users', uid, 'learning_streak', 'state');
@@ -381,7 +395,14 @@ export async function recordDailyLearningActivity(
           unlockedMilestone,
         };
       } catch (err) {
-        if (isQuotaOrResourceExhausted(err)) notifyServerBusy();
+        if (isServiceLevelFirestoreUnavailable(err)) {
+          markFirestoreServiceUnavailable(err, 'recordDailyLearningActivity', {
+            targetUid: uid,
+            path: `users/${uid}/learning_streak/state`,
+          });
+        } else if (isQuotaOrResourceExhausted(err)) {
+          notifyServerBusy();
+        }
         queueWriteLocally({
           type: 'syncLearningStreak',
           payload: {

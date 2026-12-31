@@ -2,7 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { Trophy, Crown, Flame, Sparkles, ShieldCheck } from 'lucide-react';
 import { TopEarner } from '../types';
 import { soundService } from '../services/soundService';
-import { getFirestoreDB } from '../services/firestoreService';
+import {
+  getFirestoreDB,
+  isFirestoreServiceUnavailableBlocked,
+  isServiceLevelFirestoreUnavailable,
+  markFirestoreServiceUnavailable,
+} from '../services/firestoreService';
 import { auth } from '../services/googleAuth';
 import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
 
@@ -51,6 +56,7 @@ export const TopEarnersSection: React.FC<TopEarnersSectionProps> = ({
         Boolean(currentUser?.emailVerified) &&
         currentUser?.email?.toLowerCase() === 'joyearnlearner@gmail.com';
       if (!isVerifiedAdmin) return;
+      if (isFirestoreServiceUnavailableBlocked()) return;
       const db = getFirestoreDB();
       if (!db) return;
 
@@ -86,7 +92,10 @@ export const TopEarnersSection: React.FC<TopEarnersSectionProps> = ({
           } catch {}
         }
       } catch (err) {
-        // Silently handle firestore read restrictions and keep real local user
+        if (isServiceLevelFirestoreUnavailable(err)) {
+          markFirestoreServiceUnavailable(err, 'TopEarnersSection', { path: 'users' });
+        }
+        // Keep real local user when Firestore is unavailable or restricted
       } finally {
         if (isMounted) setIsLoading(false);
       }

@@ -1,4 +1,9 @@
-import { getFirestoreDB } from './firestoreService';
+import {
+  getFirestoreDB,
+  isFirestoreServiceUnavailableBlocked,
+  isServiceLevelFirestoreUnavailable,
+  markFirestoreServiceUnavailable,
+} from './firestoreService';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { getTodayDateString } from './dailyQuizService';
 
@@ -13,7 +18,7 @@ export async function getLaunchDateFromFirestore(): Promise<string> {
   const db = getFirestoreDB();
   const fallbackToday = getTodayDateString();
 
-  if (db) {
+  if (db && !isFirestoreServiceUnavailableBlocked()) {
     try {
       const configDocRef = doc(db, 'config', 'rotation');
       const snap = await getDoc(configDocRef);
@@ -39,7 +44,13 @@ export async function getLaunchDateFromFirestore(): Promise<string> {
         return fallbackToday;
       }
     } catch (err) {
-      console.warn('Error reading config/rotation from Firestore, using local fallback:', err);
+      if (isServiceLevelFirestoreUnavailable(err)) {
+        markFirestoreServiceUnavailable(err, 'getLaunchDateFromFirestore', {
+          path: 'config/rotation',
+        });
+      } else {
+        console.warn('Error reading config/rotation from Firestore, using local fallback:', err);
+      }
     }
   }
 
@@ -72,7 +83,7 @@ export async function updateLaunchDateInFirestore(
   } catch {}
 
   const db = getFirestoreDB();
-  if (db) {
+  if (db && !isFirestoreServiceUnavailableBlocked()) {
     try {
       const configDocRef = doc(db, 'config', 'rotation');
       await setDoc(
@@ -86,7 +97,13 @@ export async function updateLaunchDateInFirestore(
       );
       return true;
     } catch (err) {
-      console.warn('Error updating config/rotation in Firestore:', err);
+      if (isServiceLevelFirestoreUnavailable(err)) {
+        markFirestoreServiceUnavailable(err, 'updateLaunchDateInFirestore', {
+          path: 'config/rotation',
+        });
+      } else {
+        console.warn('Error updating config/rotation in Firestore:', err);
+      }
       throw err;
     }
   }

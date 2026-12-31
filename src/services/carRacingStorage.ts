@@ -9,7 +9,12 @@
  */
 
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { getFirestoreDB } from './firestoreService';
+import {
+  getFirestoreDB,
+  isFirestoreServiceUnavailableBlocked,
+  isServiceLevelFirestoreUnavailable,
+  markFirestoreServiceUnavailable,
+} from './firestoreService';
 
 export const TOTAL_CAR_RACING_LEVELS = 10;
 
@@ -152,7 +157,7 @@ export async function persistCarRacingProgressToCloud(
   uid: string,
   progress: CarRacingProgress
 ): Promise<void> {
-  if (!uid || uid === 'local' || uid === 'guest') return;
+  if (!uid || uid === 'local' || uid === 'guest' || isFirestoreServiceUnavailableBlocked()) return;
   const db = getFirestoreDB();
   if (!db) return;
 
@@ -167,7 +172,13 @@ export async function persistCarRacingProgressToCloud(
       },
       { merge: true }
     );
-  } catch {
+  } catch (err) {
+    if (isServiceLevelFirestoreUnavailable(err)) {
+      markFirestoreServiceUnavailable(err, 'persistCarRacingProgressToCloud', {
+        targetUid: uid,
+        path: `users/${uid}/game_task_progress/car_racing_v1`,
+      });
+    }
     // Non-fatal when offline or Firestore unavailable
   }
 }
@@ -176,7 +187,7 @@ export async function syncCarRacingProgressFromCloud(
   uid?: string | null
 ): Promise<CarRacingProgress> {
   const local = loadCarRacingProgress(uid);
-  if (!uid || uid === 'local' || uid === 'guest') return local;
+  if (!uid || uid === 'local' || uid === 'guest' || isFirestoreServiceUnavailableBlocked()) return local;
   const db = getFirestoreDB();
   if (!db) return local;
 
